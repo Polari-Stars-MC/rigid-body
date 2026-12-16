@@ -18,18 +18,18 @@ use rapier3d::prelude::{MassProperties, RigidBodyBuilder, Vector};
 ///
 /// `#[repr(transparent)]` is deliberately not added (otherwise cbindgen looks through the single-field struct and emits the header's
 /// typedef as an alias to an undefined `RigidBodyBuilder`, so `cosmos.h` again fails to
-/// compile). Boxing the inner builder keeps the permanently quarantined outer
-/// allocation pointer-sized. Both C and JNI creation go through the same C
-/// constructor, so both paths allocate and register this exact wrapper type.
+/// compile). The FFI layer exposes this wrapper through a separate, small,
+/// never-freed handle shell whose address is the pointer handed to C/JNI; the
+/// real wrapper allocation, including this `RigidBodyBuilder`, is released
+/// normally by destroy or insertion. Both C and JNI creation go through the same
+/// C constructor, so both paths allocate and register this exact wrapper type.
 pub struct CosmosRigidBodyBuilder {
-    inner: Box<RigidBodyBuilder>,
+    inner: RigidBodyBuilder,
 }
 
 impl CosmosRigidBodyBuilder {
     pub fn new(inner: RigidBodyBuilder) -> Self {
-        Self {
-            inner: Box::new(inner),
-        }
+        Self { inner }
     }
 
     pub fn as_inner(&self) -> &RigidBodyBuilder {
@@ -41,7 +41,7 @@ impl CosmosRigidBodyBuilder {
     }
 
     pub fn into_inner(self) -> RigidBodyBuilder {
-        *self.inner
+        self.inner
     }
 }
 

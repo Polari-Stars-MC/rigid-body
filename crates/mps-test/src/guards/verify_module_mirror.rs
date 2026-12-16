@@ -19,6 +19,12 @@
 //! unsafe_/ == files(mps-unsafe/src)  - {lib.rs}
 //! rapier/  == files(mps-core/src/rapier) + test-only extras
 //! cosmos/  == files(mps-cosmos/src) - {ffi} + test-only extras
+//! gpu/     == for every GPU crate's module <name> (minus lib.rs), a mirror
+//!             file gpu/<name>.rs (or directory gpu/<name>/) whose source
+//!             references <crate>/src/<name>.rs (or <crate>/src/<name>/).
+//!             A module name may not be a file in one backend and a directory
+//!             in another. Cross-backend tests with no single source module
+//!             are listed as extras.
 //! ```
 //!
 //! For arena the rule is the plain 1:1 mirror of `crates/mps-arena/src/` minus
@@ -109,8 +115,28 @@ mod tests {
     /// stderr), but a test directory mirroring a single production file means
     /// the mirror drifted ahead of production and fails.
     fn check_mirror(test_dir: &str, prod_dir: &str, extras: &[&str], skip: &[&str]) {
+        check_mirror_against_prod(test_dir, &[prod_dir], extras, skip);
+    }
+
+    /// Compare one test folder against one or more production source
+    /// directories by module name only.
+    ///
+    /// This name-only comparison is for the crates whose mirror folder has a
+    /// single production source directory. The GPU stack uses
+    /// `check_gpu_mirror` instead, which verifies every backend's module
+    /// separately and requires the mirror to reference that backend's source.
+    fn check_mirror_against_prod(
+        test_dir: &str,
+        prod_dirs: &[&str],
+        extras: &[&str],
+        skip: &[&str],
+    ) {
         let test = list_entries(sibling_crate_src(test_dir));
-        let prod = list_entries(sibling_crate_src(prod_dir));
+        let mut prod = BTreeMap::new();
+        for prod_dir in prod_dirs {
+            prod.extend(list_entries(sibling_crate_src(prod_dir)));
+        }
+        let prod_label = prod_dirs.join(" + ");
         let extras: std::collections::BTreeSet<&str> = extras.iter().copied().collect();
         let skip: std::collections::BTreeSet<&str> = skip.iter().copied().collect();
 
@@ -141,13 +167,125 @@ mod tests {
                 && orphans.is_empty()
                 && stale_extras.is_empty()
                 && shape_hard.is_empty(),
-            "{test_dir} does not mirror {prod_dir}:\n  \
+            "{test_dir} does not mirror {prod_label}:\n  \
              missing test modules (production has them, the mirror does not): {missing:?}\n  \
              orphan test modules (no production counterpart and not listed as an extra): {orphans:?}\n  \
              stale extras (listed as test-only but absent, or now mirrored by production): {stale_extras:?}\n  \
              shape mismatch (test has <name>/ but production has only <name>.rs): {shape_hard:?}\n\n  \
              When a production submodule is added, removed or renamed, update the mirror \
              file and its `pub mod` line in lib.rs. Do not silence this test."
+        );
+        if !shape_soft.is_empty() {
+            eprintln!(
+                "{test_dir}: single-file mirrors for production directories {shape_soft:?}; \
+                 consider splitting them to match (option A of the shape rule documented in \
+                 this module's header)."
+            );
+        }
+    }
+
+    /// Read the source of a test mirror: one `<name>.rs` file or every `.rs`
+    /// file under a `<name>/` directory.
+    fn mirror_source(test_root: &std::path::Path, name: &str, is_dir: bool) -> String {
+        let path = if is_dir {
+            test_root.join(name)
+        } else {
+            test_root.join(format!("{name}.rs"))
+        };
+        let mut files = Vec::new();
+        if is_dir {
+            collect_rs_files_into(&path, &mut files);
+        } else {
+            files.push(path);
+        }
+        files
+            .iter()
+            .filter_map(|file| fs::read_to_string(file).ok())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// Compare the GPU test folder against every backend's module set.
+    ///
+    /// Unlike the name-only mirror check, this requires a mirror for each
+    /// backend's module and requires the mirror source to mention that
+    /// backend's source path. It also rejects a module name whose shape is a
+    /// file in one backend and a directory in another.
+    fn check_gpu_mirror(test_dir: &str, prod_dirs: &[&str], extras: &[&str]) {
+        let test_root = sibling_crate_src(test_dir);
+        let test = list_entries(test_root.clone());
+        let mut prod: BTreeMap<String, Vec<(&str, bool)>> = BTreeMap::new();
+        for prod_dir in prod_dirs {
+            for (name, is_dir) in list_entries(sibling_crate_src(prod_dir)) {
+                prod.entry(name).or_default().push((prod_dir, is_dir));
+            }
+        }
+        let extras: std::collections::BTreeSet<&str> = extras.iter().copied().collect();
+
+        let missing: Vec<&String> = prod
+            .keys()
+            .filter(|name| !test.contains_key(*name))
+            .collect();
+        let orphans: Vec<&String> = test
+            .keys()
+            .filter(|name| !prod.contains_key(*name) && !extras.contains(name.as_str()))
+            .collect();
+        let stale_extras: Vec<&&str> = extras
+            .iter()
+            .filter(|name| !test.contains_key(**name) || prod.contains_key(**name))
+            .collect();
+
+        let mut shape_conflicts = Vec::new();
+        let mut shape_hard = Vec::new();
+        let mut shape_soft = Vec::new();
+        let mut unreferenced = Vec::new();
+        for (name, entries) in &prod {
+            let has_file = entries.iter().any(|(_, is_dir)| !*is_dir);
+            let has_dir = entries.iter().any(|(_, is_dir)| *is_dir);
+            if has_file && has_dir {
+                let backends: Vec<&str> = entries.iter().map(|(dir, _)| *dir).collect();
+                shape_conflicts.push(format!(
+                    "{name}: file/directory shape differs across backends {backends:?}"
+                ));
+            }
+            let Some(&test_is_dir) = test.get(name) else {
+                continue;
+            };
+            if test_is_dir && has_file {
+                shape_hard.push(name);
+            }
+            if !test_is_dir && has_dir {
+                shape_soft.push(name);
+            }
+            let body = mirror_source(&test_root, name, test_is_dir);
+            for (prod_dir, prod_is_dir) in entries {
+                let marker = if *prod_is_dir {
+                    format!("{prod_dir}/{name}/")
+                } else {
+                    format!("{prod_dir}/{name}.rs")
+                };
+                if !body.contains(&marker) {
+                    unreferenced.push(format!("gpu/{name} must reference `{marker}`"));
+                }
+            }
+        }
+
+        assert!(
+            missing.is_empty()
+                && orphans.is_empty()
+                && stale_extras.is_empty()
+                && shape_conflicts.is_empty()
+                && shape_hard.is_empty()
+                && unreferenced.is_empty(),
+            "{test_dir} does not mirror every GPU backend module:\n  \
+             missing test modules (a backend has them, the mirror does not): {missing:?}\n  \
+             orphan test modules (no production counterpart and not listed as an extra): {orphans:?}\n  \
+             stale extras (listed as test-only but absent, or now mirrored by production): {stale_extras:?}\n  \
+             cross-backend shape conflicts (same module is a file for one backend and a directory for another): {shape_conflicts:?}\n  \
+             shape mismatch (test has <name>/ but a production backend has only <name>.rs): {shape_hard:?}\n  \
+             unreferenced mirrors (the mirror does not name that backend's source path): {unreferenced:?}\n\n  \
+             When a backend submodule is added, removed or renamed, update its mirror and \
+             reference that backend's source path. Do not silence this test."
         );
         if !shape_soft.is_empty() {
             eprintln!(
@@ -328,6 +466,43 @@ mod tests {
                  {shape_mismatch_hard:?}\n"
             );
         }
+    }
+
+    /// `mps-test/src/gpu/` mirrors each module of the five loadable GPU crates:
+    /// the dispatcher (`mps-gpu`) and the four backends.
+    ///
+    /// They share one folder on purpose. Every backend exports the same twelve
+    /// `mps_gpu_*_v1` symbols, so one test binary can link at most one of the
+    /// backend crates; the `gpu` feature spends that slot on the contract crate
+    /// and CUDA, while `tests/opencl_contract.rs` is a separate binary. The
+    /// guard checks each backend separately: every module of every backend must
+    /// have a mirror file (or directory) under `gpu/` that references that
+    /// backend's source path, so a same-named new module in another backend
+    /// cannot pass by borrowing an existing mirror. A module name whose shape
+    /// is a file in one backend and a directory in another is rejected. The
+    /// three cross-backend tests are extras with no single production module:
+    ///
+    ///   abi_contract    the `mps-gpu-abi` numbers every backend must agree on
+    ///   device_parity   end-to-end host -> dispatcher -> device -> host parity
+    ///   loader_contract the host-side loader and registration entries
+    ///
+    /// A module that is private to a `cdylib`-only backend cannot be called
+    /// from here; its mirror file pins a contract (source-level, or through
+    /// the shared ABI) instead of inventing an empty file or a fake link.
+    #[test]
+    fn gpu_submodules_mirror_the_five_gpu_crates() {
+        const EXTRAS: &[&str] = &["abi_contract", "device_parity", "loader_contract"];
+        check_gpu_mirror(
+            "mps-test/src/gpu",
+            &[
+                "mps-gpu/src",
+                "mps-wgpu/src",
+                "mps-cuda/src",
+                "mps-cann/src",
+                "mps-opencl/src",
+            ],
+            EXTRAS,
+        );
     }
 
     /// Every `*.rs` under `crates/mps-test/src` must be reachable from the

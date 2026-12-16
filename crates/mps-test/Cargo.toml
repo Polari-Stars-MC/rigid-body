@@ -131,3 +131,14 @@ gpu-opencl = ["dep:mps-opencl", "dep:mps-gpu-abi"]
 name = "opencl_contract"
 path = "tests/opencl_contract.rs"
 required-features = ["gpu-opencl"]
+
+# The handle lifecycle's real-object release is measured with a process-wide
+# counting allocator. It must be a binary of its own so the counter is not
+# disturbed by the mirror's other tests, and it needs only the cosmos feature:
+#
+#   cargo test -p mps-test --no-default-features --features cosmos \
+#       --test handle_release
+[[test]]
+name = "handle_release"
+path = "tests/handle_release.rs"
+required-features = ["cosmos"]

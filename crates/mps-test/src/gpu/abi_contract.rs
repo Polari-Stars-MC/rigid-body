@@ -20,6 +20,8 @@ use mps_core::rapier::soft_pipeline::{
 };
 use mps_gpu_abi as abi;
 
+use super::code_only;
+
 /// The uniform block a backend uploads must stay 48 bytes: that is the size the
 /// shaders are laid out for, in both the wgpu and the CUDA translation.
 ///
@@ -355,6 +357,7 @@ fn assert_source_states(
     constant: &str,
     expected: impl core::fmt::Display,
 ) {
+    let source = code_only(source);
     assert!(
         source.contains(marker),
         "{backend} ({file}) no longer states `{marker}`; mps-gpu-abi::{constant} is {expected}, \
@@ -511,6 +514,7 @@ fn field_names(block: &str) -> Vec<String> {
 /// position, not just "assertion failed".
 #[test]
 fn every_kernel_parameter_block_is_the_abi_parameter_block() {
+    let cann_fluid = code_only(CANN_FLUID_KERNEL);
     // The ABI side first: the offsets the kernels must match are pinned above.
     // A language that declares the block with the wrong number of fields would
     // silently read the next buffer's bytes.
@@ -534,7 +538,8 @@ fn every_kernel_parameter_block_is_the_abi_parameter_block() {
             OPENCL_KERNELS,
         ),
     ] {
-        let blocks = struct_blocks(source, header);
+        let source = code_only(source);
+        let blocks = struct_blocks(&source, header);
         assert!(
             !blocks.is_empty(),
             "{language} ({file}) no longer declares `{header}`; the ABI parameter block is \
@@ -574,7 +579,7 @@ fn every_kernel_parameter_block_is_the_abi_parameter_block() {
         ),
     ] {
         assert!(
-            CANN_FLUID_KERNEL.contains(expected),
+            cann_fluid.contains(expected),
             "cann (crates/mps-cann/kernels/fluid.c): {pass} no longer takes the ABI parameter \
              fields in order:\n{expected}"
         );

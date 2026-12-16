@@ -38,7 +38,8 @@ fn world() -> i64 {
 
 /// The node table length the world reports (the JNI surface has no getter for it).
 fn node_count(world: i64) -> usize {
-    let w = unsafe { (world as isize as *mut CosmosWorld).as_ref() }.expect("live world");
+    let handle = world as isize as *const CosmosWorld;
+    let w = unsafe { mps_cosmos::ffi::cosmos_world_ref_registered(handle) }.expect("live world");
     w.radio_node_count()
 }
 

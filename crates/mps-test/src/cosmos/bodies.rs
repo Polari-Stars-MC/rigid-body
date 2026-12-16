@@ -32,12 +32,39 @@ fn fixed_builder_is_not_dynamic() {
 }
 
 #[test]
-fn builder_quarantine_shell_is_pointer_sized_and_accessors_are_unchanged() {
-    assert_eq!(
-        std::mem::size_of::<CosmosRigidBodyBuilder>(),
-        std::mem::size_of::<usize>()
+fn handle_shells_are_much_smaller_than_the_real_objects() {
+    let (world_shell, builder_shell) = mps_cosmos::ffi::cosmos_handle_shell_bytes();
+    let (world_shell_align, builder_shell_align) = mps_cosmos::ffi::cosmos_handle_shell_alignment();
+    let world_real = std::mem::size_of::<mps_cosmos::world::CosmosWorld>();
+    let builder_real = std::mem::size_of::<CosmosRigidBodyBuilder>();
+    let world_real_align = std::mem::align_of::<mps_cosmos::world::CosmosWorld>();
+    let builder_real_align = std::mem::align_of::<CosmosRigidBodyBuilder>();
+    eprintln!(
+        "handle shells: world={world_shell} bytes/{world_shell_align}-byte aligned, \
+         builder={builder_shell} bytes/{builder_shell_align}-byte aligned; \
+         real objects: world={world_real} bytes/{world_real_align}-byte aligned, \
+         builder={builder_real} bytes/{builder_real_align}-byte aligned"
     );
+    assert!(
+        world_shell * 8 < world_real,
+        "world handle shell ({world_shell} bytes) must be far smaller than the real world ({world_real} bytes)"
+    );
+    assert!(
+        builder_shell * 8 < builder_real,
+        "builder handle shell ({builder_shell} bytes) must be far smaller than the real builder ({builder_real} bytes)"
+    );
+    assert!(
+        world_shell_align >= world_real_align,
+        "world handle shell alignment ({world_shell_align}) must cover the real world alignment ({world_real_align})"
+    );
+    assert!(
+        builder_shell_align >= builder_real_align,
+        "builder handle shell alignment ({builder_shell_align}) must cover the real builder alignment ({builder_real_align})"
+    );
+}
 
+#[test]
+fn builder_accessors_are_unchanged() {
     let mut builder =
         CosmosRigidBodyBuilder::new(satellite_builder(1.0, Vector::ZERO, Vector::ZERO, 0.1));
     builder.as_inner_mut().linear_damping = 0.125;

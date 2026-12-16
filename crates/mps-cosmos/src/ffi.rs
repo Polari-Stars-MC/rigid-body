@@ -14,14 +14,17 @@
 //!
 //! ### Handle concurrency
 //!
-//! `CosmosWorld` and builder handles are raw owning pointers. The live-handle
-//! registries reject null, misaligned, foreign and retired addresses, but their
-//! mutexes protect only registry membership; they do not pin an allocation while
-//! an entry point uses it. The host must externally serialize every operation on
-//! a given world, including destruction, and every operation/consumption of a
-//! given builder. Concurrent access to one handle, especially access racing with
-//! destroy or insert, is unsupported and can cause undefined behavior. Different
-//! handles may be used independently.
+//! `CosmosWorld` and builder handles are raw owning pointers to small handle
+//! shells, not to the real objects. Each shell stores the real owning pointer
+//! and is registered in a live-handle set; the shell allocation is deliberately
+//! never freed, while the real object is released normally. The live-handle
+//! registries reject null, misaligned, foreign and consumed shell addresses,
+//! but their mutexes protect only registry membership; they do not pin the real
+//! allocation while an entry point uses it. The host must externally serialize
+//! every operation on a given world, including destruction, and every
+//! operation/consumption of a given builder. Concurrent access to one handle,
+//! especially access racing with destroy or insert, is unsupported and can
+//! cause undefined behavior. Different handles may be used independently.
 //!
 //! ### Independent versions
 //!
@@ -33,14 +36,16 @@
 //!
 //! ### Handle encoding
 //!
-//! `cosmos_world_*` returns `*mut CosmosWorld` (owned by Java, and it must be paired with `cosmos_world_destroy`).
-//! A builder likewise returns `*mut RigidBodyBuilder`. The packed `u64` body handle returned after insertion
+//! `cosmos_world_*` returns a `*mut CosmosWorld` handle-shell address (owned by
+//! the host, and it must be paired with `cosmos_world_destroy`). A builder
+//! likewise returns a `*mut CosmosRigidBodyBuilder` handle-shell address. The
+//! shell is only a registry key plus the real object pointer; it is never
+//! dereferenced as the real object. The packed `u64` body handle returned after insertion
 //! is exactly `((idx << 32) | generation) + 1`, in the same order as
 //! `RigidBodyHandle::into_raw_parts()`. The `+1` reserves zero as the failure
 //! sentinel, so cosmos uses the same nonzero packed-handle convention as mps-core.
 
 use std::collections::HashSet;
-use std::mem::ManuallyDrop;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{LazyLock, Mutex};
 
@@ -212,15 +217,21 @@ fn ffi_guard<R>(default: R, f: impl FnOnce() -> R) -> R {
 // ---------------------------------------------------------------------------
 // Live-handle registry
 //
-// `cosmos_world_create` / the builder entries hand the host a `Box::into_raw`
-// pointer. Each registry records both live addresses and every address retired
-// by destroy or builder consumption. Retiring drops the value (and therefore
-// all of its owned heap resources) but deliberately keeps the one struct
-// allocation alive and uninitialized. Consequently an old handle can never be
-// reanimated by allocator address reuse, including the JNI world path that
-// allocates its own `Box<CosmosWorld>` before calling `cosmos_register_world`.
-// The memory cost is one struct allocation plus one `usize` registry entry per
-// retired handle; the world's/builder's nested allocations are not leaked.
+// `cosmos_world_create`, the builder constructors and `cosmos_register_*` do not
+// hand the host the real `Box<CosmosWorld>` / `Box<CosmosRigidBodyBuilder>`
+// allocation. They allocate a separate, tiny handle shell that stores the real
+// pointer and use the shell address as the handle. The shell is aligned for the
+// real object type (the zero-length `_align` field) so existing alignment
+// checks keep working, but it is never dereferenced as the real object.
+//
+// The live sets hold shell addresses only. Destroy and builder consumption
+// remove the shell from the live set before releasing or moving the real
+// object. Shell allocations are deliberately never freed, so a shell address
+// can never be reused by a newer handle; an old handle stays rejected while a
+// replacement world's real allocation may freely reuse the freed address. The
+// tradeoff is one small leaked shell allocation plus one `usize` registry entry
+// per handle ever created; the real world/builder allocations and their nested
+// resources are released normally.
 //
 // A lock poison means another thread panicked while holding the registry. The
 // set itself is still consistent (insert/remove of a `usize` cannot leave it
@@ -228,17 +239,55 @@ fn ffi_guard<R>(default: R, f: impl FnOnce() -> R) -> R {
 // `mps-gpu`'s loader uses for a poisoned `Mutex`. Panicking here would turn a
 // stale-pointer call into `ERR_INTERNAL` and hide the real rejection.
 //
-// A pointer is dereferenced only after its address is found in the owning live
-// set.
-// Null, misaligned, never-registered and already-destroyed addresses are refused
-// without a read when calls are externally serialized. The registry mutex is
-// released before the pointer is dereferenced or dropped: it prevents sequential
-// double-destroy, but does not protect against concurrent use/destroy. Hosts
-// must externally serialize access and destruction. Only an owning live
-// registration can be destroyed or consumed. `CosmosWorldGuard` gives Rust
-// callers the same owning/quarantining lifecycle without a borrowed
-// registration that could be destroyed through the C ABI.
+// A handle's shell field is read only after its address is found in the owning
+// live set. Null, misaligned, never-registered and already-destroyed handles
+// are refused without treating the handle as a real object when calls are
+// externally serialized. The registry mutex is released before the real object
+// is dereferenced or dropped: it prevents sequential double-destroy, but does
+// not protect against concurrent use/destroy. Hosts must externally serialize
+// access and destruction. Only an owning live registration can be destroyed or
+// consumed. `CosmosWorldGuard` gives Rust callers the same owning lifecycle
+// without a borrowed registration that could be destroyed through the C ABI.
 // ---------------------------------------------------------------------------
+
+/// Handle shell for a world. The shell address is the pointer exposed to C/JNI;
+/// it is never freed and never dereferenced as a `CosmosWorld`.
+#[repr(C)]
+struct WorldShell {
+    world: *mut CosmosWorld,
+    _align: [CosmosWorld; 0],
+}
+
+/// Handle shell for a builder. The shell address is the pointer exposed to
+/// C/JNI; it is never freed and never dereferenced as a
+/// `CosmosRigidBodyBuilder`.
+#[repr(C)]
+struct BuilderShell {
+    builder: *mut CosmosRigidBodyBuilder,
+    _align: [CosmosRigidBodyBuilder; 0],
+}
+
+/// Byte sizes of the world and builder handle shells.
+///
+/// This is a Rust-only inspection helper; it is not an `extern "C"` symbol and
+/// therefore does not appear in `cosmos.h`.
+pub fn cosmos_handle_shell_bytes() -> (usize, usize) {
+    (
+        std::mem::size_of::<WorldShell>(),
+        std::mem::size_of::<BuilderShell>(),
+    )
+}
+
+/// Alignments of the world and builder handle shells.
+///
+/// This is a Rust-only inspection helper; it is not an `extern "C"` symbol and
+/// therefore does not appear in `cosmos.h`.
+pub fn cosmos_handle_shell_alignment() -> (usize, usize) {
+    (
+        std::mem::align_of::<WorldShell>(),
+        std::mem::align_of::<BuilderShell>(),
+    )
+}
 
 fn registry_lock<T>(registry: &LazyLock<Mutex<T>>) -> std::sync::MutexGuard<'_, T> {
     registry
@@ -249,7 +298,6 @@ fn registry_lock<T>(registry: &LazyLock<Mutex<T>>) -> std::sync::MutexGuard<'_, 
 #[derive(Default)]
 struct HandleRegistry {
     live: HashSet<usize>,
-    retired: HashSet<usize>,
 }
 
 static WORLD_HANDLES: LazyLock<Mutex<HandleRegistry>> =
@@ -257,44 +305,41 @@ static WORLD_HANDLES: LazyLock<Mutex<HandleRegistry>> =
 static BUILDER_HANDLES: LazyLock<Mutex<HandleRegistry>> =
     LazyLock::new(|| Mutex::new(HandleRegistry::default()));
 
-fn register_world(ptr: *mut CosmosWorld) -> bool {
-    let addr = ptr as usize;
-    let mut registry = registry_lock(&WORLD_HANDLES);
-    if registry.retired.contains(&addr) {
-        return false;
+/// Wrap a real world allocation in a fresh shell and register the shell address.
+///
+/// On `Some`, ownership of `real` has transferred to the handle and the caller
+/// must release it through destroy/guard drop. On `None`, no shell became live
+/// and ownership of `real` remains with the caller. The shell itself is leaked
+/// on every successful registration (and on the practically unreachable
+/// insert-collision failure) by design.
+fn register_world_shell(real: *mut CosmosWorld) -> Option<*mut CosmosWorld> {
+    if real.is_null() {
+        return None;
     }
-    registry.live.insert(addr);
-    true
+    let shell = Box::into_raw(Box::new(WorldShell {
+        world: real,
+        _align: [],
+    }));
+    let handle = shell as *mut CosmosWorld;
+    let inserted = registry_lock(&WORLD_HANDLES).live.insert(handle as usize);
+    inserted.then_some(handle)
 }
 
-fn register_builder(ptr: *mut CosmosRigidBodyBuilder) -> bool {
-    let addr = ptr as usize;
-    let mut registry = registry_lock(&BUILDER_HANDLES);
-    if registry.retired.contains(&addr) {
-        return false;
+/// Wrap a real builder allocation in a fresh shell and register the shell
+/// address. Ownership semantics match [`register_world_shell`].
+fn register_builder_shell(
+    real: *mut CosmosRigidBodyBuilder,
+) -> Option<*mut CosmosRigidBodyBuilder> {
+    if real.is_null() {
+        return None;
     }
-    registry.live.insert(addr);
-    true
-}
-
-/// Remove `addr` from the live set and permanently retire it. `true` when it was live.
-fn retire_world(addr: usize) -> bool {
-    let mut registry = registry_lock(&WORLD_HANDLES);
-    let removed = registry.live.remove(&addr);
-    if removed {
-        registry.retired.insert(addr);
-    }
-    removed
-}
-
-/// Remove `addr` from the live set and permanently retire it. `true` when it was live.
-fn retire_builder(addr: usize) -> bool {
-    let mut registry = registry_lock(&BUILDER_HANDLES);
-    let removed = registry.live.remove(&addr);
-    if removed {
-        registry.retired.insert(addr);
-    }
-    removed
+    let shell = Box::into_raw(Box::new(BuilderShell {
+        builder: real,
+        _align: [],
+    }));
+    let handle = shell as *mut CosmosRigidBodyBuilder;
+    let inserted = registry_lock(&BUILDER_HANDLES).live.insert(handle as usize);
+    inserted.then_some(handle)
 }
 
 fn world_registered(addr: usize) -> bool {
@@ -303,16 +348,6 @@ fn world_registered(addr: usize) -> bool {
 
 fn builder_registered(addr: usize) -> bool {
     registry_lock(&BUILDER_HANDLES).live.contains(&addr)
-}
-
-/// Drop the value while retaining only its uninitialized struct allocation.
-/// The registry has already retired the address before this call.
-///
-/// # Safety
-/// `ptr` must be valid for drops and must not be accessed after this call. The
-/// allocation is deliberately left untouched so its address cannot be reused.
-unsafe fn quarantine_allocation<T>(ptr: *mut T) {
-    unsafe { std::ptr::drop_in_place(ptr) };
 }
 
 /// Address-only registration check for JNI preflight validation.
@@ -336,15 +371,64 @@ enum HandleFault {
     Stale,
 }
 
-fn classify_handle<T>(ptr: *const T, usable: bool) -> Result<(), HandleFault> {
-    if ptr.is_null() {
+/// Resolve a world handle shell to its real world allocation.
+///
+/// The shell is read only after the handle address is found in the live set;
+/// the registry lock is released before this function returns the real pointer.
+/// The shell allocation itself is never freed, so reading its `world` field is
+/// valid even if another serialized call later destroys the real object.
+fn resolve_world(handle: *const CosmosWorld) -> Result<*mut CosmosWorld, HandleFault> {
+    if handle.is_null() {
         return Err(HandleFault::Null);
     }
-    let addr = ptr as usize;
-    if !addr.is_multiple_of(std::mem::align_of::<T>()) || !usable {
+    if !handle.is_aligned() {
         return Err(HandleFault::Stale);
     }
-    Ok(())
+    let live = {
+        let registry = registry_lock(&WORLD_HANDLES);
+        registry.live.contains(&(handle as usize))
+    };
+    if !live {
+        return Err(HandleFault::Stale);
+    }
+    // SAFETY: the registered address is a live `WorldShell` allocation that is
+    // deliberately never freed. It is read through the shell type, never as a
+    // `CosmosWorld`.
+    let real = unsafe { (*(handle as *const WorldShell)).world };
+    if real.is_null() {
+        Err(HandleFault::Stale)
+    } else {
+        Ok(real)
+    }
+}
+
+/// Resolve a builder handle shell to its real builder allocation. The same
+/// locking and shell-only-read rules as [`resolve_world`] apply.
+fn resolve_builder(
+    handle: *const CosmosRigidBodyBuilder,
+) -> Result<*mut CosmosRigidBodyBuilder, HandleFault> {
+    if handle.is_null() {
+        return Err(HandleFault::Null);
+    }
+    if !handle.is_aligned() {
+        return Err(HandleFault::Stale);
+    }
+    let live = {
+        let registry = registry_lock(&BUILDER_HANDLES);
+        registry.live.contains(&(handle as usize))
+    };
+    if !live {
+        return Err(HandleFault::Stale);
+    }
+    // SAFETY: the registered address is a live `BuilderShell` allocation that
+    // is deliberately never freed. It is read through the shell type, never as
+    // a `CosmosRigidBodyBuilder`.
+    let real = unsafe { (*(handle as *const BuilderShell)).builder };
+    if real.is_null() {
+        Err(HandleFault::Stale)
+    } else {
+        Ok(real)
+    }
 }
 
 /// Record `ERR_NULL_POINTER` or `ERR_INVALID_ARGUMENT` for a rejected handle.
@@ -360,22 +444,24 @@ fn report_handle(fault: HandleFault, null_message: &str, stale_message: &str) {
     }
 }
 
-/// Borrow a `CosmosWorld` after the null / alignment / registry checks.
+/// Borrow the real `CosmosWorld` behind a handle after the null / alignment /
+/// registry checks.
 ///
-/// A null pointer reports `ERR_NULL_POINTER` with `null_message`. A misaligned
-/// pointer, or one that is not currently in the live set (destroyed, or never
-/// created here), reports `ERR_INVALID_ARGUMENT` and is not dereferenced.
+/// A null handle reports `ERR_NULL_POINTER` with `null_message`. A misaligned
+/// handle, or one whose shell is not currently in the live set (destroyed, or
+/// never created here), reports `ERR_INVALID_ARGUMENT` and neither the shell
+/// nor the real world is dereferenced.
 ///
 /// # Safety
-/// On `Some`, `ptr` pointed at a registered `CosmosWorld` when checked. The
-/// caller must externally serialize this borrow against every other access and
-/// destruction of that handle. The registry check does not pin the allocation.
+/// On `Some`, `ptr` was a registered world handle when checked. The caller must
+/// externally serialize this borrow against every other access and destruction
+/// of that handle. The registry check does not pin the real allocation.
 unsafe fn cosmos_world_mut<'a>(
     ptr: *mut CosmosWorld,
     null_message: &str,
 ) -> Option<&'a mut CosmosWorld> {
-    match classify_handle(ptr, world_registered(ptr as usize)) {
-        Ok(()) => Some(unsafe { &mut *ptr }),
+    match resolve_world(ptr) {
+        Ok(real) => Some(unsafe { &mut *real }),
         Err(fault) => {
             report_handle(
                 fault,
@@ -396,21 +482,32 @@ unsafe fn cosmos_world_ref<'a>(
     ptr: *const CosmosWorld,
     null_message: &str,
 ) -> Option<&'a CosmosWorld> {
-    // SAFETY: the mutable entry only adds the unique-borrow obligation, which a
-    // shared borrow does not have. The checks are identical.
-    unsafe { cosmos_world_mut(ptr as *mut CosmosWorld, null_message).map(|world| &*world) }
+    match resolve_world(ptr) {
+        Ok(real) => Some(unsafe { &*real }),
+        Err(fault) => {
+            report_handle(
+                fault,
+                null_message,
+                "world handle is stale or is not registered",
+            );
+            None
+        }
+    }
 }
 
-/// Borrow a builder after the null / alignment / registry checks.
+/// Borrow the real builder behind a handle after the null / alignment /
+/// registry checks.
 ///
 /// # Safety
-/// On `Some`, `ptr` points at a live `CosmosRigidBodyBuilder` for the borrow.
+/// On `Some`, `ptr` was a live builder handle for the borrow. The caller must
+/// externally serialize this borrow against every other access, insertion and
+/// destruction of that handle.
 unsafe fn cosmos_builder_mut<'a>(
     ptr: *mut CosmosRigidBodyBuilder,
     null_message: &str,
 ) -> Option<&'a mut CosmosRigidBodyBuilder> {
-    match classify_handle(ptr, builder_registered(ptr as usize)) {
-        Ok(()) => Some(unsafe { &mut *ptr }),
+    match resolve_builder(ptr) {
+        Ok(real) => Some(unsafe { &mut *real }),
         Err(fault) => {
             report_handle(
                 fault,
@@ -436,8 +533,8 @@ unsafe fn cosmos_builder_mut<'a>(
 pub unsafe fn cosmos_world_mut_registered<'a>(
     ptr: *mut CosmosWorld,
 ) -> Option<&'a mut CosmosWorld> {
-    match classify_handle(ptr, world_registered(ptr as usize)) {
-        Ok(()) => Some(unsafe { &mut *ptr }),
+    match resolve_world(ptr) {
+        Ok(real) => Some(unsafe { &mut *real }),
         Err(fault) => {
             report_handle(
                 fault,
@@ -455,7 +552,17 @@ pub unsafe fn cosmos_world_mut_registered<'a>(
 /// Same as [`cosmos_world_mut_registered`], for a shared borrow, including the
 /// external synchronization requirement.
 pub unsafe fn cosmos_world_ref_registered<'a>(ptr: *const CosmosWorld) -> Option<&'a CosmosWorld> {
-    unsafe { cosmos_world_mut_registered(ptr as *mut CosmosWorld).map(|world| &*world) }
+    match resolve_world(ptr) {
+        Ok(real) => Some(unsafe { &*real }),
+        Err(fault) => {
+            report_handle(
+                fault,
+                "cosmos world is null",
+                "world handle is stale or was not created by cosmos_world_create",
+            );
+            None
+        }
+    }
 }
 
 /// JNI-facing check for a builder this crate currently has registered.
@@ -467,8 +574,8 @@ pub unsafe fn cosmos_world_ref_registered<'a>(ptr: *const CosmosWorld) -> Option
 pub unsafe fn cosmos_builder_mut_registered<'a>(
     ptr: *mut CosmosRigidBodyBuilder,
 ) -> Option<&'a mut CosmosRigidBodyBuilder> {
-    match classify_handle(ptr, builder_registered(ptr as usize)) {
-        Ok(()) => Some(unsafe { &mut *ptr }),
+    match resolve_builder(ptr) {
+        Ok(real) => Some(unsafe { &mut *real }),
         Err(fault) => {
             report_handle(
                 fault,
@@ -482,78 +589,96 @@ pub unsafe fn cosmos_builder_mut_registered<'a>(
 
 /// Register a world whose unique ownership is transferred to the FFI registry.
 ///
-/// Null is a no-op. Re-registering a retired address is rejected without
-/// reading or dropping the value; ownership remains with the caller on that
-/// failure path.
+/// Returns the new handle-shell pointer, or null on failure. Null input
+/// returns null without touching the error slot; a misaligned input records
+/// `ERR_INVALID_ARGUMENT`; an internal shell-registration failure records
+/// `ERR_INTERNAL`. On every failure path ownership of `ptr` remains with the
+/// caller, who must release it.
 ///
 /// # Safety
 /// Every non-null `ptr` must come from `Box::into_raw(Box<CosmosWorld>)`, be
-/// aligned, and have no other owner or outstanding access. This call transfers
-/// the value and its allocation to the FFI registry. The caller must keep the
-/// allocation alive and must not read, write, move, drop or deallocate it;
-/// [`cosmos_world_destroy`] is the sole owner-consuming exit. Destruction drops
-/// the value but deliberately retains the uninitialized allocation so its
-/// address remains permanently retired.
-pub unsafe fn cosmos_register_world(ptr: *mut CosmosWorld) {
-    if !ptr.is_null() && !register_world(ptr) {
-        set_error(
-            ERR_INVALID_ARGUMENT,
-            "world handle address was permanently retired",
-        );
+/// aligned, and have no other owner or outstanding access. On success this
+/// call transfers the value and its allocation to the FFI registry. The caller
+/// must keep that allocation alive and must not read, write, move, drop or
+/// deallocate it; [`cosmos_world_destroy`] is the sole owner-consuming exit.
+/// Destruction releases the real allocation normally; only the small handle
+/// shell remains allocated forever.
+pub unsafe fn cosmos_register_world(ptr: *mut CosmosWorld) -> *mut CosmosWorld {
+    if ptr.is_null() {
+        return std::ptr::null_mut();
+    }
+    if !ptr.is_aligned() {
+        set_error(ERR_INVALID_ARGUMENT, "world allocation is misaligned");
+        return std::ptr::null_mut();
+    }
+    match register_world_shell(ptr) {
+        Some(handle) => handle,
+        None => {
+            set_error(ERR_INTERNAL, "world handle shell registration failed");
+            std::ptr::null_mut()
+        }
     }
 }
 
-/// Register a builder whose unique ownership is transferred to the FFI registry.
-///
-/// Null is a no-op. A retired address is rejected without reading or dropping
-/// the value; ownership remains with the caller on that failure.
+/// Register a builder whose unique ownership is transferred to the FFI
+/// registry. Returns the new handle-shell pointer, or null on failure.
+/// Ownership remains with the caller on every failure path; see
+/// [`cosmos_register_world`] for the detailed error-slot contract.
 ///
 /// # Safety
 /// Every non-null `ptr` must come from
 /// `Box::into_raw(Box<CosmosRigidBodyBuilder>)`, be aligned, and have no other
-/// owner or outstanding access. This call transfers the value and allocation
-/// to the FFI registry. The caller must keep the allocation alive and must not
-/// access, move, drop or deallocate it. [`cosmos_builder_destroy`] and the two
-/// world-insert entries are the sole owner-consuming exits. They drop or move
-/// the value but retain the uninitialized allocation, permanently retiring its
-/// address.
-pub unsafe fn cosmos_register_builder(ptr: *mut CosmosRigidBodyBuilder) {
-    if !ptr.is_null() && !register_builder(ptr) {
-        set_error(
-            ERR_INVALID_ARGUMENT,
-            "builder handle address was permanently retired",
-        );
+/// owner or outstanding access. On success this call transfers the value and
+/// allocation to the FFI registry. The caller must keep that allocation alive
+/// and must not access, move, drop or deallocate it. [`cosmos_builder_destroy`]
+/// and the two world-insert entries are the sole owner-consuming exits; they
+/// release or move the real builder and leave only its small shell allocated
+/// forever.
+pub unsafe fn cosmos_register_builder(
+    ptr: *mut CosmosRigidBodyBuilder,
+) -> *mut CosmosRigidBodyBuilder {
+    if ptr.is_null() {
+        return std::ptr::null_mut();
+    }
+    if !ptr.is_aligned() {
+        set_error(ERR_INVALID_ARGUMENT, "builder allocation is misaligned");
+        return std::ptr::null_mut();
+    }
+    match register_builder_shell(ptr) {
+        Some(handle) => handle,
+        None => {
+            set_error(ERR_INTERNAL, "builder handle shell registration failed");
+            std::ptr::null_mut()
+        }
     }
 }
 
 /// A uniquely owned world registered for FFI calls.
 ///
-/// `Deref` and `DerefMut` allow normal world methods without retaining a Rust
-/// borrow in the registration. Raw FFI pointers are obtained explicitly with
-/// [`CosmosWorldGuard::as_ptr`] and [`CosmosWorldGuard::as_mut_ptr`]. Dropping
-/// the guard retires the address, drops the world, and retains its shell.
-/// An explicit [`cosmos_world_destroy`] consumes that registration early; the
-/// guard's later drop then does nothing. Dereferencing a destroyed guard panics.
+/// The guard stores only the handle-shell pointer; the real world allocation
+/// stays behind that shell. `Deref` and `DerefMut` resolve the shell through
+/// the live registry and panic if the world was explicitly destroyed. Raw FFI
+/// handles are obtained with [`CosmosWorldGuard::as_ptr`] and
+/// [`CosmosWorldGuard::as_mut_ptr`]. Dropping the guard takes the same path as
+/// [`cosmos_world_destroy`] and releases the real world only if its shell was
+/// still live, so an explicit destroy followed by guard drop does nothing.
 pub struct CosmosWorldGuard {
     ptr: *mut CosmosWorld,
-    // Owns the allocation; `ptr` avoids dereferencing it after an explicit FFI destroy.
-    _world: ManuallyDrop<Box<CosmosWorld>>,
 }
 
 impl CosmosWorldGuard {
-    /// Move a world into a fresh box and register its owning pointer.
+    /// Move a world into a fresh box, wrap it in a handle shell, and register
+    /// that shell.
     pub fn new(world: CosmosWorld) -> Self {
-        let mut boxed = Box::new(world);
-        let ptr = &mut *boxed as *mut CosmosWorld;
-        // A retired shell is never freed, so a fresh box cannot collide with
-        // one unless the registry/quarantine invariant has been broken.
-        assert!(
-            register_world(ptr),
-            "fresh world allocation reused a retired address"
-        );
-        Self {
-            ptr,
-            _world: ManuallyDrop::new(boxed),
+        let real = Box::into_raw(Box::new(world));
+        match register_world_shell(real) {
+            Some(handle) => Self { ptr: handle },
+            None => {
+                // SAFETY: registration failed and left ownership of the fresh
+                // real allocation with this call.
+                unsafe { drop(Box::from_raw(real)) };
+                panic!("world handle shell registration failed");
+            }
         }
     }
 
@@ -570,102 +695,99 @@ impl std::ops::Deref for CosmosWorldGuard {
     type Target = CosmosWorld;
 
     fn deref(&self) -> &Self::Target {
-        assert!(
-            world_registered(self.ptr as usize),
-            "world guard used after destroy"
-        );
-        // SAFETY: the live registration proves the value has not been destroyed.
-        // The guard owns the box and this borrow cannot outlive `self`.
-        unsafe { &*self.ptr }
+        match resolve_world(self.ptr) {
+            // SAFETY: the live shell maps to a real world owned by this guard,
+            // and this borrow cannot outlive the guard.
+            Ok(real) => unsafe { &*real },
+            Err(_) => panic!("world guard used after destroy"),
+        }
     }
 }
 
 impl std::ops::DerefMut for CosmosWorldGuard {
     fn deref_mut(&mut self) -> &mut Self::Target {
-        assert!(
-            world_registered(self.ptr as usize),
-            "world guard used after destroy"
-        );
-        // SAFETY: the live registration proves the value has not been destroyed,
-        // and `&mut self` gives this borrow exclusive access to the world.
-        unsafe { &mut *self.ptr }
+        match resolve_world(self.ptr) {
+            // SAFETY: the live shell maps to a real world owned by this guard,
+            // and `&mut self` gives this borrow exclusive access.
+            Ok(real) => unsafe { &mut *real },
+            Err(_) => panic!("world guard used after destroy"),
+        }
     }
 }
 
 impl Drop for CosmosWorldGuard {
     fn drop(&mut self) {
-        // If the host explicitly destroyed the owning pointer, that call already
-        // retired the address and dropped the value. Otherwise this guard is the
-        // owner-consuming exit. `ManuallyDrop` never deallocates the shell.
-        if retire_world(self.ptr as usize) {
-            // SAFETY: this call retired a live registration, so the value was
-            // still initialized and this is its only drop.
-            unsafe { quarantine_allocation(self.ptr) };
+        // If the host explicitly destroyed the handle, that call already
+        // removed the shell from the live set and released the real world.
+        // Otherwise this guard is the owner-consuming exit. Only the real
+        // allocation is freed; the shell is never freed.
+        if let Some(real) = take_world(self.ptr) {
+            // SAFETY: `take_world` removed the live shell, so this guard is the
+            // sole owner of the real allocation created in `new`.
+            unsafe { drop(Box::from_raw(real)) };
         }
     }
 }
 
-/// An owning pointer whose struct allocation survives both drop and consumption.
-///
-/// Dropping this guard releases `T`'s nested resources without deallocating its
-/// shell. Consuming it moves `T` out and suppresses the guard's drop, again
-/// leaving the shell allocated and uninitialized.
-struct QuarantinedBox<T> {
-    ptr: *mut T,
-}
-
-impl<T> QuarantinedBox<T> {
-    /// # Safety
-    /// `ptr` must point to a live, uniquely owned `T`. Its allocation must
-    /// remain allocated forever, including after this guard is consumed.
-    unsafe fn from_raw(ptr: *mut T) -> Self {
-        Self { ptr }
-    }
-
-    fn into_inner(self) -> T {
-        let this = std::mem::ManuallyDrop::new(self);
-        // SAFETY: the guard uniquely owns the value. Suppressing its drop makes
-        // this the single move out; the now-uninitialized shell stays allocated.
-        unsafe { std::ptr::read(this.ptr) }
-    }
-}
-
-impl<T> Drop for QuarantinedBox<T> {
-    fn drop(&mut self) {
-        // SAFETY: this guard owns the still-live value and is being dropped
-        // without having been consumed. Only the value is dropped, not `ptr`.
-        unsafe { quarantine_allocation(self.ptr) };
-    }
-}
-
-/// Take ownership of a builder this crate registered.
-///
-/// Null, misaligned, retired and never-registered pointers yield `None` and are
-/// not touched. A live registration is retired before the value is moved or
-/// dropped, so a second insert or destroy cannot affect the moved value.
-fn take_builder(
-    builder: *mut CosmosRigidBodyBuilder,
-) -> Option<QuarantinedBox<CosmosRigidBodyBuilder>> {
-    if builder.is_null() {
+/// Remove a live world shell and return its real allocation. `None` for null,
+/// misaligned, foreign or already-consumed handles.
+fn take_world(handle: *mut CosmosWorld) -> Option<*mut CosmosWorld> {
+    if handle.is_null() || !handle.is_aligned() {
         return None;
     }
-    let addr = builder as usize;
-    if !addr.is_multiple_of(std::mem::align_of::<CosmosRigidBodyBuilder>()) || !retire_builder(addr)
-    {
+    let removed = {
+        let mut registry = registry_lock(&WORLD_HANDLES);
+        registry.live.remove(&(handle as usize))
+    };
+    if !removed {
         return None;
     }
-    // SAFETY: `addr` was in the live set, so this is the allocation
-    // `register_builder` recorded and this call is the one that retired it.
-    // The guard never deallocates that allocation.
-    Some(unsafe { QuarantinedBox::from_raw(builder) })
+    // SAFETY: the shell was live and is deliberately never freed. Removing it
+    // makes this the single owner-consuming exit for the real allocation.
+    let real = unsafe { (*(handle as *const WorldShell)).world };
+    if real.is_null() { None } else { Some(real) }
+}
+
+/// Remove a live builder shell and return its real allocation. `None` for
+/// null, misaligned, foreign or already-consumed handles.
+fn take_builder_handle(handle: *mut CosmosRigidBodyBuilder) -> Option<*mut CosmosRigidBodyBuilder> {
+    if handle.is_null() || !handle.is_aligned() {
+        return None;
+    }
+    let removed = {
+        let mut registry = registry_lock(&BUILDER_HANDLES);
+        registry.live.remove(&(handle as usize))
+    };
+    if !removed {
+        return None;
+    }
+    // SAFETY: the shell was live and is deliberately never freed. Removing it
+    // makes this the single owner-consuming exit for the real allocation.
+    let real = unsafe { (*(handle as *const BuilderShell)).builder };
+    if real.is_null() { None } else { Some(real) }
+}
+
+/// Take ownership of a builder this crate registered and return its wrapper by
+/// value. Null, misaligned, consumed and foreign handle shells yield `None`.
+/// The shell is removed from the live set before the real builder is moved, so
+/// a second insert or destroy cannot affect the moved value.
+fn take_builder(builder: *mut CosmosRigidBodyBuilder) -> Option<CosmosRigidBodyBuilder> {
+    let real = take_builder_handle(builder)?;
+    // SAFETY: the live shell uniquely owned the real allocation from
+    // `Box::into_raw`. Moving the wrapper out of its box releases that box's
+    // storage without dropping the moved value.
+    Some(unsafe { *Box::from_raw(real) })
 }
 
 // ---------------------------------------------------------------------------
 // Builder
 // ---------------------------------------------------------------------------
 
-/// Build a dynamic rigid-body builder (mass in kg, initial position / velocity). The `*mut` is handed to the
-/// caller, who later passes it to `cosmos_world_insert_body`. A failure (panic) returns null.
+/// Build a dynamic rigid-body builder (mass in kg, initial position / velocity).
+/// The returned `*mut` is a handle-shell pointer; the caller later passes it to
+/// `cosmos_world_insert_body`. A failure (panic or failed shell registration)
+/// returns null; on shell-registration failure the freshly created real builder
+/// is released before returning.
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_satellite_builder(
     mass: f64,
@@ -685,23 +807,24 @@ pub extern "C" fn cosmos_satellite_builder(
             );
             return std::ptr::null_mut();
         }
-        let ptr = Box::into_raw(Box::new(CosmosRigidBodyBuilder::new(satellite_builder(
+        let real = Box::into_raw(Box::new(CosmosRigidBodyBuilder::new(satellite_builder(
             mass,
             Vector::new(px, py, pz),
             Vector::new(vx, vy, vz),
             radius,
         ))));
-        if !register_builder(ptr) {
-            // A live quarantined allocation cannot collide with a fresh Box.
-            // If that invariant is ever broken, the pointer's provenance is no
-            // longer trustworthy enough to drop it. Fail and retain everything.
-            set_error(
-                ERR_INTERNAL,
-                "new builder allocation reused a retired address",
-            );
-            return std::ptr::null_mut();
+        match register_builder_shell(real) {
+            Some(handle) => handle,
+            None => {
+                // Registration failed and left ownership of the real builder
+                // with this call; release it before reporting failure.
+                // SAFETY: `real` came from `Box::into_raw` above and no handle
+                // became live.
+                unsafe { drop(Box::from_raw(real)) };
+                set_error(ERR_INTERNAL, "builder handle shell registration failed");
+                std::ptr::null_mut()
+            }
         }
-        ptr
     })
 }
 
@@ -717,20 +840,19 @@ pub extern "C" fn cosmos_fixed_body_builder(
             set_error(ERR_INVALID_ARGUMENT, "position must be finite");
             return std::ptr::null_mut();
         }
-        let ptr = Box::into_raw(Box::new(CosmosRigidBodyBuilder::new(fixed_body_builder(
+        let real = Box::into_raw(Box::new(CosmosRigidBodyBuilder::new(fixed_body_builder(
             Vector::new(px, py, pz),
         ))));
-        if !register_builder(ptr) {
-            // A live quarantined allocation cannot collide with a fresh Box.
-            // If that invariant is ever broken, the pointer's provenance is no
-            // longer trustworthy enough to drop it. Fail and retain everything.
-            set_error(
-                ERR_INTERNAL,
-                "new builder allocation reused a retired address",
-            );
-            return std::ptr::null_mut();
+        match register_builder_shell(real) {
+            Some(handle) => handle,
+            None => {
+                // SAFETY: `real` came from `Box::into_raw` above and no handle
+                // became live.
+                unsafe { drop(Box::from_raw(real)) };
+                set_error(ERR_INTERNAL, "builder handle shell registration failed");
+                std::ptr::null_mut()
+            }
         }
-        ptr
     })
 }
 
@@ -796,29 +918,31 @@ pub extern "C" fn cosmos_builder_lock_translations(builder: *mut CosmosRigidBody
     });
 }
 
-/// Explicitly free a builder that has **not been inserted**. After `cosmos_world_insert_body` ownership has
-/// already moved, and this function must **not** be called again. null is a no-op. A pointer that was
-/// never registered, already destroyed, or misaligned is not freed; the error slot reports
-/// `ERR_INVALID_ARGUMENT` ("stale or not created here").
+/// Explicitly free a builder that has **not been inserted**. After
+/// `cosmos_world_insert_body` ownership has already moved, and this function
+/// must **not** be called again. null is a no-op. A handle that was never
+/// registered, already destroyed/consumed, or misaligned is not freed; the
+/// error slot reports `ERR_INVALID_ARGUMENT` ("stale or not created here").
+///
+/// The real builder allocation is released normally; its small handle shell
+/// stays allocated but is removed from the live set, so the old handle remains
+/// rejected forever.
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_builder_destroy(builder: *mut CosmosRigidBodyBuilder) {
     ffi_guard((), || {
         if builder.is_null() {
             return;
         }
-        let addr = builder as usize;
-        if !addr.is_multiple_of(std::mem::align_of::<CosmosRigidBodyBuilder>())
-            || !retire_builder(addr)
-        {
+        let Some(real) = take_builder_handle(builder) else {
             set_error(
                 ERR_INVALID_ARGUMENT,
                 "builder handle is stale or was not created here",
             );
             return;
-        }
-        // SAFETY: the address was live and is now retired. Drop the builder's
-        // nested resources but retain its shell to prevent address-reuse ABA.
-        unsafe { quarantine_allocation(builder) };
+        };
+        // SAFETY: `take_builder_handle` removed the live shell and transferred
+        // the unique real allocation to this call.
+        unsafe { drop(Box::from_raw(real)) };
     });
 }
 
@@ -838,7 +962,9 @@ pub extern "C" fn cosmos_builder_destroy(builder: *mut CosmosRigidBodyBuilder) {
 /// - `verlet_substeps`: internal substep count of the Verlet path (≥1, effective only in `Verlet` mode);
 /// - `n`: the n-body mutual-attraction softening square term (m²); 0 means no softening.
 ///
-/// A failure (panic) returns null.
+/// Returns a handle-shell pointer on success. A failure (panic or failed shell
+/// registration) returns null; on shell-registration failure the freshly
+/// created real world is released before returning.
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_create(
     dt: f64,
@@ -882,43 +1008,45 @@ pub extern "C" fn cosmos_world_create(
             verlet_substeps: verlet_substeps.max(1),
             ..CosmosWorldConfig::default()
         };
-        let ptr = Box::into_raw(Box::new(CosmosWorld::new(cfg)));
-        if !register_world(ptr) {
-            // A live quarantined allocation cannot collide with a fresh Box.
-            // If that invariant is ever broken, the pointer's provenance is no
-            // longer trustworthy enough to drop it. Fail and retain everything.
-            set_error(
-                ERR_INTERNAL,
-                "new world allocation reused a retired address",
-            );
-            return std::ptr::null_mut();
+        let real = Box::into_raw(Box::new(CosmosWorld::new(cfg)));
+        match register_world_shell(real) {
+            Some(handle) => handle,
+            None => {
+                // Registration failed and left ownership of the real world
+                // with this call; release it before reporting failure.
+                // SAFETY: `real` came from `Box::into_raw` above and no handle
+                // became live.
+                unsafe { drop(Box::from_raw(real)) };
+                set_error(ERR_INTERNAL, "world handle shell registration failed");
+                std::ptr::null_mut()
+            }
         }
-        ptr
     })
 }
 
 /// Destroy an owning world registration. null is a no-op.
 ///
-/// A pointer that was never registered, already destroyed, or misaligned is not
+/// A handle that was never registered, already destroyed, or misaligned is not
 /// freed. The error slot reports `ERR_INVALID_ARGUMENT` ("stale or not created
-/// here"), and a second call on the same address takes that path.
+/// here"), and a second call on the same handle takes that path. The real world
+/// allocation is released normally; its small handle shell stays allocated but
+/// is removed from the live set, so the old handle remains rejected forever.
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_destroy(world: *mut CosmosWorld) {
     ffi_guard((), || {
         if world.is_null() {
             return;
         }
-        let addr = world as usize;
-        if !addr.is_multiple_of(std::mem::align_of::<CosmosWorld>()) || !retire_world(addr) {
+        let Some(real) = take_world(world) else {
             set_error(
                 ERR_INVALID_ARGUMENT,
                 "world handle is stale or is not an owning registration",
             );
             return;
-        }
-        // SAFETY: the address was live and is now retired. Drop every nested
-        // world resource but retain its shell to prevent address-reuse ABA.
-        unsafe { quarantine_allocation(world) };
+        };
+        // SAFETY: `take_world` removed the live shell and transferred the unique
+        // real allocation to this call.
+        unsafe { drop(Box::from_raw(real)) };
     });
 }
 
@@ -1047,10 +1175,11 @@ pub extern "C" fn cosmos_world_add_n_body(world: *mut CosmosWorld, body: u64, ma
 /// the builder is still inserted (its handle is returned).
 ///
 /// Failure is `0`, matching every other `*_out` style entry point: `pack_handle`
-/// adds 1, so `0` can never be a real handle. When `world` is null the builder is
-/// **dropped** here (ownership transferred, so a host that obeys the contract
-/// does not leak the inner builder on a failed insert). Its outer allocation is
-/// retained as a quarantined shell to prevent address-reuse ABA.
+/// adds 1, so `0` can never be a real handle. When `world` is null the real
+/// builder is **dropped** here (ownership transferred, so a host that obeys the
+/// contract does not leak it on a failed insert). Its handle shell stays
+/// allocated but is removed from the live set, so the old builder handle can
+/// never be reused.
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_insert_body_as_gravity_source(
     world: *mut CosmosWorld,
@@ -1077,7 +1206,7 @@ pub extern "C" fn cosmos_world_insert_body_as_gravity_source(
             }
             return 0;
         };
-        pack_handle(w.insert_body_as_gravity_source(builder.into_inner().into_inner(), mass))
+        pack_handle(w.insert_body_as_gravity_source(builder.into_inner(), mass))
     })
 }
 
@@ -1085,8 +1214,8 @@ pub extern "C" fn cosmos_world_insert_body_as_gravity_source(
 /// ownership transfers.
 ///
 /// Failure is `0` (see [`cosmos_world_insert_body_as_gravity_source`]); a null
-/// `world` still drops the inner builder instead of leaking it, while the outer
-/// allocation remains quarantined.
+/// `world` still drops the real builder instead of leaking it, while the handle
+/// shell stays allocated and unregistered.
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_insert_body(
     world: *mut CosmosWorld,
@@ -1111,7 +1240,7 @@ pub extern "C" fn cosmos_world_insert_body(
             }
             return 0;
         };
-        pack_handle(w.insert_body(builder.into_inner().into_inner()))
+        pack_handle(w.insert_body(builder.into_inner()))
     })
 }
 

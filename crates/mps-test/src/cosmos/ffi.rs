@@ -2922,8 +2922,9 @@ fn apply_body_burn_writes_mass_and_rejects_a_zero_direction() {
     assert_eq!(world.body_mass(body).expect("body"), mass_before);
 }
 
-/// Destroying a world retires its address forever. Rebuilding cannot reanimate
-/// the old handle or let operations on it affect the replacement world.
+/// Destroying a world removes its handle shell from the live set forever.
+/// Rebuilding uses a fresh shell and cannot reanimate the old handle or let
+/// operations on it affect the replacement world.
 #[test]
 fn world_destroy_twice_is_not_a_double_free() {
     use mps_cosmos::ffi::{
@@ -2931,12 +2932,6 @@ fn world_destroy_twice_is_not_a_double_free() {
         cosmos_world_dynamic_body_snapshot_count, cosmos_world_insert_body,
     };
     use mps_formula::error::{ERR_INVALID_ARGUMENT, clear_error, error_code};
-
-    eprintln!(
-        "quarantined shell sizes: CosmosWorld={} bytes, CosmosRigidBodyBuilder={} bytes",
-        std::mem::size_of::<CosmosWorld>(),
-        std::mem::size_of::<mps_cosmos::bodies::CosmosRigidBodyBuilder>()
-    );
 
     let world = cosmos_world_create(0.01, 4, 1, 1, 1, 0.0);
     assert!(!world.is_null());
@@ -2950,7 +2945,10 @@ fn world_destroy_twice_is_not_a_double_free() {
 
     let again = cosmos_world_create(0.01, 4, 1, 1, 1, 0.0);
     assert!(!again.is_null(), "a later create must still succeed");
-    assert_ne!(again, world, "the retired allocation must stay quarantined");
+    assert_ne!(
+        again, world,
+        "a fresh world handle must use a distinct, never-reused shell"
+    );
     assert_eq!(cosmos_world_dynamic_body_snapshot_count(again), 0);
 
     clear_error();
@@ -2967,8 +2965,8 @@ fn world_destroy_twice_is_not_a_double_free() {
 
     cosmos_world_destroy(again);
 
-    // Churn makes allocator reuse likely in the unsafe baseline. Every fresh
-    // allocation must instead avoid the original quarantined address.
+    // Churn makes reuse of the now-freed real world address likely. Every fresh
+    // handle must still get its own shell and leave the original handle dead.
     for _ in 0..32 {
         let churned = cosmos_world_create(0.01, 4, 1, 1, 1, 0.0);
         assert!(!churned.is_null());
@@ -2981,49 +2979,83 @@ fn world_destroy_twice_is_not_a_double_free() {
     }
 }
 
-/// A value manually reconstructed at a retired address is not dropped by the
-/// rejected registration. This forces the exact same-address case that normal
-/// Box churn can no longer produce after quarantine.
+/// Registering an owned world returns a fresh shell handle, distinct from the
+/// real allocation address. Destroying that handle leaves the shell permanently
+/// rejected.
 #[test]
-fn retired_world_reregistration_does_not_drop_reused_value() {
+fn registering_an_owned_world_returns_a_handle_shell() {
     use mps_cosmos::ffi::{
-        cosmos_register_world, cosmos_world_create, cosmos_world_destroy,
-        cosmos_world_dynamic_body_snapshot_count, cosmos_world_is_registered,
+        cosmos_register_world, cosmos_world_destroy, cosmos_world_dynamic_body_snapshot_count,
+        cosmos_world_is_registered,
     };
     use mps_formula::error::{ERR_INVALID_ARGUMENT, clear_error, error_code};
 
-    let world = cosmos_world_create(0.01, 4, 1, 1, 1, 0.0);
-    assert!(!world.is_null());
-    cosmos_world_destroy(world);
-
-    // SAFETY: destroy retained this allocated but uninitialized shell. The test
-    // initializes it with a new value, owns that value until the final manual
-    // drop, and never deallocates the quarantined shell.
-    unsafe { world.write(empty_world()) };
-    unsafe { &mut *world }.insert_body(satellite_builder(1.0, Vector::ZERO, Vector::ZERO, 0.1));
-
-    clear_error();
-    // SAFETY: this deliberately exercises the owning entry at a retired
-    // address. Registration rejects it before taking ownership or accessing
-    // the manually reconstructed value.
-    unsafe { cosmos_register_world(world) };
-    assert_eq!(error_code(), ERR_INVALID_ARGUMENT);
-    assert!(!cosmos_world_is_registered(world));
-    assert_eq!(
-        unsafe { &*world }.bodies().len(),
-        1,
-        "rejected owning registration must not drop the reused value"
+    // SAFETY: this is the unique allocation from `Box::into_raw`; ownership is
+    // transferred only if registration succeeds.
+    let real = Box::into_raw(Box::new(empty_world()));
+    // SAFETY: `real` is a valid, uniquely owned `CosmosWorld` allocation.
+    let handle = unsafe { cosmos_register_world(real) };
+    assert!(!handle.is_null(), "registering a fresh world must succeed");
+    assert_ne!(
+        handle as usize, real as usize,
+        "the handle must be a separate shell, not the real world address"
     );
+    assert!(cosmos_world_is_registered(handle));
+    assert_eq!(cosmos_world_dynamic_body_snapshot_count(handle), 0);
+
+    cosmos_world_destroy(handle);
+    assert!(!cosmos_world_is_registered(handle));
     clear_error();
-    assert_eq!(cosmos_world_dynamic_body_snapshot_count(world), 0);
+    assert_eq!(cosmos_world_dynamic_body_snapshot_count(handle), 0);
     assert_eq!(error_code(), ERR_INVALID_ARGUMENT);
 
-    // SAFETY: the test initialized this value above and has not dropped it yet.
-    // Only its nested resources are released; the shell remains quarantined.
-    unsafe { std::ptr::drop_in_place(world) };
+    assert!(
+        unsafe { cosmos_register_world(std::ptr::null_mut()) }.is_null(),
+        "registering null must fail without taking ownership"
+    );
 }
 
-/// Dropping an owning guard retires its raw address and rejects later queries.
+/// Registering an owned builder returns a handle shell that resolves to the
+/// real builder and can be destroyed normally.
+#[test]
+fn registering_an_owned_builder_returns_a_handle_shell() {
+    use mps_cosmos::bodies::CosmosRigidBodyBuilder;
+    use mps_cosmos::ffi::{
+        cosmos_builder_destroy, cosmos_builder_is_registered, cosmos_register_builder,
+    };
+    use mps_formula::error::{ERR_INVALID_ARGUMENT, clear_error, error_code};
+
+    let real = Box::into_raw(Box::new(CosmosRigidBodyBuilder::new(satellite_builder(
+        1.0,
+        Vector::ZERO,
+        Vector::ZERO,
+        0.1,
+    ))));
+    // SAFETY: `real` is a valid, uniquely owned builder allocation.
+    let handle = unsafe { cosmos_register_builder(real) };
+    assert!(
+        !handle.is_null(),
+        "registering a fresh builder must succeed"
+    );
+    assert_ne!(
+        handle as usize, real as usize,
+        "the builder handle must be a separate shell"
+    );
+    assert!(cosmos_builder_is_registered(handle));
+
+    cosmos_builder_destroy(handle);
+    assert!(!cosmos_builder_is_registered(handle));
+    clear_error();
+    cosmos_builder_destroy(handle);
+    assert_eq!(error_code(), ERR_INVALID_ARGUMENT);
+    assert!(
+        unsafe { cosmos_register_builder(std::ptr::null_mut()).is_null() },
+        "registering a null builder must fail without taking ownership"
+    );
+}
+
+/// Dropping an owning guard removes its handle shell from the live set and
+/// rejects later queries on that handle.
 #[test]
 fn owned_world_guard_drop_rejects_the_old_address() {
     use mps_cosmos::ffi::{cosmos_world_dynamic_body_snapshot_count, cosmos_world_is_registered};
@@ -3041,7 +3073,8 @@ fn owned_world_guard_drop_rejects_the_old_address() {
     assert_eq!(error_code(), ERR_INVALID_ARGUMENT);
 }
 
-/// Explicit destroy and the owning guard's drop coordinate through retirement.
+/// Explicit destroy and the owning guard's drop coordinate through the handle
+/// shell, so only the successful live removal releases the real world.
 #[test]
 fn owned_world_destroy_and_guard_drop_do_not_double_drop() {
     use mps_cosmos::ffi::{
@@ -3062,40 +3095,48 @@ fn owned_world_destroy_and_guard_drop_do_not_double_drop() {
     drop(world);
 }
 
-/// A retired guard address cannot be registered again, so an old raw handle
-/// cannot address a replacement object reconstructed in the same shell.
+/// Guards expose distinct shell handles; dropping one guard rejects only its
+/// own handle and leaves a replacement guard's world untouched.
 #[test]
-fn reused_owned_world_address_cannot_reanimate_an_old_handle() {
-    use mps_cosmos::ffi::{
-        cosmos_register_world, cosmos_world_dynamic_body_snapshot_count, cosmos_world_is_registered,
-    };
+fn owned_world_guard_handles_are_distinct_shells() {
+    use mps_cosmos::ffi::{cosmos_world_dynamic_body_snapshot_count, cosmos_world_is_registered};
     use mps_formula::error::{ERR_INVALID_ARGUMENT, clear_error, error_code};
 
+    let mut first = CosmosWorldGuard::new(empty_world());
+    let first_handle = first.as_mut_ptr();
+    let mut second = CosmosWorldGuard::new(empty_world());
+    let second_handle = second.as_mut_ptr();
+    assert_ne!(
+        first_handle, second_handle,
+        "each guard must receive its own handle shell"
+    );
+    assert!(cosmos_world_is_registered(first_handle));
+    assert!(cosmos_world_is_registered(second_handle));
+
+    drop(first);
+    assert!(!cosmos_world_is_registered(first_handle));
+    clear_error();
+    assert_eq!(cosmos_world_dynamic_body_snapshot_count(first_handle), 0);
+    assert_eq!(error_code(), ERR_INVALID_ARGUMENT);
+    assert!(
+        cosmos_world_is_registered(second_handle),
+        "dropping one guard must not retire another guard's handle"
+    );
+    assert_eq!(cosmos_world_dynamic_body_snapshot_count(second_handle), 0);
+}
+
+/// Dereferencing a guard after an explicit FFI destroy panics, and the guard's
+/// drop during unwinding does not release the world a second time.
+#[test]
+#[should_panic(expected = "world guard used after destroy")]
+fn owned_world_guard_deref_after_destroy_panics() {
+    use mps_cosmos::ffi::cosmos_world_destroy;
+
     let mut world = CosmosWorldGuard::new(empty_world());
+    world.insert_body(satellite_builder(1.0, Vector::ZERO, Vector::ZERO, 0.1));
     let ptr = world.as_mut_ptr();
-    drop(world);
-
-    // SAFETY: guard drop retained this allocated but uninitialized shell. The
-    // test initializes one replacement and drops it before returning.
-    unsafe {
-        ptr.write(empty_world());
-        (&mut *ptr).insert_body(satellite_builder(1.0, Vector::ZERO, Vector::ZERO, 0.1));
-    }
-
-    clear_error();
-    // SAFETY: this artificial same-address owning registration is rejected
-    // before it can take ownership of or access the replacement value.
-    unsafe { cosmos_register_world(ptr) };
-    assert_eq!(error_code(), ERR_INVALID_ARGUMENT);
-    assert!(!cosmos_world_is_registered(ptr));
-
-    clear_error();
-    assert_eq!(cosmos_world_dynamic_body_snapshot_count(ptr), 0);
-    assert_eq!(error_code(), ERR_INVALID_ARGUMENT);
-    // SAFETY: the rejected registration and stale query leave the replacement
-    // initialized and owned by this test.
-    assert_eq!(unsafe { &*ptr }.bodies().len(), 1);
-    unsafe { ptr.drop_in_place() };
+    cosmos_world_destroy(ptr);
+    let _ = world.body_count();
 }
 
 /// A misaligned address must be rejected by a cheap entry without a crash.
@@ -3110,8 +3151,9 @@ fn world_step_rejects_a_misaligned_pointer() {
     assert_eq!(error_code(), ERR_INVALID_ARGUMENT);
 }
 
-/// Destroy and consumption both retire a builder address without making later
-/// builders stale or letting old handles mutate the destination world.
+/// Destroy and consumption both remove a builder handle shell from the live set
+/// without making later builders stale or letting old handles mutate the
+/// destination world.
 #[test]
 fn builder_destroy_twice_is_not_a_double_free() {
     use mps_cosmos::ffi::{
@@ -3144,6 +3186,10 @@ fn builder_destroy_twice_is_not_a_double_free() {
 
     let after_consume = cosmos_satellite_builder(2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0);
     assert_ne!(after_consume, after_destroy);
+    assert_ne!(
+        after_consume, destroyed,
+        "each builder round must receive its own handle shell"
+    );
     cosmos_builder_destroy(after_destroy);
     assert_eq!(error_code(), ERR_INVALID_ARGUMENT);
     assert_eq!(

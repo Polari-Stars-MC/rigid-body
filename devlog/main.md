@@ -14,6 +14,7 @@
 
 # Logs
 
+- [2026-12-16_22-05-09.md](logs/2026-12-16_22-05-09.md) — replace large retired Cosmos shells with compact handle shells and add GPU mirror guards
 - [2026-12-16_20-40-13.md](logs/2026-12-16_20-40-13.md) — complete exact domain separation, framed arena authority, velocity rebasing, handle quarantine and JNI ledger checks
 - [2026-12-16_15-20-43.md](logs/2026-12-16_15-20-43.md) — repair formula, force-queue, frame, JNI and lifecycle contracts through parallel audits and reviewed implementation
 - [2026-12-16_10-40-40.md](logs/2026-12-16_10-40-40.md) — fix the 10R gravity seam, preserve nested domain-cache state, and document host capability boundaries
@@ -246,3 +247,4 @@ log: 2026-12-15 22:57:33 - [Advance integration, archive, host-contract and grav
 log: 2026-12-16 10:40:40 - [Close the 10R gravity seam and nested domain-cache lifecycle gaps](logs/2026-12-16_10-40-40.md).
 log: 2026-12-16 15:20:43 - [Repair formula, force-queue, frame, JNI and lifecycle contracts through parallel audits and reviewed implementation](logs/2026-12-16_15-20-43.md).
 log: 2026-12-16 20:40:13 - [Complete exact domain separation, framed arena authority, velocity rebasing, handle quarantine and JNI ledger checks](logs/2026-12-16_20-40-13.md).
+log: 2026-12-16 22:05:09 - [Replace large retired Cosmos shells with compact handle shells and add GPU mirror guards](logs/2026-12-16_22-05-09.md).

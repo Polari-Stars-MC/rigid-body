@@ -1077,9 +1077,11 @@ typedef struct ChunkRef ChunkRef;
  *
  * `#[repr(transparent)]` is deliberately not added (otherwise cbindgen looks through the single-field struct and emits the header's
  * typedef as an alias to an undefined `RigidBodyBuilder`, so `cosmos.h` again fails to
- * compile). Boxing the inner builder keeps the permanently quarantined outer
- * allocation pointer-sized. Both C and JNI creation go through the same C
- * constructor, so both paths allocate and register this exact wrapper type.
+ * compile). The FFI layer exposes this wrapper through a separate, small,
+ * never-freed handle shell whose address is the pointer handed to C/JNI; the
+ * real wrapper allocation, including this `RigidBodyBuilder`, is released
+ * normally by destroy or insertion. Both C and JNI creation go through the same
+ * C constructor, so both paths allocate and register this exact wrapper type.
  */
 typedef struct CosmosRigidBodyBuilder CosmosRigidBodyBuilder;
 
@@ -1601,8 +1603,11 @@ extern "C" {
 uint32_t cosmos_abi_version(void);
 
 /**
- * Build a dynamic rigid-body builder (mass in kg, initial position / velocity). The `*mut` is handed to the
- * caller, who later passes it to `cosmos_world_insert_body`. A failure (panic) returns null.
+ * Build a dynamic rigid-body builder (mass in kg, initial position / velocity).
+ * The returned `*mut` is a handle-shell pointer; the caller later passes it to
+ * `cosmos_world_insert_body`. A failure (panic or failed shell registration)
+ * returns null; on shell-registration failure the freshly created real builder
+ * is released before returning.
  */
 struct CosmosRigidBodyBuilder *cosmos_satellite_builder(double mass,
                                                         double px,
@@ -1638,10 +1643,15 @@ void cosmos_builder_set_gravity_scale(struct CosmosRigidBodyBuilder *builder, do
 void cosmos_builder_lock_translations(struct CosmosRigidBodyBuilder *builder);
 
 /**
- * Explicitly free a builder that has **not been inserted**. After `cosmos_world_insert_body` ownership has
- * already moved, and this function must **not** be called again. null is a no-op. A pointer that was
- * never registered, already destroyed, or misaligned is not freed; the error slot reports
- * `ERR_INVALID_ARGUMENT` ("stale or not created here").
+ * Explicitly free a builder that has **not been inserted**. After
+ * `cosmos_world_insert_body` ownership has already moved, and this function
+ * must **not** be called again. null is a no-op. A handle that was never
+ * registered, already destroyed/consumed, or misaligned is not freed; the
+ * error slot reports `ERR_INVALID_ARGUMENT` ("stale or not created here").
+ *
+ * The real builder allocation is released normally; its small handle shell
+ * stays allocated but is removed from the live set, so the old handle remains
+ * rejected forever.
  */
 void cosmos_builder_destroy(struct CosmosRigidBodyBuilder *builder);
 
@@ -1658,7 +1668,9 @@ void cosmos_builder_destroy(struct CosmosRigidBodyBuilder *builder);
  * - `verlet_substeps`: internal substep count of the Verlet path (≥1, effective only in `Verlet` mode);
  * - `n`: the n-body mutual-attraction softening square term (m²); 0 means no softening.
  *
- * A failure (panic) returns null.
+ * Returns a handle-shell pointer on success. A failure (panic or failed shell
+ * registration) returns null; on shell-registration failure the freshly
+ * created real world is released before returning.
  */
 struct CosmosWorld *cosmos_world_create(double dt,
                                         uint32_t solver_iterations,
@@ -1670,9 +1682,11 @@ struct CosmosWorld *cosmos_world_create(double dt,
 /**
  * Destroy an owning world registration. null is a no-op.
  *
- * A pointer that was never registered, already destroyed, or misaligned is not
+ * A handle that was never registered, already destroyed, or misaligned is not
  * freed. The error slot reports `ERR_INVALID_ARGUMENT` ("stale or not created
- * here"), and a second call on the same address takes that path.
+ * here"), and a second call on the same handle takes that path. The real world
+ * allocation is released normally; its small handle shell stays allocated but
+ * is removed from the live set, so the old handle remains rejected forever.
  */
 void cosmos_world_destroy(struct CosmosWorld *world);
 
@@ -1730,10 +1744,11 @@ uint8_t cosmos_world_add_n_body(struct CosmosWorld *world,
  * the builder is still inserted (its handle is returned).
  *
  * Failure is `0`, matching every other `*_out` style entry point: `pack_handle`
- * adds 1, so `0` can never be a real handle. When `world` is null the builder is
- * **dropped** here (ownership transferred, so a host that obeys the contract
- * does not leak the inner builder on a failed insert). Its outer allocation is
- * retained as a quarantined shell to prevent address-reuse ABA.
+ * adds 1, so `0` can never be a real handle. When `world` is null the real
+ * builder is **dropped** here (ownership transferred, so a host that obeys the
+ * contract does not leak it on a failed insert). Its handle shell stays
+ * allocated but is removed from the live set, so the old builder handle can
+ * never be reused.
  */
 uint64_t cosmos_world_insert_body_as_gravity_source(struct CosmosWorld *world,
                                                     struct CosmosRigidBodyBuilder *builder,
@@ -1744,8 +1759,8 @@ uint64_t cosmos_world_insert_body_as_gravity_source(struct CosmosWorld *world,
  * ownership transfers.
  *
  * Failure is `0` (see [`cosmos_world_insert_body_as_gravity_source`]); a null
- * `world` still drops the inner builder instead of leaking it, while the outer
- * allocation remains quarantined.
+ * `world` still drops the real builder instead of leaking it, while the handle
+ * shell stays allocated and unregistered.
  */
 uint64_t cosmos_world_insert_body(struct CosmosWorld *world,
                                   struct CosmosRigidBodyBuilder *builder);

@@ -5,10 +5,10 @@ use dioxus_i18n::t;
 /// Live-worked example: Java enqueues forces → native consumes in world_step.
 ///
 /// Code samples are stored as Rust raw string literals instead of in the FTL
-/// catalogues, because Fluent 0.16 does not allow literal `{` / `}` characters
-/// in pattern values (they always start an inline expression). Code blocks
-/// that legitimately contain braces — C structs, Rust `fn { ... }`, Java
-/// `if (...) { ... }` — must therefore live outside i18n.
+/// catalogues: Fluent pattern values interpret `{` / `}` as inline-expression
+/// delimiters rather than literal characters. Code blocks that legitimately
+/// contain braces — C structs, Rust `fn { ... }`, Java `if (...) { ... }` —
+/// must therefore live outside i18n.
 const FFI_SAMPLE: &str = r#"
 // Header struct (64 bytes, 64-byte aligned). `rigid_body.h` declares it
 // OPAQUE (`typedef struct ForceQueueHeader ForceQueueHeader;`) because the
