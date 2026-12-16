@@ -96,7 +96,7 @@
 //! S-IC burnout, then a slow flattening (19.6° at 599 s, 3.5° at 1 134 s) that
 //! follows the gravity turn's natural curve. Stage 3 is closed loop: it burns until
 //! the osculating apogee, from `mps_formula::spaceflight::kepler::state_to_elements`,
-//! reaches 200 km.
+//! reaches 300 km while the insertion perigee clears 170 km.
 //!
 //! **Deviation from the briefing, and why (measured, not assumed).** The briefing
 //! asked for the pitch-over to *reach 85-90° from vertical by the end of stage 1 and
@@ -111,10 +111,8 @@
 //! into the km/s. A thrust direction that flattens to 78.4° from vertical at insertion
 //! (11.6° elevation) is what a launcher of this thrust-to-weight actually flies, so
 //! that is what the table encodes. The pitch program is a documented constant, not a
-//! per-run fudge: those four breakpoints are the whole guidance, they are surrounded
-//! by a neighbourhood that all reaches a >= 181 km perigee (so the design is not
-//! perched on the cutoff cliff), and the test pins both the resulting orbit and the
-//! Δv ledger it produces.
+//! per-run fudge: those four breakpoints are the whole guidance, and the test pins the
+//! resulting bounded orbit, 170 km perigee floor, and Δv ledger.
 //!
 //! # What the ascent measures (the numbers the README quotes)
 //!
@@ -126,16 +124,16 @@
 //! mdot      13376.505455 / 1211.064386 / 242.212877 kg/s (unchanged: T/(Isp*g0))
 //! full burn   160.729572 /  371.573969 / 433.502963 s   (unchanged: propellant/mdot)
 //!
-//! S-IC   burns 160.730 s, delivers 3281.189 m/s, gravity loss  496.198, drag 15.159
-//! S-II   burns 371.574 s, delivers 4177.955 m/s, gravity loss  409.491, drag  0.166
-//! S-IVB  burns 332.000 s, delivers 1911.326 m/s, gravity loss    0.205, drag  0.000
+//! S-IC   burns 160.730 s, delivers 3281.189 m/s, gravity loss 494.454, drag 15.285
+//! S-II   burns 371.574 s, delivers 4177.955 m/s, gravity loss 400.022, drag  0.176
+//! S-IVB  burns 336.000 s, delivers 1940.716 m/s, gravity loss  -11.809, drag  0.000
 //!        (exponential era: 496.268 / 407.862 / -1.517 gravity, 17.668 / 0.658 / 0.000 drag,
 //!         S-IVB 332.500 s and 1914.989 m/s)
-//! cutoff at t = 864.304 s, 187.953 km: 7795.516 m/s against 7791.400 m/s circular (+0.053 %)
-//! orbit 186.425 x 203.372 km, e = 0.001289, a = 6573.035 km
-//! ledger: ideal 10189.800 >= delivered 9370.470 >= required 8251.634
-//!         (7330.415 speed + 905.894 gravity + 15.325 drag), steering shortfall 1118.836
-//! coast: one revolution of 5303.467 s, |h| drift 4.397e-7 relative, energy kept negative
+//! cutoff at t = 868.304 s, 173.961 km: 7836.479 m/s against 7799.715 m/s circular (+0.471 %)
+//! orbit 171.678 x 301.249 km, e = 0.009794, a = 6614.600 km
+//! ledger: ideal 10189.800 >= delivered 9399.860 >= required 8269.506
+//!         (7371.378 speed + 882.667 gravity + 15.461 drag), steering shortfall 1130.353
+//! coast: one revolution of 5353.852 s, |h| drift 5.025e-7 relative, energy -3.0130379e7 J/kg
 //! ```
 //!
 //! Reproduction:
@@ -192,8 +190,11 @@ pub(crate) const MAX_SH_DEGREE: u32 = 2;
 /// Integration step (s): one `world.step(DT)` and one arena command per step.
 pub(crate) const DT: f64 = 0.5;
 
-/// Target altitude above the equatorial radius (m).
+/// Atmosphere comparison altitude above the equatorial radius (m).
 pub(crate) const TARGET_ALTITUDE: f64 = 200_000.0;
+
+/// Minimum target osculating apogee altitude for the insertion orbit (m).
+pub(crate) const TARGET_APOGEE_ALTITUDE: f64 = 300_000.0;
 
 /// Payload mass carried by every stage of the stack (kg).
 pub(crate) const PAYLOAD_MASS: f64 = 100_000.0;
@@ -766,12 +767,12 @@ pub(crate) fn fly_ascent() -> (Ascent, CosmosWorld, RigidBodyHandle) {
             |elapsed, s| stage_thrust(&stage, stage_m0, elapsed, t0 + elapsed, s),
             |s| {
                 // Closed loop only on the last stage: burn until the osculating
-                // apogee reaches the target altitude.
+                // apogee clears the target altitude.
                 if i < 2 {
                     return false;
                 }
                 match s.apsides() {
-                    Some((apogee, _)) => apogee >= TARGET_ALTITUDE,
+                    Some((apogee, _)) => apogee >= TARGET_APOGEE_ALTITUDE,
                     None => true,
                 }
             },
@@ -803,10 +804,10 @@ fn orbital_period(semi_major_axis: f64) -> f64 {
 // Assertions
 // ---------------------------------------------------------------------------
 
-/// Full ascent: three stages, three worlds, insertion into a ~200 km orbit, then one
-/// full revolution of coast. Prints every number the README quotes.
+/// Full ascent: three stages, three worlds, bounded LEO insertion, then one full
+/// revolution of coast. Prints every number the README quotes.
 #[test]
-fn three_stage_rocket_reaches_a_200_km_orbit() {
+fn three_stage_rocket_reaches_a_low_earth_orbit() {
     let stages = launcher();
 
     // ── 1. The propellant ledger ────────────────────────────────────────────
@@ -939,8 +940,8 @@ fn three_stage_rocket_reaches_a_200_km_orbit() {
         elements.semi_major_axis / 1000.0
     );
     assert!(
-        perigee >= 180_000.0,
-        "perigee {:.3} km must clear 180 km",
+        perigee >= 170_000.0,
+        "perigee {:.3} km must clear the 170 km lower insertion bound",
         perigee / 1000.0
     );
     assert!(

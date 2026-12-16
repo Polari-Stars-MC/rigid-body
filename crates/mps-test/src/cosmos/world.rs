@@ -1188,6 +1188,72 @@ fn n_body_optimized_matches_serial_reference_bit_identical() {
     }
 }
 
+/// Root-frame Verlet evaluates every endpoint kick against one shared drifted
+/// n-body snapshot.  This keeps internal pair forces equal and opposite, so
+/// total linear momentum is conserved.  This evidence is deliberately limited
+/// to root-frame bodies: `advance_framed_bodies` still evaluates framed probes
+/// against the frozen substep-start source snapshot until it has a shared,
+/// frame-local endpoint table.
+#[test]
+fn root_frame_verlet_n_body_conserves_linear_momentum() {
+    let masses = [2.0e15, 7.0e14, 1.1e15];
+    let positions = [
+        Vector::new(-80_000.0, 2_000.0, 0.0),
+        Vector::new(35_000.0, -4_000.0, 1_000.0),
+        Vector::new(145_000.0, 8_000.0, -2_000.0),
+    ];
+    let velocities = [
+        Vector::new(0.0, 0.25, -0.1),
+        Vector::new(-0.3, 0.0, 0.2),
+        Vector::new(0.1, -0.2, 0.0),
+    ];
+    let mut world = CosmosWorld::new(CosmosWorldConfig {
+        gravity: Vector::ZERO,
+        dt: 20.0,
+        solver_iterations: 1,
+        ccd_substeps: 0,
+        n_body_softening_sq: 0.0,
+        central_body: None,
+        orbit_integration: OrbitIntegration::Verlet,
+        verlet_substeps: 1,
+        adaptive_substeps: false,
+        adaptive_tolerance: 1e-9,
+        relativistic_correction: mps_cosmos::world::RelativisticCorrection::None,
+    });
+
+    let mut handles = Vec::new();
+    for i in 0..masses.len() {
+        let h = world.insert_body(
+            satellite_builder(masses[i], positions[i], velocities[i], 1.0)
+                .linear_damping(0.0)
+                .angular_damping(0.0)
+                .gravity_scale(0.0),
+        );
+        world.add_n_body(h, masses[i]);
+        handles.push(h);
+    }
+
+    let momentum = |world: &CosmosWorld| {
+        handles
+            .iter()
+            .zip(masses)
+            .fold(Vector::ZERO, |sum, (&h, mass)| {
+                sum + world.body_linvel(h).expect("body exists") * mass
+            })
+    };
+    let initial = momentum(&world);
+    for _ in 0..50 {
+        world.step(20.0);
+    }
+    let final_momentum = momentum(&world);
+    let scale: f64 = masses.iter().sum::<f64>() * 0.3;
+    let relative_drift = (final_momentum - initial).length() / scale;
+    assert!(
+        relative_drift < 2e-13,
+        "root-frame synchronized Verlet should conserve internal n-body momentum; relative drift={relative_drift:e}, p0={initial:?}, p1={final_momentum:?}"
+    );
+}
+
 /// High-order + Kahan integrator optimisation-consistency regression: the parallel-precomputed high-order / Kahan advance must match the
 /// naive serial reference (calling the pure functions `advance_highorder` / `advance_highorder_kahan`
 /// directly) bit for bit.
@@ -1654,8 +1720,10 @@ fn scenario_bit_identical_determinism_gate() {
     }
 }
 
-/// The opt-in RapierForce spin impulse must match Γ dt / I. The companion
-/// reaction remains an analytic budget, so both orbits must agree exactly.
+/// The opt-in RapierForce tide applies only the satellite spin impulse Γ dt / I.
+/// It does not apply the equal-and-opposite orbital force: the orbit remains
+/// identical to the tide-disabled world while spin angular momentum and spin
+/// energy increase. This pins the current non-closed model explicitly.
 #[test]
 fn tidal_torque_synchronizes_spin_when_enabled() {
     use mps_formula::celestial_data::G;
@@ -1739,6 +1807,24 @@ fn tidal_torque_synchronizes_spin_when_enabled() {
             );
         }
         assert!(spin > last_spin && spin < n, "step {step}: ω={spin}, n={n}");
+        // With no reaction force the orbital angular momentum and energy follow
+        // the tide-disabled trajectory exactly, while the satellite gains spin
+        // angular momentum and rotational energy. Therefore this opt-in route
+        // is spin-only and must not be described as a closed tide evolution.
+        let orbital_l_on = on.translation().cross(on.linvel()).z * mass;
+        let orbital_l_off = off.translation().cross(off.linvel()).z * mass;
+        assert_eq!(orbital_l_on, orbital_l_off);
+        let orbital_energy = |position: Vector, velocity: Vector| {
+            0.5 * mass * velocity.length_squared() - mass * gm / position.length()
+        };
+        assert_eq!(
+            orbital_energy(on.translation(), on.linvel()),
+            orbital_energy(off.translation(), off.linvel())
+        );
+        let spin_l = inertia * spin;
+        assert!(spin_l > 0.0, "spin angular momentum={spin_l}");
+        let spin_energy = 0.5 * inertia * spin * spin;
+        assert!(spin_energy > 0.0);
         last_spin = spin;
     }
 }

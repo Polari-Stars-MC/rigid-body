@@ -2516,7 +2516,8 @@ impl CosmosWorld {
     /// Independent of the frame, and deliberately not validated against it: a host may classify
     /// a body before attaching it to a frame or after, and the declaration stays authoritative
     /// either way. [`Self::contradicting_body_classes`] reports the mismatch when a caller wants
-    /// to act on it.
+    /// to act on it. A body in an unloaded/frozen frame returns
+    /// [`FrameError::UnknownFrame`] without changing the cached declaration.
     pub fn set_body_class(
         &mut self,
         handle: RigidBodyHandle,
@@ -2524,6 +2525,13 @@ impl CosmosWorld {
     ) -> Result<(), FrameError> {
         if self.bodies.get(handle).is_none() {
             return Err(FrameError::UnknownBody);
+        }
+        if self
+            .frames
+            .state(handle)
+            .is_some_and(|state| self.frames.graph().frozen(state.frame()))
+        {
+            return Err(FrameError::UnknownFrame);
         }
         self.frames.set_class(handle, class);
         Ok(())
@@ -2534,7 +2542,9 @@ impl CosmosWorld {
         self.frames.class(handle)
     }
 
-    /// Removes a body's declared class without touching its frame.
+    /// Removes a body's declared class without touching its frame. The operation is ignored while
+    /// the body's frame is frozen; use [`Self::set_body_class`] when the host needs a refusal
+    /// result for an attempted metadata change.
     pub fn clear_body_class(&mut self, handle: RigidBodyHandle) {
         self.frames.clear_class(handle);
     }
@@ -3148,16 +3158,26 @@ impl CosmosWorld {
             // entire domain, and after a restore nothing rotates any more. The
             // orbit shape hides it until torque coupling makes it impossible to
             // attribute.
+            // Nested unloaded domains can appear in more than one cache: unloading the parent
+            // snapshots the child's already-frozen body as `Fixed`, while the child's own cache
+            // retains the actual pre-unload type and velocities. Prefer the deepest registered
+            // cache containing this body so archiving either subtree does not mistake the outer
+            // freeze snapshot for the body's definition.
             let cached = self
                 .domains
-                .slot(frame)
-                .and_then(|s| s.cache.as_ref())
-                .and_then(|c| {
-                    c.bodies
+                .entries()
+                .filter_map(|slot| {
+                    let depth = self.frames.graph().depth(slot.frame).ok()?;
+                    let cache = slot.cache.as_ref()?;
+                    let state = cache
+                        .bodies
                         .iter()
                         .find(|(cached, ..)| *cached == h)
-                        .map(|(_, _, _, angvel, ty)| (*angvel, *ty))
-                });
+                        .map(|(_, _, _, angvel, ty)| (*angvel, *ty))?;
+                    Some((depth, state))
+                })
+                .max_by_key(|(depth, _)| *depth)
+                .map(|(_, state)| state);
             bodies.push(ArchivedBody {
                 handle: h,
                 frame: st.frame(),

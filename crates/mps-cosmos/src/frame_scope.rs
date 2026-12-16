@@ -201,6 +201,9 @@ impl FrameScope {
     /// the declaration is **not** rejected when the frame disagrees - both orders have to work.
     /// Use [`crate::body_role::BodyClass::contradicts_frame_level`] to check consistency.
     pub fn set_class(&mut self, handle: RigidBodyHandle, class: crate::body_role::BodyClass) {
+        if self.in_frozen_frame(handle) {
+            return;
+        }
         let idx = handle.into_raw_parts().0 as usize;
         if idx >= self.classes.len() {
             self.classes.resize(idx + 1, None);
@@ -216,6 +219,9 @@ impl FrameScope {
 
     /// Removes a declared class without touching the frame.
     pub fn clear_class(&mut self, handle: RigidBodyHandle) {
+        if self.in_frozen_frame(handle) {
+            return;
+        }
         let idx = handle.into_raw_parts().0 as usize;
         if let Some(slot) = self.classes.get_mut(idx) {
             *slot = None;

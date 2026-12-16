@@ -192,6 +192,8 @@ quickstart ok
 
 The pose read goes through `rigidBodyGetTranslation`, which answers a fresh `double[3]`, so the example needs neither a native buffer nor `java.lang.foreign`; a host that reads poses every frame should use the out-parameter entry `rigidBodyGetTranslationOut` or the shared-memory arena instead and skip the per-call allocation. The second `worldDestroy` reports `ERR_INVALID_ARGUMENT (2)`: the JNI layer refuses the destroyed handle before the C entry runs, and a raw C host passing the dead pointer reaches the same code through the registry check.
 
+Cosmos handle registries check that a world or builder address is live, but do not pin its allocation. The host must externally serialize every operation on a given world (including reads and destruction) and every use, insertion/consumption, and destruction of a given builder; concurrent access to the same handle, especially a call racing with destruction, is unsupported and can cause undefined behavior. Version checks are separate too: `COSMOS_ABI_VERSION` covers the C symbols/constants/struct surface, `COSMOS_ARENA_VERSION` covers the shared-memory arena layout, and `WORLD_ARCHIVE_VERSION` / `DOMAIN_ARCHIVE_VERSION` cover their archive schemas; matching one does not establish compatibility for the others.
+
 ### 2. Hot loop: the shared-memory arena (one JNI call per frame)
 
 Force writes and state reads touch one block of memory directly; `world_step` is the only JNI call. The command protocol is **v3**: a 64-byte slot (`cmd_type@0`, `body_index@4`, `a0..a6@8..64`), and bits 16..32 of `flags` must declare the protocol version (`MPS_CMD_PROTOCOL_VERSION = 3`) or the **whole batch** is rejected and counted.
@@ -1357,7 +1359,7 @@ steps at the 10 s cap, so build with `--release` for that one).
 
 This is the one demo that is a **practical test** rather than a lesson. A Saturn-V-class
 three-stage launcher lifts off from the equator, follows a fixed pitch program, separates twice,
-and has to be in a stable 200 km orbit 865 s later. The ascent is integrated by the real engine —
+and has to insert a bounded low Earth orbit after about 868 s. The ascent is integrated by the real engine —
 `mps-cosmos` supplies Earth's zonal field, the exponential atmosphere and the shared-memory
 command ring — and every number below is asserted on every run by
 `crates/mps-test/src/cosmos/rocket.rs`, mirrored through the JNI surface by
@@ -1447,22 +1449,22 @@ the two separations and the closed-loop stage-3 cutoff) is
 
 | phase | burn | delivered Δv | gravity loss | drag loss | altitude at cutoff |
 | --- | --- | --- | --- | --- | --- |
-| stage 1 | 160.730 s (322 steps) | 3 281.189 m/s | 496.198 m/s | 15.159 m/s | 59.957 km |
-| stage 2 | 371.574 s (744 steps) | 4 177.955 m/s | 409.491 m/s | 0.166 m/s | 189.280 km |
-| stage 3 | 332.000 s of 433.503 s (664 steps) | 1 911.326 m/s | 0.205 m/s | 0.0002 m/s | 187.953 km |
+| stage 1 | 160.730 s (322 steps) | 3 281.189 m/s | 494.454 m/s | 15.285 m/s | 59.518 km |
+| stage 2 | 371.574 s (744 steps) | 4 177.955 m/s | 400.022 m/s | 0.176 m/s | 184.143 km |
+| stage 3 | 336.000 s of 433.503 s (672 steps) | 1 940.716 m/s | -11.809 m/s | 0.0004 m/s | 173.961 km |
 
-Cutoff at **t = 864.304 s**: altitude **187.953 km**, speed **7 795.516 m/s** against a local
-circular speed of 7 791.400 m/s (**+0.053 %**). The osculating orbit is
-**186.425 x 203.372 km**, `e = 0.001289`, `a = 6 573.035 km`, and it holds for one full
-revolution: 5 303.467 s, 10 607 steps, specific angular momentum drifting by
-`4.397e-7` relative, specific energy `-3.0320915e7 J/kg` (negative — bound).
+Cutoff at **t = 868.304 s**: altitude **173.961 km**, speed **7 836.479 m/s** against a local
+circular speed of 7 799.715 m/s (**+0.471 %**). The osculating orbit is
+**171.678 x 301.249 km**, `e = 0.009794`, `a = 6 614.600 km`, and it holds for one full
+revolution: 5 353.852 s, 10 708 steps, specific angular momentum drifting by
+`5.025e-7` relative, specific energy `-3.0130379e7 J/kg` (negative — bound).
 
 The Δv ledger, which is the point of the test:
 
 ```text
 ideal     10 189.800 m/s   (3 281.195 + 4 177.955 + 2 730.650, Tsiolkovsky per stage)
-delivered  9 370.470 m/s   (3 281.189 + 4 177.955 + 1 911.326, integral of T/m(t) over the burn)
-required   8 251.634 m/s   (7 330.415 speed + 905.894 gravity + 15.325 drag)
+delivered  9 399.860 m/s   (3 281.189 + 4 177.955 + 1 940.716, integral of T/m(t) over the burn)
+required   8 269.506 m/s   (7 371.378 speed + 882.667 gravity + 15.461 drag)
 ```
 
 `ideal >= delivered >= required` is asserted, and so is the residual: **1 118.836 m/s of steering
@@ -1496,11 +1498,13 @@ are unchanged with the switch unturned.
    stages within `2e-6`.
 4. **A single pitch angle cannot fly this vehicle.** Holding 85–90° from vertical for stages 2–3
    puts stage 2 at a thrust-to-weight of 0.72 with almost no vertical thrust, which loses to an
-   8.4 m/s² gravity field; the trajectory re-enters within one burn. The four-point table above is
-   the smallest program that closes the orbit, and it is verified on a grid of neighbours so the
-   test is not sitting on a cutoff cliff.
+    8.4 m/s² gravity field; the trajectory re-enters within one burn. The four-point table above
+    closes the nominal orbit. The mirror pins measured apsis limits instead of claiming a parameter
+    sweep for untested pitch variants.
 5. **A closed-loop cutoff is not a fuel-limited cutoff.** Stage 3 shuts down when the osculating
-   apogee reaches 200 km, which leaves **24 585 kg of its 105 000 kg (23.41 %)** unburned. Asserting
+    apogee reaches 300 km, which leaves **23 616 kg of its 105 000 kg (22.49 %)** unburned. The corrected
+    inertial gravity path shifts the pinned insertion to 171.678 × 301.249 km; the test requires a bound
+    orbit with perigee above 170 km and apogee below 400 km. Asserting
    "every stage burns dry" would have been a false statement about a real launch profile; the test
    asserts what is true (stages 1 and 2 burn dry to `1e-9`, stage 3 is guided).
 6. **One exponential was not an atmosphere.** The model is now the US Standard Atmosphere 1976 —

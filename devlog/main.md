@@ -5,6 +5,7 @@
 # Plans
 
 - [POA.md](POA.md) — ideas and the live plan queue
+- [Cosmos frame capabilities](cosmos-frame-capabilities.md) — stable refusal codes and filtered/frozen behavior
 - [Dispatcher checkpoint](agent-ckpt.md) — pending reviews and verification notes
 
 # Reports
@@ -13,6 +14,7 @@
 
 # Logs
 
+- [2026-12-16_10-40-40.md](logs/2026-12-16_10-40-40.md) — fix the 10R gravity seam, preserve nested domain-cache state, and document host capability boundaries
 - [2026-12-15_22-57-33.md](logs/2026-12-15_22-57-33.md) — advance P1–P4 with synchronized Verlet endpoints, archive guards, host contract notes, gravity diagnostics and cited ephemeris comparisons
 - [2026-12-15_20-10-42.md](logs/2026-12-15_20-10-42.md) — preserve frame-aware force precision, reject invalid integration writebacks, align JNI construction validation, and close P0
 - [2026-12-14_02-06-03.md](logs/2026-12-14_02-06-03.md) — explicit integration with an unresolved drag center

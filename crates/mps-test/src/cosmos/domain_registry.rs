@@ -180,6 +180,120 @@ mod tests {
         let _ = h;
     }
 
+    /// Body declarations are part of the archived domain state and must be frozen with the frame
+    /// and body cache while the subtree is unloaded.
+    #[test]
+    fn frozen_domain_rejects_body_class_changes() {
+        use mps_cosmos::body_role::BodyClass;
+
+        let (mut w, domain, body) = domain_world();
+        let original = BodyClass::Star { system: domain };
+        let attempted = BodyClass::Satellite { primary: domain };
+        w.set_body_class(body, original).expect("body exists");
+        w.domain_register(domain).expect("register domain");
+        w.domain_unload(domain).expect("unload domain");
+
+        assert!(
+            w.set_body_class(body, attempted).is_err(),
+            "class updates in frozen domains must report refusal"
+        );
+        w.clear_body_class(body);
+        assert_eq!(
+            w.body_class(body),
+            Some(original),
+            "set/clear must not mutate declarations in a frozen subtree"
+        );
+        let archive = w
+            .build_domain_archive(domain)
+            .expect("frozen domain can still be archived");
+        assert_eq!(archive.bodies[0].class, Some(original));
+    }
+
+    /// An outer domain cache can contain a duplicate frozen snapshot of a nested domain, but the
+    /// nested cache remains authoritative for the body's pre-unload type and velocities.
+    #[test]
+    fn outer_archive_uses_nested_domain_cache_state() {
+        let mut w = CosmosWorld::new(CosmosWorldConfig {
+            gravity: Vector::ZERO,
+            ..Default::default()
+        });
+        let universe = w
+            .frames_mut()
+            .graph_mut()
+            .add_root_leveled(FrameLevel::Universe);
+        let lattice = DomainLattice::default_domain();
+        let outer = w
+            .frames_mut()
+            .graph_mut()
+            .add_domain(universe, lattice, DomainIndex::new(1, 0, 0))
+            .expect("outer domain");
+        // Domain-level frames cannot be adjacent in the ordered hierarchy, but registered
+        // domains may still be nested under an ordinary frame carrying domain metadata.
+        let inner = w
+            .frames_mut()
+            .graph_mut()
+            .add_child(outer, Offset::ZERO, None)
+            .expect("inner domain frame");
+        assert!(
+            w.frames_mut()
+                .graph_mut()
+                .set_domain(inner, DomainIndex::new(2, 0, 0), 80)
+        );
+        let spin = Vector::new(0.25, -0.5, 0.75);
+        let body = w.insert_body(
+            satellite_builder(500.0, Vector::ZERO, Vector::new(0.0, 7000.0, 0.0), 0.1).angvel(spin),
+        );
+        w.assign_frame_local(body, inner, Position::new(12.0, 34.0, 56.0))
+            .expect("assign body to nested domain");
+        w.domain_register(outer).expect("register outer");
+        w.domain_register(inner).expect("register inner");
+
+        w.domain_unload(inner).expect("unload inner");
+        assert!(
+            w.frames_mut()
+                .graph_mut()
+                .set_archive_anchor(
+                    inner,
+                    mps_cosmos::storage::StoredCoord::Local([1.0, 2.0, 3.0]),
+                )
+                .is_err()
+        );
+        w.domain_unload(outer).expect("unload outer");
+        assert_eq!(
+            w.bodies().get(body).unwrap().body_type(),
+            RigidBodyType::Fixed,
+            "both caches are frozen"
+        );
+
+        let archive = w.build_domain_archive(outer).expect("archive outer");
+        let archived = archive
+            .bodies
+            .iter()
+            .find(|entry| entry.handle == body)
+            .expect("nested body is included");
+        assert_eq!(
+            archived.body_type,
+            RigidBodyType::Dynamic,
+            "the nested cache holds the original type"
+        );
+        assert_eq!(archived.angular_velocity, spin);
+
+        w.domain_load(outer).expect("load outer");
+        assert_eq!(w.domain_is_loaded(inner), Some(false));
+        assert!(!w.frames_mut().graph_mut().set_origin(inner, Offset::ZERO));
+        assert_eq!(
+            w.bodies().get(body).unwrap().body_type(),
+            RigidBodyType::Fixed,
+            "outer load must preserve the nested domain's frozen state"
+        );
+        w.domain_load(inner).expect("load inner");
+        assert_eq!(
+            w.bodies().get(body).unwrap().body_type(),
+            RigidBodyType::Dynamic
+        );
+        assert_eq!(w.bodies().get(body).unwrap().angvel(), spin);
+    }
+
     // ------------------------------------------------ 3. Reload restores
 
     /// After unload -> load, the in-frame coordinates and velocity, the frame state and the body type all return to their pre-unload values.

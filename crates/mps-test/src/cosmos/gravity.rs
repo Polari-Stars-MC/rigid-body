@@ -314,6 +314,46 @@ fn gravity_model_transition_baseline_measurements() {
 }
 
 #[test]
+fn celestial_spherical_harmonics_is_inertial_gravity_at_ten_radii() {
+    let earth = get_celestial_body(CelestialBodyId::Earth);
+    let source = CelestialSource::new(earth, earth.max_degree);
+    let seam = 10.0 * earth.equatorial_radius;
+    let radius = seam * (1.0 - 1.0e-7);
+    let pos = mps_formula::ffi::Vec3 {
+        x: radius,
+        y: 0.0,
+        z: 0.0,
+    };
+    let actual = celestial_acceleration(Offset::new(radius, 0.0, 0.0), &source);
+    let raw = mps_formula::gravitational_models::spherical_harmonics_acceleration(
+        pos,
+        earth,
+        earth.max_degree,
+    );
+    let centrifugal = earth.centrifugal_acceleration(pos);
+    let expected = Vector::new(
+        raw.x - centrifugal.x,
+        raw.y - centrifugal.y,
+        raw.z - centrifugal.z,
+    );
+
+    assert!(
+        actual.x < 0.0,
+        "the inertial gravity field must point inward below 10R, got {actual:?}"
+    );
+    assert_eq!(
+        actual, expected,
+        "the celestial force path must remove the formula helper's rotating-frame centrifugal term"
+    );
+
+    let at_seam = celestial_acceleration(Offset::new(seam, 0.0, 0.0), &source);
+    assert!(
+        at_seam.x < 0.0,
+        "the zonal field at 10R must also point inward, got {at_seam:?}"
+    );
+}
+
+#[test]
 fn irregular_near_far_transition_measurement() {
     let handle = RigidBodyHandle::from_raw_parts(1, 0);
     let source = NBodySource::irregular(

@@ -336,12 +336,12 @@ pub fn celestial_acceleration(delta: Offset, source: &CelestialSource) -> Vector
         z: d.z,
     };
 
-    let accel = if normalized_altitude < 2.0 && source.body.flattening > 0.0 {
+    let ellipsoid_selected = normalized_altitude < 2.0 && source.body.flattening > 0.0;
+    let harmonics_selected =
+        normalized_altitude < 10.0 && source.max_sh_degree >= 2 && !source.body.c_coeffs.is_empty();
+    let accel = if ellipsoid_selected {
         ellipsoid_gravity(pos, source.body)
-    } else if normalized_altitude < 10.0
-        && source.max_sh_degree >= 2
-        && !source.body.c_coeffs.is_empty()
-    {
+    } else if harmonics_selected {
         spherical_harmonics_acceleration(pos, source.body, source.max_sh_degree)
     } else if normalized_altitude < 100.0 {
         // P1.11: the J2..J6 filter now reads `source.j_zonal_zonals[..j_zonal_n]` (precomputed in `new()`)
@@ -364,7 +364,22 @@ pub fn celestial_acceleration(delta: Offset, source: &CelestialSource) -> Vector
         zonal_harmonics_acceleration(pos, gm, r_eq, slice)
     };
 
-    Vector::new(accel.x, accel.y, accel.z)
+    // The formula helpers for ellipsoid and spherical-harmonic gravity return
+    // body-fixed effective acceleration and therefore include centrifugal
+    // acceleration. This force law is inertial gravitational acceleration:
+    // rotational pseudo-forces belong in the rotating-frame integrator terms,
+    // not in a gravity model (and would grow without bound in the far field).
+    // Zonal and point-mass branches already have this pure-gravity convention.
+    let centrifugal = if ellipsoid_selected || harmonics_selected {
+        source.body.centrifugal_acceleration(pos)
+    } else {
+        Vec3::default()
+    };
+    Vector::new(
+        accel.x - centrifugal.x,
+        accel.y - centrifugal.y,
+        accel.z - centrifugal.z,
+    )
 }
 
 /// Point-mass gravitational acceleration `a = -GM · r̂ / r²`.
