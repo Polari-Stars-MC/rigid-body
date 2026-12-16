@@ -930,6 +930,82 @@ mod tests {
         let _ = &mut w;
     }
 
+    /// A known integrator is not necessarily compatible with a framed body.
+    /// Restore must apply the same mode gate as replay and reject the whole
+    /// archive without changing the destination world.
+    #[test]
+    fn framed_archive_integrator_compatibility_is_transactional() {
+        use mps_cosmos::frames::FrameError;
+        use mps_cosmos::world_store::{WorldStoreError, integrator_code};
+
+        let source = rich_world();
+        let original = source.build_world_archive().expect("world archive");
+        let framed = original
+            .bodies
+            .iter()
+            .find(|body| body.frame.is_some())
+            .expect("rich_world has a framed body");
+        let (handle, frame, position, velocity) = (
+            framed.handle,
+            framed.frame.expect("framed"),
+            framed.position,
+            framed.velocity,
+        );
+
+        for mode in [
+            OrbitIntegration::RapierForce,
+            OrbitIntegration::Yoshida4Kahan,
+            OrbitIntegration::ForestRuth8Kahan,
+        ] {
+            let mut target = rich_world();
+            let before = target.build_world_archive().expect("before archive");
+            let mut rejected = original.clone();
+            rejected.integrator = integrator_code(mode);
+            let err = target
+                .restore_world(&rejected)
+                .expect_err("an incompatible framed archive must be rejected");
+            assert_eq!(
+                err,
+                WorldStoreError::Frame(FrameError::UnsupportedIntegrationMode),
+                "mode {mode:?}"
+            );
+            assert_eq!(target.orbit_integration(), OrbitIntegration::Verlet);
+            assert_eq!(
+                target.build_world_archive().expect("after archive"),
+                before,
+                "a rejected restore must leave every archived world field unchanged for {mode:?}"
+            );
+        }
+
+        for mode in [
+            OrbitIntegration::Verlet,
+            OrbitIntegration::Yoshida4,
+            OrbitIntegration::ForestRuth8,
+        ] {
+            let mut supported = original.clone();
+            supported.integrator = integrator_code(mode);
+            let mut restored = CosmosWorld::new(config());
+            restored
+                .restore_world(&supported)
+                .expect("supported framed modes must restore");
+            assert_eq!(restored.orbit_integration(), mode);
+            let state = restored.frames().state(handle).expect("framed state");
+            assert_eq!(state.frame(), frame);
+            assert_eq!(state.position(), position);
+            assert_eq!(state.velocity, velocity);
+        }
+
+        // The compatibility gate applies to framed records, not to an ordinary
+        // RapierForce world whose bodies all use host root/world coordinates.
+        let mut flat = CosmosWorld::new(config());
+        flat.insert_body(satellite_builder(1.0, Vector::ZERO, Vector::ZERO, 0.1));
+        let mut flat_archive = flat.build_world_archive().expect("flat archive");
+        flat_archive.integrator = integrator_code(OrbitIntegration::RapierForce);
+        CosmosWorld::new(config())
+            .restore_world(&flat_archive)
+            .expect("an unframed RapierForce archive remains supported");
+    }
+
     /// **The pose must round-trip bit for bit**, and it must be a **quaternion** pose rather than an axis-angle one.
     ///
     /// This guards two traps:

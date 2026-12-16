@@ -1339,7 +1339,7 @@ mod tests {
             orbit_normal,
         );
         assert!(
-            duration.map_or(true, |d| d.is_finite()),
+            duration.is_none_or(|d| d.is_finite()),
             "duration={duration:?}"
         );
 

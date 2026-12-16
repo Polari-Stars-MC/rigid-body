@@ -37,7 +37,8 @@
 //! return -1 with `ERR_INVALID_ARGUMENT` and must not reach the C read.
 
 use mps_core::rapier::error::{
-    ERR_CAPACITY, ERR_INVALID_ARGUMENT, ERR_NOT_FOUND, ERR_OK, last_error_code,
+    ERR_CAPACITY, ERR_INVALID_ARGUMENT, ERR_NOT_FOUND, ERR_OK, ERR_UNSUPPORTED, last_error_clear,
+    last_error_code, set_error,
 };
 use mps_core::rapier::ffi::{
     BodyStatus, Bool, FractureMaterial, ShapeDesc, ShapeType, SphParticle, Vec3, WorldHandle,
@@ -394,6 +395,107 @@ fn jni_cosmos_count_arguments_keep_zero_and_negative_apart() {
     assert_eq!(arena, 0, "a negative body capacity must fail");
     assert_ne!(last_error_code(), ERR_OK);
 
+    mps::cosmosWorldDestroy(test_env(), class, world);
+}
+
+#[test]
+fn jni_cosmos_step_n_rejects_negative_counts_and_clears_errors_on_success() {
+    let class = std::ptr::null_mut();
+    let world = mps::cosmosWorldCreate(test_env(), class, 0.01, 4, 0, 1, 1, 0.0);
+    assert!(world > 0, "cosmos world creation failed");
+    let start = mps::cosmosWorldTime(test_env(), class, world);
+
+    for n in [-1, i32::MIN] {
+        last_error_clear();
+        assert_eq!(mps::cosmosWorldStepN(test_env(), class, world, 0.01, n), -1);
+        assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
+        assert_eq!(
+            mps::cosmosWorldTime(test_env(), class, world),
+            start,
+            "a negative batch must not advance the world"
+        );
+    }
+
+    // Zero is a legal no-op, and every successful batch clears the error left
+    // by an earlier call rather than allowing it to masquerade as this failure.
+    assert_eq!(mps::cosmosWorldStepN(test_env(), class, world, 0.01, 0), 0);
+    assert_eq!(last_error_code(), ERR_OK);
+    assert_eq!(mps::cosmosWorldTime(test_env(), class, world), start);
+
+    set_error(ERR_CAPACITY, "seeded error before one step");
+    assert_eq!(mps::cosmosWorldStepN(test_env(), class, world, 0.01, 1), 0);
+    assert_eq!(last_error_code(), ERR_OK);
+    assert_eq!(
+        mps::cosmosWorldTime(test_env(), class, world),
+        start + 10_000
+    );
+
+    set_error(ERR_CAPACITY, "seeded error before two steps");
+    assert_eq!(mps::cosmosWorldStepN(test_env(), class, world, 0.01, 2), 0);
+    assert_eq!(last_error_code(), ERR_OK);
+    assert_eq!(
+        mps::cosmosWorldTime(test_env(), class, world),
+        start + 30_000
+    );
+
+    mps::cosmosWorldDestroy(test_env(), class, world);
+}
+
+#[test]
+fn jni_cosmos_step_n_clears_stale_error_but_preserves_arena_rejection() {
+    use mps_cosmos::arena::{
+        MPS_COSMOS_CMD_HOST_PROTOCOL_SHIFT, MPS_COSMOS_CMD_PROTOCOL_VERSION, OFF_CMD_WRITE,
+        OFF_FLAGS,
+    };
+
+    let class = std::ptr::null_mut();
+    let world = mps::cosmosWorldCreate(test_env(), class, 0.01, 4, 0, 1, 1, 0.0);
+    assert!(world > 0, "cosmos world creation failed");
+    let mut address = 0u64;
+    let mut size = 0u64;
+    assert_eq!(
+        mps::cosmosWorldCreateSharedArena(
+            test_env(),
+            class,
+            world,
+            1,
+            1,
+            &mut address as *mut u64 as i64,
+            &mut size as *mut u64 as i64,
+        ),
+        1
+    );
+    assert_ne!(address, 0);
+    let start = mps::cosmosWorldTime(test_env(), class, world);
+
+    // Publish one command while declaring an unsupported protocol. The batch is
+    // rejected, but the simulation step itself still advances and returns Ok.
+    let base = address as *mut u8;
+    unsafe {
+        (base.add(OFF_FLAGS) as *mut u32).write_unaligned(
+            (MPS_COSMOS_CMD_PROTOCOL_VERSION + 1) << MPS_COSMOS_CMD_HOST_PROTOCOL_SHIFT,
+        );
+        (base.add(OFF_CMD_WRITE) as *mut u32).write_unaligned(1);
+    }
+    set_error(ERR_CAPACITY, "stale error before the arena rejection");
+
+    assert_eq!(mps::cosmosWorldStepN(test_env(), class, world, 0.01, 1), 0);
+    assert_eq!(
+        last_error_code(),
+        ERR_UNSUPPORTED,
+        "neither the stale error nor a clear after Ok may hide this rejection"
+    );
+    let message =
+        unsafe { std::ffi::CStr::from_ptr(mps_core::rapier::error::last_error_message()) }
+            .to_string_lossy();
+    assert!(message.contains("protocol mismatch"), "got {message}");
+    assert_eq!(
+        mps::cosmosWorldTime(test_env(), class, world),
+        start + 10_000,
+        "the rejected command does not cancel the simulation step"
+    );
+
+    mps::cosmosWorldDestroySharedArena(test_env(), class, world);
     mps::cosmosWorldDestroy(test_env(), class, world);
 }
 

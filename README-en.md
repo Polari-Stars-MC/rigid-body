@@ -54,8 +54,8 @@ The numbers come from `cargo run -p xtask -- dump-metrics` (output: `crates/mps-
 | Metric | Value |
 | --- | --- |
 | Workspace crates | 19 |
-| Tests (`mps-test`, mirroring every crate) | 2737 |
-| `mps-formula` submodules (disciplines + scientists) / public functions | 147 / 977 |
+| Tests (`mps-test`, mirroring every crate) | 2785 |
+| `mps-formula` submodules (disciplines + scientists) / public functions | 147 / 979 |
 | `mps-core` C exports (`pub extern "C"`) | 1142 |
 | `mps-cosmos` C exports (`cosmos_*`) | 156 |
 | `mps-formula` C exports | 163 |
@@ -85,7 +85,7 @@ Universe → Domain → Galaxy → Sector → Barycenter → StellarSystem → P
 - Every `extern "C"` is wrapped in `ffi_guard`: a panic becomes an `ERR_*` code at the boundary instead of killing the host (which is why `panic = "unwind"` is a hard requirement).
 - Published symbol names and parameters do not change; extensions arrive as new symbols or `_with` variants.
 - The top-level ABI version lives in `mps-ffm::ABI_VERSION` (currently **5**); a host compares it right after loading.
-- Default features are empty; the `anvilkit-bridge` / `relative-force` exports are listed separately at the top of the headers and cross-checked against the test-side allowlist.
+- `mps-core`, `mps-jni` and `mps-ffm` enable only `arena` by default. `mps-core` leaves `anvilkit-bridge`, `relative-force` and `profiler` off; `mps-jni` forwards only the first two optional features. With `--no-default-features`, the published arena symbols remain but calls explicitly report `ERR_UNSUPPORTED`. The `anvilkit-bridge` / `relative-force` exports are listed separately at the top of the headers and cross-checked against the test-side allowlist.
 - Archives and snapshots carry a version; an unreadable archive is refused explicitly rather than turned into a plausible-looking empty world.
 ## Working examples
 
@@ -641,7 +641,7 @@ int written = debugRecordingExport(world, blob.address(), blobSlotsF64);
 - **`shape_type` is an integer code**: `0` Ball(a = radius), `1` Cuboid(a,b,c = half-extents), `2` CapsuleY(a = half-height, b = radius), `3/4` CapsuleX/Z, `5` Cylinder, `6` RoundCylinder, `7` Cone, `8` RoundCone, `9` RoundCuboid (the fourth argument is the border radius).
 - **Quaternions**: an all-zero quaternion in `SetPose` is the "keep the current rotation" sentinel; a non-unit quaternion or a non-finite argument is rejected, never silently normalised.
 - **Event rings must be initialised first**: draining without `worldInit*EventRing` returns 0 events, and that is not an error.
-- **Default features are empty**: `anvilkit-bridge` / `relative-force` symbols are absent from the default library, so code compiles and then fails at load — that is what the `headers` / `headers-cc` steps exist for.
+- **Default features are not empty**: the host libraries enable `arena` by default, while the optional bridge features and `mps-core`'s `profiler` stay off. `anvilkit-bridge` / `relative-force` symbols are absent from the default library, so code compiles and then fails at load — that is what the `headers` / `headers-cc` steps exist for. `--no-default-features` keeps the published arena entries but makes their calls report `ERR_UNSUPPORTED` explicitly.
 - **Do not hand-edit generated files**: `include/*.h` and `crates/mps-web/src/metrics.rs` are regenerated and diffed by `verify`.
 - **Archive paths must be absolute**, and an unreadable archive is refused explicitly instead of becoming a plausible-looking empty world.
 ## Tutorial: eight solar-system simulations (Java)

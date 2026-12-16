@@ -479,13 +479,21 @@ pub fn ellipsoid_gravity(position: Vec3, body: &CelestialBody) -> Vec3 {
 
 /// Quadrupole moment tensor acceleration.
 ///
-/// aᵢ = -∂/∂xᵢ [GM/r + (G/(2r⁵)) · Qⱼₖ · xⱼ · xₖ]
+/// The physical gravitational potential (m²/s²) is
 ///
-/// where Q is the 3×3 traceless quadrupole moment tensor.
+///   Φ(r) = -GM/r - (G/(2r⁵)) · rᵀQr.
+///
+/// Thus the acceleration (m/s²) is a = -∇Φ:
+///
+///   a = -GM · r/r³ + G · [Qr/r⁵ - (5/2)(rᵀQr) · r/r⁷].
+///
+/// Here `position` is in m, `gm = GM` has units m³/s², G has units
+/// m³/(kg·s²), and the symmetric, traceless quadrupole moment tensor Q has
+/// units kg·m².
 /// Useful for fast approximation of irregular bodies (asteroids, comets).
 ///
 /// The tensor Q is stored as [q11, q12, q13, q21, q22, q23, q31, q32, q33]
-/// in row-major order.  Only q11..q33 matter (symmetric, traceless).
+/// in row-major order. All nine entries are used.
 pub fn quadrupole_tensor_acceleration(position: Vec3, gm: f64, quadrupole: &[f64; 9]) -> Vec3 {
     let r = vec3_to_rapier(position);
     let radius = r.length();
@@ -496,7 +504,6 @@ pub fn quadrupole_tensor_acceleration(position: Vec3, gm: f64, quadrupole: &[f64
 
     let r2 = radius * radius;
     let r5 = r2 * r2 * radius;
-    let _r7 = r5 * r2;
 
     // Q·r = Σⱼ Qᵢⱼ · xⱼ
     let qr = [
@@ -509,36 +516,41 @@ pub fn quadrupole_tensor_acceleration(position: Vec3, gm: f64, quadrupole: &[f64
     let r_q_r = r.x * qr[0] + r.y * qr[1] + r.z * qr[2];
 
     let point_mass = -gm / (r2 * radius);
-    let quad = -0.5 * gm / r5;
+    let quad = crate::celestial_data::G / r5;
+    let contraction = 2.5 * r_q_r / r2;
 
     Vec3 {
-        x: point_mass * r.x + quad * (2.0 * qr[0] * r2 - 5.0 * r_q_r * r.x / r2),
-        y: point_mass * r.y + quad * (2.0 * qr[1] * r2 - 5.0 * r_q_r * r.y / r2),
-        z: point_mass * r.z + quad * (2.0 * qr[2] * r2 - 5.0 * r_q_r * r.z / r2),
+        x: point_mass * r.x + quad * (qr[0] - contraction * r.x),
+        y: point_mass * r.y + quad * (qr[1] - contraction * r.y),
+        z: point_mass * r.z + quad * (qr[2] - contraction * r.z),
     }
 }
 
-/// Compute the quadrupole tensor from J2 and J22 coefficients.
+/// Compute the axially symmetric quadrupole tensor from J2.
 ///
-/// For an axially-symmetric body:
-///   Q₁₁ = Q₂₂ = -½ J₂ · M · R²
-///   Q₃₃ = J₂ · M · R²
+/// For an axially symmetric body, define A = J₂ · M · R². Then:
+///   Q₁₁ = Q₂₂ = A
+///   Q₃₃ = -2A
 ///   Q_{ij} = 0 for i≠j
+///
+/// `gm = GM` is in m³/s², `equatorial_radius` is in m, and J₂ is
+/// dimensionless. The returned tensor is in kg·m² and uses the same potential
+/// and acceleration sign convention as [`quadrupole_tensor_acceleration`].
 pub fn quadrupole_from_j2(gm: f64, equatorial_radius: f64, j2: f64) -> [f64; 9] {
     let g = crate::celestial_data::G;
     let mass = gm / g;
     let q_scale = j2 * mass * equatorial_radius * equatorial_radius;
 
     [
-        -0.5 * q_scale,
-        0.0,
-        0.0,
-        0.0,
-        -0.5 * q_scale,
+        q_scale,
         0.0,
         0.0,
         0.0,
         q_scale,
+        0.0,
+        0.0,
+        0.0,
+        -2.0 * q_scale,
     ]
 }
 

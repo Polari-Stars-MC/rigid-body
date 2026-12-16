@@ -74,6 +74,63 @@ mod tests {
         );
     }
 
+    /// A frameless celestial stores host root/world coordinates. A rotated root
+    /// therefore contributes its inverse rotation before the NCA force path.
+    #[test]
+    fn frameless_celestial_world_position_follows_rotated_root() {
+        static BODY: mps_formula::celestial_data::CelestialBody =
+            mps_formula::celestial_data::CelestialBody {
+                name: "rotated-root-point-mass",
+                gm: 1.0,
+                equatorial_radius: 0.0,
+                flattening: 0.0,
+                rotation_rate: 0.0,
+                j2: 0.0,
+                j3: 0.0,
+                j4: 0.0,
+                j5: 0.0,
+                j6: 0.0,
+                max_degree: 0,
+                c_coeffs: &[],
+                s_coeffs: &[],
+                ref_radius: 0.0,
+                surface_density: 0.0,
+                scale_height: 0.0,
+                solar_pressure_constant: 0.0,
+            };
+
+        let mut w = circle_world();
+        let frame = {
+            let graph = w.frames_mut().graph_mut();
+            let root = graph.add_root_leveled(FrameLevel::Universe);
+            assert!(
+                graph.set_rotation(root, Rotation::from_rotation_z(std::f64::consts::FRAC_PI_2))
+            );
+            graph.add_child(root, Offset::ZERO, None).unwrap()
+        };
+        let mut source = CelestialSource::new(&BODY, 0);
+        source.frame = None;
+        source.position = Vector::new(2.0, 0.0, 0.0);
+        w.add_celestial(source);
+
+        let probe = w.insert_body(satellite_builder(1.0, Vector::ZERO, Vector::ZERO, 0.1));
+        w.assign_frame_local(probe, frame, Position::ORIGIN)
+            .expect("attach probe");
+        w.step(0.1);
+
+        // Host +x becomes local -y under the inverse of Rz(+90deg). The
+        // source is two metres away, so the initial acceleration is -y/8.
+        let velocity = w.frames().state(probe).unwrap().velocity;
+        let expected = point_mass_acceleration(Offset::new(0.0, 2.0, 0.0), BODY.gm) * 0.1;
+        assert!(velocity.x.abs() < 1.0e-12, "velocity {velocity:?}");
+        assert!(velocity.z.abs() < 1.0e-12, "velocity {velocity:?}");
+        assert!(velocity.y < 0.0, "velocity {velocity:?}");
+        assert!(
+            (velocity - expected).length() < expected.length() * 1.0e-3,
+            "local gravity direction/magnitude: got {velocity:?}, expected approximately {expected:?}"
+        );
+    }
+
     /// With power-of-two offsets the child -> root -> child round trip must be bit-exact.
     ///
     /// This is the provable form of "a multi-hop coordinate system introduces no error": each hop is one invertible addition,

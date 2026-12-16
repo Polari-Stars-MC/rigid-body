@@ -164,7 +164,7 @@ fn acceleration_from_mass(
     // Zero separation is the only non-value: any positive r² gives a finite
     // Plummer-softened term, however small. An absolute length floor here
     // silently zeroed real gravity between particles a micrometre apart.
-    if !(r2 > 0.0) {
+    if r2.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
         return Vector3f64::zeros();
     }
     // r2 * sqrt(r2) = r³; compute as r2.sqrt() * r2 to avoid overflow

@@ -201,7 +201,7 @@ fn force_queue_integration_full_cycle() {
     let ret = rigid_body_consume_force_queue(world, hdr);
     assert_eq!(ret, ERR_INVALID_ARGUMENT);
 
-    // 17. Non-finite payloads must be rejected before entering Rapier.
+    // 17. Non-finite payloads are consumed and rejected before entering Rapier.
     unsafe {
         (*hdr).capacity = capacity;
         (*hdr).stride = stride;
@@ -223,7 +223,16 @@ fn force_queue_integration_full_cycle() {
     assert_eq!(ret, ERR_INVALID_ARGUMENT);
     unsafe {
         let tail_ptr = core::ptr::addr_of!((*hdr).tail) as *const std::sync::atomic::AtomicU64;
-        assert_eq!((*tail_ptr).load(Ordering::Acquire), 3);
+        assert_eq!((*tail_ptr).load(Ordering::Acquire), 4);
+        let bitmap = (*hdr).bitmap();
+        assert_eq!(bitmap[0].load(Ordering::Acquire), 0);
+    }
+    // The rejected slot is not retried and cannot block the next consume call.
+    let ret = rigid_body_consume_force_queue(world, hdr);
+    assert_eq!(ret, ERR_OK);
+    unsafe {
+        let tail_ptr = core::ptr::addr_of!((*hdr).tail) as *const std::sync::atomic::AtomicU64;
+        assert_eq!((*tail_ptr).load(Ordering::Acquire), 4);
     }
 
     // 18. Cleanup
@@ -478,7 +487,7 @@ fn force_queue_integration_wrap_around() {
         ptr::write_bytes(ptr.add(header_size), 0, bitmap_size + payload_size);
     }
 
-    // Fill the queue (capacity=4, so head goes 0->1->2->3->0 wrap)
+    // Fill the queue (capacity=4, so the ring index wraps every four slots).
     for wrap in 0..2 {
         for i in 0..capacity {
             unsafe {
@@ -498,7 +507,7 @@ fn force_queue_integration_wrap_around() {
                 );
                 let head_ptr =
                     core::ptr::addr_of_mut!((*hdr).head) as *mut std::sync::atomic::AtomicU64;
-                (*head_ptr).store(i + 1, Ordering::Release);
+                (*head_ptr).store(wrap * capacity + i + 1, Ordering::Release);
             }
         }
         // Consume
@@ -766,8 +775,8 @@ mod java_side {
     pub(super) fn script_from_seed(seed: u64, steps: usize) -> Vec<JavaReplayOp> {
         let mut state = seed | 1;
         let mut ops = Vec::with_capacity(steps * 2);
-        let mut next_index = 0u64;
-        for _ in 0..steps {
+        for next_index in 0..steps {
+            let next_index = next_index as u64;
             let roll = xorshift64(&mut state);
             let magnitude = (roll % 17) as f64;
             ops.push(JavaReplayOp::Enqueue {
@@ -776,11 +785,10 @@ mod java_side {
             });
             // Cancel about one slot in four. The cancelled magnitude must not be
             // part of the expected sum, which is recomputed from the same script.
-            if roll % 4 == 0 {
+            if roll.is_multiple_of(4) {
                 ops.push(JavaReplayOp::Cancel { index: next_index });
             }
-            next_index += 1;
-            if roll % 5 == 0 {
+            if roll.is_multiple_of(5) {
                 ops.push(JavaReplayOp::SetPaused { paused: true });
                 ops.push(JavaReplayOp::Consume);
                 ops.push(JavaReplayOp::SetPaused { paused: false });
@@ -821,6 +829,86 @@ mod java_side {
         }
         total
     }
+}
+
+#[test]
+fn force_queue_non_finite_slot_is_consumed_and_following_slot_is_applied() {
+    use java_side::{alloc_queue, java_enqueue, load_u64, spawn_dynamic_body, user_force_of};
+    use mps_core::rapier::error::{ERR_INVALID_ARGUMENT, ERR_OK, last_error_code};
+    use mps_core::rapier::ffi::force_queue::rigid_body_consume_force_queue;
+    use mps_core::rapier::world::world_destroy;
+    use std::sync::atomic::Ordering;
+
+    let (world, handle) = spawn_dynamic_body();
+    let queue = alloc_queue(8, 7);
+    java_enqueue(queue.hdr, handle, (10.0, 0.0, 0.0), (0.0, 0.0, 0.0));
+    java_enqueue(
+        queue.hdr,
+        handle,
+        (f64::NAN, 1000.0, 1000.0),
+        (1000.0, 1000.0, 1000.0),
+    );
+    java_enqueue(queue.hdr, handle, (3.0, -4.0, 5.0), (0.0, 0.0, 0.0));
+
+    assert_eq!(
+        rigid_body_consume_force_queue(world, queue.hdr),
+        ERR_INVALID_ARGUMENT
+    );
+    assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
+    assert_eq!(user_force_of(world, handle), (13.0, -4.0, 5.0));
+    unsafe {
+        assert_eq!(load_u64(core::ptr::addr_of!((*queue.hdr).head)), 3);
+        assert_eq!(load_u64(core::ptr::addr_of!((*queue.hdr).tail)), 3);
+        assert_eq!((*queue.hdr).bitmap()[0].load(Ordering::Acquire), 0);
+    }
+
+    // A retry finds an empty queue and does not apply A or C a second time.
+    assert_eq!(rigid_body_consume_force_queue(world, queue.hdr), ERR_OK);
+    assert_eq!(user_force_of(world, handle), (13.0, -4.0, 5.0));
+    world_destroy(world);
+}
+
+#[test]
+fn force_queue_non_finite_rejection_continues_across_ring_wrap() {
+    use java_side::{alloc_queue, java_enqueue, load_u64, spawn_dynamic_body, user_force_of};
+    use mps_core::rapier::error::{ERR_INVALID_ARGUMENT, ERR_OK};
+    use mps_core::rapier::ffi::Bool;
+    use mps_core::rapier::ffi::force_queue::rigid_body_consume_force_queue;
+    use mps_core::rapier::rigid_body::rigid_body_reset_force;
+    use mps_core::rapier::world::world_destroy;
+    use std::sync::atomic::Ordering;
+
+    let (world, handle) = spawn_dynamic_body();
+    let queue = alloc_queue(4, 7);
+    // Drain three warm-up slots so A occupies slot 3, NaN B wraps to slot 0,
+    // and C occupies slot 1 in the next batch.
+    for _ in 0..3 {
+        java_enqueue(queue.hdr, handle, (1.0, 0.0, 0.0), (0.0, 0.0, 0.0));
+    }
+    assert_eq!(rigid_body_consume_force_queue(world, queue.hdr), ERR_OK);
+    assert_eq!(
+        rigid_body_reset_force(world, handle, Bool::FALSE),
+        Bool::TRUE
+    );
+
+    java_enqueue(queue.hdr, handle, (10.0, 0.0, 0.0), (0.0, 0.0, 0.0));
+    java_enqueue(queue.hdr, handle, (f64::NAN, 0.0, 0.0), (0.0, 0.0, 0.0));
+    java_enqueue(queue.hdr, handle, (5.0, 0.0, 0.0), (0.0, 0.0, 0.0));
+
+    assert_eq!(
+        rigid_body_consume_force_queue(world, queue.hdr),
+        ERR_INVALID_ARGUMENT
+    );
+    assert_eq!(user_force_of(world, handle), (15.0, 0.0, 0.0));
+    unsafe {
+        assert_eq!(load_u64(core::ptr::addr_of!((*queue.hdr).head)), 6);
+        assert_eq!(load_u64(core::ptr::addr_of!((*queue.hdr).tail)), 6);
+        assert_eq!((*queue.hdr).bitmap()[0].load(Ordering::Acquire), 0);
+    }
+
+    assert_eq!(rigid_body_consume_force_queue(world, queue.hdr), ERR_OK);
+    assert_eq!(user_force_of(world, handle), (15.0, 0.0, 0.0));
+    world_destroy(world);
 }
 
 #[test]
@@ -1047,13 +1135,13 @@ fn force_queue_proptest_replay_matches_expected_force() {
         let ops = script_from_seed(seed, 6);
         let expect = expected_force(&ops);
         let mut observed = [0.0; 2];
-        for run in 0..2 {
+        for result in &mut observed {
             let (world, handle) = spawn_dynamic_body();
             // 16 slots: 6 enqueues never wrap, so `head` stays a plain counter
             // and the cancel index matches the model.
             let queue = alloc_queue(16, 6);
             replay(world, queue.hdr, handle, &ops);
-            observed[run] = user_force_of(world, handle).0;
+            *result = user_force_of(world, handle).0;
             world_destroy(world);
         }
         assert_eq!(observed[0], observed[1], "seed {seed} is not deterministic");

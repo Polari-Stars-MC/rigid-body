@@ -90,7 +90,7 @@ pub(crate) fn pm<T>(value: jlong) -> *mut T {
     value as isize as *mut T
 }
 
-/// Copy one value out of a caller-supplied buffer, or report `ERR_NULL_POINTER`.
+/// Copy one value out of a caller-supplied buffer, rejecting null or misaligned input.
 ///
 /// The Java surface passes raw addresses as `long`, and `null`/`0` is a value a
 /// caller can reach by accident (an uninitialised `Unsafe` field, a failed
@@ -107,7 +107,11 @@ pub(crate) fn read_arg<T: Copy>(ptr: *const T) -> Option<T> {
         er::set_error(er::ERR_NULL_POINTER, "null pointer argument");
         return None;
     }
-    // SAFETY: non-null, and the caller's contract makes it a live, aligned `T`.
+    if !ptr.is_aligned() {
+        er::set_error(er::ERR_INVALID_ARGUMENT, "misaligned pointer argument");
+        return None;
+    }
+    // SAFETY: non-null and aligned; the caller's contract makes it a live `T`.
     Some(unsafe { *ptr })
 }
 

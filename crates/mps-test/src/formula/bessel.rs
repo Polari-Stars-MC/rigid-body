@@ -9,8 +9,8 @@
 
 use mps_formula::bessel::{
     Complex, MAX_MIE_ORDER, logarithmic_derivative_series, mie_coefficient_a, mie_coefficient_b,
-    mie_max_order, riccati_bessel_psi, riccati_bessel_xi, riccati_neumann_chi,
-    spherical_bessel_j_series, spherical_neumann_y_series,
+    mie_coefficients_series, mie_max_order, riccati_bessel_psi, riccati_bessel_xi,
+    riccati_neumann_chi, spherical_bessel_j_series, spherical_neumann_y_series,
 };
 
 const EPS: f64 = 1e-12;
@@ -474,4 +474,34 @@ fn logarithmic_derivative_rejects_invalid() {
     assert!(logarithmic_derivative_series(Complex::new(f64::NAN, 0.0), 3).is_none());
     assert!(logarithmic_derivative_series(Complex::ONE, 0).is_none());
     assert!(logarithmic_derivative_series(Complex::ONE, MAX_MIE_ORDER + 1).is_none());
+}
+
+#[test]
+fn mie_series_supports_large_complex_argument_within_work_budget() {
+    let m = Complex::new(6.0, 0.1);
+    let x = 1_900.0;
+    let d = logarithmic_derivative_series(m * Complex::from_real(x), 1).unwrap();
+    assert_eq!(d.len(), 2);
+    assert!(d.iter().all(|value| value.is_finite()));
+
+    let (a, b) = mie_coefficients_series(m, x, 1).unwrap();
+    assert!(a[1].is_finite());
+    assert!(b[1].is_finite());
+}
+
+#[test]
+fn series_reject_excessive_work_quickly_without_panicking() {
+    let started = std::time::Instant::now();
+    let extreme_j = std::panic::catch_unwind(|| spherical_bessel_j_series(f64::MAX, 1));
+    let extreme_d =
+        std::panic::catch_unwind(|| logarithmic_derivative_series(Complex::from_real(f64::MAX), 1));
+
+    assert!(matches!(extreme_j, Ok(None)));
+    assert!(matches!(extreme_d, Ok(None)));
+    assert!(spherical_bessel_j_series(99_971.0, 1).is_none());
+    assert!(logarithmic_derivative_series(Complex::from_real(99_976.0), 1).is_none());
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(1),
+        "unsupported arguments must be rejected before allocation"
+    );
 }

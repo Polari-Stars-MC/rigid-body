@@ -25,6 +25,27 @@ Make `mps-cosmos` numerically trustworthy across its supported frame scales, kee
 
 ## Active route
 
+### Audit repair round — 2026-12-16
+
+This round is limited to independently reproducible defects with bounded patches. It does not change published C/JNI names or parameters. Production changes remain paired with behavioral mirror tests; generated metrics are refreshed once after all parallel edits land.
+
+- [x] A0 Restore the acceptance baseline: apply scoped formatting, replace negated partial-order comparisons without changing NaN rejection, and synchronize both README metric tables.
+- [x] A1 Correct formula contracts: make J2 quadrupole construction/acceleration agree with zonal gravity, solve coupled state-space frequency response instead of reading only diagonal `A` entries, normalize quantum states with a scaled norm, bound Bessel recurrence work before allocation, and remove the absolute Heisenberg tolerance that dwarfs `H_BAR / 2`.
+- [x] A2 Harden the core force queue: require the trailing-storage invariant at the Rust type level for bitmap helpers, and consume/reject a non-finite slot without permanently blocking later valid commands.
+- [x] A3 Enforce Cosmos state contracts: reject framed-body archives under unsupported integration modes transactionally, and convert frameless celestial world positions into root-local coordinates before frame-aware force construction.
+- [x] A4 Harden selected JNI boundaries: reject whole-logical-size `DirectByteBuffer` mappings for segmented arenas, validate generic typed-input alignment before dereference, reject negative `cosmosWorldStepN` counts instead of mapping them to a successful no-op, and clear stale errors before stepping without erasing errors raised by the step itself.
+- [x] A5 Correct engineering contracts: document the actual default `arena` feature, include `mps-test/tests` in the generated test count, and retain the OpenCL integration target in the acceptance procedure.
+- [x] A6 Complete core lifecycle behavior: thaw bodies migrating into an enabled non-zero domain, reject degenerate halfspace normals, and register default colliders so detached handles remain publicly accessible. Keep manual-disable versus domain-disable semantics explicit.
+
+Completed 2026-12-16 after five scoped audits, eight parallel implementation assignments and three independent reviews. Review follow-ups added subnormal complex-division and large-complex-Mie regressions and preserved arena errors produced inside `cosmosWorldStepN`. Default and all-feature Clippy passed with `-D warnings`; the full workspace test and release build passed through `xtask verify`; OpenCL passed 6/6, 44 generated Java classes compiled, Web checks passed and 1,303 C declarations matched. Generated `TEST_COUNT` is 2,785. The C-header syntax step was not run because no `cc`, `gcc` or `clang` is on PATH; generated-header regeneration and ABI matching did pass.
+
+Deferred findings have explicit design boundaries and must not be hidden by this repair round:
+
+- [ ] A7 Unify Cosmos coordinate authority: add exact domain-lattice separation, route framed arena pose/velocity/impulse commands through authoritative state, and implement one rotation-aware velocity rebase path for root views, setters and reparenting. These changes require a shared conversion design and cross-mode tests rather than isolated cache writes.
+- [ ] A8 Remove FFI lifetime and coverage holes: prevent Cosmos world/builder address-reuse ABA, extend checked pointer/slice handling to all bulk JNI entries, and add one canonical ledger with symbol and exact-signature checks for hand-written JNI exports.
+- [ ] A9 Extend CI structurally: run the OpenCL contract on pull requests, include global Cargo/format/submodule inputs in workflow path filters, add GPU-backend mirror checks, pin the verified stable/nightly toolchains, and review the unused `fluent` dependency without changing localization behavior. Workflow-format edits, dependency removal and new toolchain policy require their own approved change.
+- [ ] A10 Validate long-horizon model limits: finish framed n-body endpoint synchronization, energy/close-encounter convergence matrices, gravity-seam bounds and coupled tidal orbital reaction without claiming that spin-only tides conserve the full system.
+
 ### P0 — Close force-coordinate correctness gaps
 
 - [x] P0.1 **Preserve precision through force construction.** The frame-aware gravity path keeps endpoint frame tags, validates resolvability, and uses the sector-lattice separation before rounding. Mirror coverage checks both directions at `±1.25 m`, celestial and n-body terms, same-frame behavior, rotated probe basis, and the `CosmosWorld::step` wiring.

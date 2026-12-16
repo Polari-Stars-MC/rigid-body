@@ -241,6 +241,37 @@ mod tests {
     fn halfspace_builder_rejects_non_finite_normal() {
         assert!(collider_builder_create_halfspace(v3(f64::NAN, 0.0, 0.0)).is_null());
         assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
+        assert!(collider_builder_create_halfspace(v3(f64::INFINITY, 0.0, 0.0)).is_null());
+        assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
+    }
+
+    #[test]
+    fn halfspace_builder_rejects_zero_normal() {
+        assert!(collider_builder_create_halfspace(Vec3::default()).is_null());
+        assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
+    }
+
+    #[test]
+    fn halfspace_builder_normalizes_extreme_finite_scales() {
+        for scale in [1.0e-300, 1.0e300] {
+            let built = collider_builder_build(collider_builder_create_halfspace(v3(
+                scale,
+                -scale,
+                0.5 * scale,
+            )));
+            assert!(!built.is_null());
+            let normal = unsafe { &*built }
+                .inner
+                .shape()
+                .as_halfspace()
+                .unwrap()
+                .normal;
+            assert!(normal.x.is_finite() && normal.y.is_finite() && normal.z.is_finite());
+            assert!((normal.x - 2.0 / 3.0).abs() < 1.0e-12);
+            assert!((normal.y + 2.0 / 3.0).abs() < 1.0e-12);
+            assert!((normal.z - 1.0 / 3.0).abs() < 1.0e-12);
+            collider_destroy_raw(built);
+        }
     }
 
     #[test]

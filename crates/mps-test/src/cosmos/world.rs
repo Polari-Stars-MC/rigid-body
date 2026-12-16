@@ -152,48 +152,47 @@ fn world_step_preserves_cross_sector_celestial_force_direction() {
         solar_pressure_constant: 0.0,
     }));
 
-    for mode in [OrbitIntegration::Verlet] {
-        let mut world = CosmosWorld::new(CosmosWorldConfig {
-            gravity: Vector::ZERO,
-            dt: 0.01,
-            solver_iterations: 1,
-            ccd_substeps: 0,
-            n_body_softening_sq: 0.0,
-            central_body: None,
-            orbit_integration: mode,
-            verlet_substeps: 1,
-            adaptive_substeps: false,
-            adaptive_tolerance: 1e-9,
-            relativistic_correction: mps_cosmos::world::RelativisticCorrection::None,
-        });
-        let (left, right) = {
-            let graph = world.frames_mut().graph_mut();
-            let galaxy = graph.add_root_leveled(FrameLevel::Galaxy);
-            let left = graph
-                .add_sector(galaxy, lattice, SectorIndex::new(2, 0, 0))
-                .unwrap();
-            let right = graph
-                .add_sector(galaxy, lattice, SectorIndex::new(3, 0, 0))
-                .unwrap();
-            (left, right)
-        };
-        let mut source = CelestialSource::new(body, 0);
-        source.position = Vector::new(lattice.edge() - 1.0, 0.0, 0.0);
-        source.frame = Some(left);
-        world.add_celestial(source);
-
-        let probe = world.insert_body(satellite_builder(1.0, Vector::ZERO, Vector::ZERO, 1.0));
-        world
-            .assign_frame_local(probe, right, Position::new(0.25, 0.0, 0.0))
+    let mode = OrbitIntegration::Verlet;
+    let mut world = CosmosWorld::new(CosmosWorldConfig {
+        gravity: Vector::ZERO,
+        dt: 0.01,
+        solver_iterations: 1,
+        ccd_substeps: 0,
+        n_body_softening_sq: 0.0,
+        central_body: None,
+        orbit_integration: mode,
+        verlet_substeps: 1,
+        adaptive_substeps: false,
+        adaptive_tolerance: 1e-9,
+        relativistic_correction: mps_cosmos::world::RelativisticCorrection::None,
+    });
+    let (left, right) = {
+        let graph = world.frames_mut().graph_mut();
+        let galaxy = graph.add_root_leveled(FrameLevel::Galaxy);
+        let left = graph
+            .add_sector(galaxy, lattice, SectorIndex::new(2, 0, 0))
             .unwrap();
-        world.step(0.01);
-        let velocity = world.frames().state(probe).unwrap().velocity;
-        assert!(
-            velocity.x < 0.0,
-            "source is 1.25 m to the left across a sector boundary in {mode:?}; expected attraction toward -x, got {velocity:?}"
-        );
-        assert!(velocity.x.is_finite() && velocity.y.is_finite() && velocity.z.is_finite());
-    }
+        let right = graph
+            .add_sector(galaxy, lattice, SectorIndex::new(3, 0, 0))
+            .unwrap();
+        (left, right)
+    };
+    let mut source = CelestialSource::new(body, 0);
+    source.position = Vector::new(lattice.edge() - 1.0, 0.0, 0.0);
+    source.frame = Some(left);
+    world.add_celestial(source);
+
+    let probe = world.insert_body(satellite_builder(1.0, Vector::ZERO, Vector::ZERO, 1.0));
+    world
+        .assign_frame_local(probe, right, Position::new(0.25, 0.0, 0.0))
+        .unwrap();
+    world.step(0.01);
+    let velocity = world.frames().state(probe).unwrap().velocity;
+    assert!(
+        velocity.x < 0.0,
+        "source is 1.25 m to the left across a sector boundary in {mode:?}; expected attraction toward -x, got {velocity:?}"
+    );
+    assert!(velocity.x.is_finite() && velocity.y.is_finite() && velocity.z.is_finite());
 }
 
 /// Verlet path: advance one whole revolution under a pure point-mass central gravity; closure should be far better than the RapierForce
@@ -3283,9 +3282,11 @@ fn cosmos_ffi_roche_limit_for_moon_earth_system() {
     assert_eq!(near_report.inside_rigid_limit, Bool::TRUE);
 
     // Illegal satellite density -> ERR_INVALID_ARGUMENT, the report untouched.
-    let mut frozen = RocheLimitReport::default();
-    frozen.fluid_roche_limit = -7.0;
-    frozen.rigid_roche_limit = -7.0;
+    let mut frozen = RocheLimitReport {
+        fluid_roche_limit: -7.0,
+        rigid_roche_limit: -7.0,
+        ..Default::default()
+    };
     assert_eq!(
         cosmos_roche_limit_for(raw, packed(far), 0.0, &mut frozen),
         ERR_INVALID_ARGUMENT,

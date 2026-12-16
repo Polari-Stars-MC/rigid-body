@@ -4,12 +4,13 @@
 
 use crate::rapier::ffi::types::{world_mut, world_ref};
 
+use super::collider::insert_collider_built;
 use super::error::{
     ERR_INVALID_ARGUMENT, ERR_NOT_FOUND, ERR_NULL_POINTER, clear_error, ffi_guard, set_error,
 };
 use super::ffi::{
     Bool, ColliderBuilderHandle, ColliderHandleRaw, RigidBodyHandleRaw, Vec3, WorldHandle,
-    pack_collider_handle, unpack_rigid_body_handle,
+    unpack_rigid_body_handle,
 };
 
 /// Policy used when inserting a collider through `world_insert_default_collider`.
@@ -154,14 +155,10 @@ pub extern "C" fn world_insert_default_collider(
             );
             return 0;
         }
-        let handle = w
-            .inner
-            .colliders
-            .insert_with_parent(collider, parent, &mut w.inner.bodies);
-        let raw = pack_collider_handle(handle);
-        if let Some(source) = &builder.voxel_source {
-            w.inner.voxel_grids.insert(raw, source.clone());
-        }
+        // Keep default insertion on the same lifecycle path as explicit
+        // insertion: runtime settings, hooks, region indexing, voxel metadata
+        // and the live-handle registry must all describe the new collider.
+        let raw = insert_collider_built(w, collider, builder.voxel_source.clone(), Some(body));
         clear_error();
         raw
     })

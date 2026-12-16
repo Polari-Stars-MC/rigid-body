@@ -1268,14 +1268,16 @@ impl CosmosWorld {
                     frame: Some(frame),
                     position: Position::from_vector(source.position),
                 }),
-                // A celestial with no declared frame already uses the root
-                // coordinate convention expected by `localize_celestials_for`.
-                // Unlike a Rapier body translation, it is not a projected root
-                // pose that needs the root rotation undone.
-                (None, Some(_), Some(root)) => Some(crate::integrator::FramePosition {
-                    frame: Some(root),
-                    position: Position::from_vector(source.position),
-                }),
+                // `frame = None` is a host root/world coordinate. Convert it to
+                // the root frame's local coordinates before retaining the
+                // endpoint, including the inverse of a rotated root's pose.
+                (None, Some(_), Some(root)) => graph
+                    .position_from_root(root, Position::from_vector(source.position))
+                    .ok()
+                    .map(|position| crate::integrator::FramePosition {
+                        frame: Some(root),
+                        position,
+                    }),
                 (None, Some(_), None) => None,
                 (None, None, _) => Some(crate::integrator::FramePosition {
                     frame: None,
@@ -2634,7 +2636,8 @@ impl CosmosWorld {
     ///
     /// - when the source declares a `frame` it goes through [`FrameGraph::position_in`] (the NCA, the shortest path); different
     ///   roots have no legal local coordinates and are marked `None` (the caller falls back to the root-frame measure instead of dropping the source);
-    /// - when the source declares no frame it is treated as root-frame and [`FrameGraph::position_from_root`] is used.
+    /// - when the source declares no frame it is a host root/world coordinate: first
+    ///   [`FrameGraph::position_from_root`] converts it to root-local, then the existing NCA path lowers it to the probe.
     ///
     /// Going around the root is wrong: the ulp at `1e26` is `1.6e10 m`, and the star-planet `1.5e11 m` separation keeps only one
     /// significant digit at that magnitude, so the gravity direction comes out skewed. The NCA makes every subtraction happen at **this level's scale**
@@ -2661,10 +2664,14 @@ impl CosmosWorld {
                 None => graph
                     .root_of(probe_frame)
                     .and_then(|root| {
-                        graph.to_frame(
-                            Anchored::new(root, Position::from_vector(src.position)),
-                            probe_frame,
-                        )
+                        // Host/world coordinates are not root-local when the
+                        // root carries a rotation. Undo that rotation before
+                        // entering the ordinary NCA conversion.
+                        graph
+                            .position_from_root(root, Position::from_vector(src.position))
+                            .and_then(|local| {
+                                graph.to_frame(Anchored::new(root, local), probe_frame)
+                            })
                     })
                     .ok()
                     .map(|p| p.local().to_vector()),
@@ -3975,6 +3982,11 @@ impl CosmosWorld {
             }
             match ab.frame {
                 Some(frame) => {
+                    // Archives are a trust boundary too: a framed body is valid
+                    // only under the same modes accepted by replay_attach. The
+                    // outer restore_world clone makes this rejection atomic.
+                    self.check_frame_integration_mode()
+                        .map_err(WorldStoreError::Frame)?;
                     self.frames
                         .assign_local(ab.handle, frame, ab.position, ab.velocity)
                         .map_err(WorldStoreError::Frame)?;

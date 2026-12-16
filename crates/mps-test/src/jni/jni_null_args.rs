@@ -23,9 +23,9 @@
 
 use ljni::objects::JObject;
 use mps_core::rapier::error::{
-    ERR_INVALID_ARGUMENT, ERR_NULL_POINTER, last_error_clear, last_error_code,
+    ERR_INVALID_ARGUMENT, ERR_NULL_POINTER, ERR_OK, last_error_clear, last_error_code,
 };
-use mps_core::rapier::ffi::Vec3;
+use mps_core::rapier::ffi::{FractureMaterial, GriffithReport, Vec3};
 
 /// The generated entries take `JNIEnv` / `jclass`, but none of the bodies exercised
 /// here touches either. `JNIEnv::from_raw` rejects a null pointer, so hand it a
@@ -110,6 +110,62 @@ fn fracture_griffith_criterion_rejects_a_null_material_buffer() {
 
     assert_eq!(ok, 0, "a null material buffer must fail, not fault");
     assert_eq!(last_error_code(), ERR_NULL_POINTER);
+}
+
+#[test]
+fn fracture_griffith_criterion_rejects_misaligned_material_before_typed_read() {
+    let material = FractureMaterial {
+        youngs_modulus: 200.0e9,
+        poisson_ratio: 0.3,
+        fracture_toughness: 50.0e6,
+        surface_energy: 10.0,
+        density: 7850.0,
+    };
+    let mut aligned_report = GriffithReport::default();
+    last_error_clear();
+    let aligned = mps::fractureGriffithCriterion(
+        test_env(),
+        std::ptr::null_mut(),
+        1.0e6,
+        1.0e-3,
+        &material as *const FractureMaterial as i64,
+        &mut aligned_report as *mut GriffithReport as i64,
+    );
+    assert_eq!(aligned, 1, "the aligned success control must still work");
+    assert_eq!(last_error_code(), ERR_OK);
+    assert_eq!(aligned_report.critical_energy_release_rate, 20.0);
+
+    // Six u64 words provide an aligned base and enough initialized storage for
+    // the 40-byte value at base + 1. Only byte copies occur before the call.
+    let mut storage = [0u64; 6];
+    assert!(storage.as_ptr().cast::<FractureMaterial>().is_aligned());
+    let misaligned = unsafe { storage.as_mut_ptr().cast::<u8>().add(1) };
+    assert!(!(misaligned as *const FractureMaterial).is_aligned());
+    unsafe {
+        std::ptr::copy_nonoverlapping(
+            &material as *const FractureMaterial as *const u8,
+            misaligned,
+            std::mem::size_of::<FractureMaterial>(),
+        );
+    }
+
+    let mut report = GriffithReport {
+        critical_stress: f64::NAN,
+        energy_release_rate: f64::NAN,
+        ..GriffithReport::default()
+    };
+    let rejected = mps::fractureGriffithCriterion(
+        test_env(),
+        std::ptr::null_mut(),
+        1.0e6,
+        1.0e-3,
+        misaligned as i64,
+        &mut report as *mut GriffithReport as i64,
+    );
+    assert_eq!(rejected, 0, "a misaligned material pointer must fail");
+    assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
+    assert!(report.critical_stress.is_nan());
+    assert!(report.energy_release_rate.is_nan());
 }
 
 #[test]

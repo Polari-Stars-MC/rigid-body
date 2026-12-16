@@ -110,6 +110,9 @@ mod tests {
         assert_ne!(a, 0);
         assert_ne!(b, 0);
 
+        // Domain 2 stays enabled, providing a non-zero thaw destination.
+        assert_eq!(rigid_body_set_simulation_domain(world, b, 2), Bool::TRUE);
+
         // Domain 1: contains only a.
         assert_eq!(rigid_body_set_simulation_domain(world, a, 1), Bool::TRUE);
         assert_eq!(world_domain_body_count(world, 1), 1);
@@ -172,6 +175,25 @@ mod tests {
             a_before, a_after,
             "frozen body pose must be bit-identical across steps"
         );
+
+        // Moving directly from inactive domain 1 to enabled domain 2 must thaw
+        // the body; requiring a detour through domain 0 loses simulation time.
+        let a_enabled = || {
+            let w = unsafe { &(*world).inner };
+            w.bodies
+                .get(mps_core::rapier::ffi::convert::unpack_rigid_body_handle(a))
+                .unwrap()
+                .is_enabled()
+        };
+        assert!(!a_enabled());
+        assert_eq!(rigid_body_set_simulation_domain(world, a, 2), Bool::TRUE);
+        assert!(a_enabled());
+        assert_eq!(world_domain_body_count(world, 1), 0);
+        assert_eq!(world_domain_body_count(world, 2), 2);
+        for _ in 0..10 {
+            world_step(world, 1.0 / 60.0);
+        }
+        assert_ne!(snapshot(a), a_after);
 
         // Move back to domain 0: the membership table clears and the body becomes active again.
         assert_eq!(rigid_body_set_simulation_domain(world, a, 0), Bool::TRUE);

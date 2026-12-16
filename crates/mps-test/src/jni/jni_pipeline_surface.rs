@@ -117,6 +117,41 @@ fn fluid_lifecycle_uses_dense_ids_not_handles() {
 }
 
 #[test]
+fn direct_byte_buffer_capacity_never_extends_past_one_segment() {
+    for segment_bytes in [
+        mps_core::rapier::shared_arena::MPS_CORE_ARENA_SEGMENT_BYTES as u64,
+        mps_cosmos::arena::MPS_COSMOS_ARENA_SEGMENT_BYTES as u64,
+    ] {
+        assert_eq!(
+            mps::arena_direct_buffer_capacity(segment_bytes, segment_bytes),
+            Some(segment_bytes as usize),
+            "an exact single-segment mapping must keep its original capacity"
+        );
+        assert_eq!(
+            mps::arena_direct_buffer_capacity(segment_bytes + 1, segment_bytes),
+            None,
+            "a logical size beyond one segment must not extend its allocation"
+        );
+        assert_eq!(
+            mps::arena_direct_buffer_capacity(i32::MAX as u64, segment_bytes),
+            None,
+            "the shipped 1 GiB segments reject every larger logical arena"
+        );
+    }
+
+    // Keep the independent Java indexing bound pinned without allocating a
+    // large arena or invoking a JVM.
+    assert_eq!(
+        mps::arena_direct_buffer_capacity(i32::MAX as u64, i32::MAX as u64),
+        Some(i32::MAX as usize)
+    );
+    assert_eq!(
+        mps::arena_direct_buffer_capacity(i32::MAX as u64 + 1, i32::MAX as u64),
+        None
+    );
+}
+
+#[test]
 fn fluid_create_and_add_particle_reject_bad_parameters() {
     let world = mps::worldCreate(test_env(), class(), 0.0, -9.81, 0.0);
 

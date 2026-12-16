@@ -372,7 +372,9 @@ impl CommandIngress {
         published: PublishedSlots,
         mut apply: impl FnMut(u64, u64, [f64; 3]) -> bool,
     ) {
-        self.drain_into_with_wake(published, |kind, handle, value, _| apply(kind, handle, value));
+        self.drain_into_with_wake(published, |kind, handle, value, _| {
+            apply(kind, handle, value)
+        });
     }
 
     pub(super) fn drain_into_with_wake(

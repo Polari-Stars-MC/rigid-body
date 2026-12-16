@@ -2,7 +2,7 @@
 // Do NOT edit by hand — re-run the command above after large changes.
 //
 // Source of truth:
-//   TEST_COUNT       = `grep -rh '#[test]' crates/mps-test/src/ | wc -l`
+//   TEST_COUNT       = `grep -rh '#[test]' crates/mps-test/src/ crates/mps-test/tests/ | wc -l`
 //   JNI_METHOD_COUNT= one line each for `jni!(`, `jni_e_c!(` or a line-leading
 //                      `jni_space!(` in crates/mps-jni/src/**/*.rs, EXCLUDING comment
 //                      lines and macro-helper arms (`jni!(@ty ..)`, `jni_e_c!(@..)`)
@@ -18,7 +18,7 @@
 /// Workspace version (from root Cargo.toml), for the footer / brand.
 pub const VERSION: &str = "0.1.4";
 /// Total number of `#[test]` items in `mps-test`.
-pub const TEST_COUNT: &str = "2755";
+pub const TEST_COUNT: &str = "2785";
 /// Total number of `jni!(`/`jni_e_c!(` method entries in `mps-jni`.
 pub const JNI_METHOD_COUNT: &str = "940";
 /// Total number of `pub extern "C" fn` declarations in `mps-core/rapier`.

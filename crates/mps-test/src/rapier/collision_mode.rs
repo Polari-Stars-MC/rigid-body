@@ -149,3 +149,29 @@ fn collision_mode_legacy_world_and_explicit_insertion_remain_compatible() {
     );
     assert_eq!(unsafe { (*f.world).inner.colliders.len() }, 1);
 }
+
+#[test]
+fn default_collider_remains_live_after_detaching_from_its_parent() {
+    let f = Fixture::new(WorldCollisionMode::Simple);
+    let raw = f.insert();
+    assert_ne!(raw, 0);
+    assert!(unsafe { (*f.world).inner.live_colliders.contains(&raw) });
+
+    assert_eq!(
+        mps_core::rapier::rigid_body::world_remove_rigid_body(f.world, f.body, Bool::FALSE),
+        Bool::TRUE
+    );
+    let w = unsafe { &(*f.world).inner };
+    assert!(w.colliders.get(unpack_collider_handle(raw)).is_some());
+    assert!(w.live_colliders.contains(&raw));
+
+    let moved = Vec3 {
+        x: 1.0,
+        y: 2.0,
+        z: 3.0,
+    };
+    assert_eq!(collider_set_translation(f.world, raw, moved), Bool::TRUE);
+    let actual = collider_get_translation(f.world, raw);
+    assert_eq!((actual.x, actual.y, actual.z), (moved.x, moved.y, moved.z));
+    assert_eq!(world_remove_collider(f.world, raw, Bool::FALSE), Bool::TRUE);
+}

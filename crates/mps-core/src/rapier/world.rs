@@ -1960,11 +1960,11 @@ pub extern "C" fn rigid_body_set_simulation_domain(
             .entry(domain)
             .or_default()
             .insert(body);
-        // Target domain is inactive -> freeze it at once.
-        if world.inner.inactive_domains.contains(&domain)
-            && let Some(b) = world.inner.bodies.get_mut(body)
-        {
-            b.set_enabled(false);
+        // Membership takes effect in both directions: moving out of an inactive
+        // domain into an enabled non-zero domain must thaw the body just as
+        // returning it to domain 0 does.
+        if let Some(b) = world.inner.bodies.get_mut(body) {
+            b.set_enabled(!world.inner.inactive_domains.contains(&domain));
         }
         clear_error();
         Bool::TRUE

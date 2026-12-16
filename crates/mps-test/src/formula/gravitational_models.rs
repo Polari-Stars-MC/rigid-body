@@ -1,6 +1,6 @@
 #[cfg(test)]
 mod tests {
-    use mps_formula::celestial_data::CelestialBody;
+    use mps_formula::celestial_data::{CelestialBody, G};
     use mps_formula::disciplines::mechanics::spherical_harmonics_acceleration as disciplines_sh_accel;
     use mps_formula::ffi::*;
     use mps_formula::gravitational_models::*;
@@ -225,8 +225,115 @@ mod tests {
     #[test]
     fn quadrupole_from_j2_is_traceless() {
         let q = quadrupole_from_j2(1.0, 1.0, 0.001);
+        let a = 0.001 / G;
+        assert_eq!(q, [a, 0.0, 0.0, 0.0, a, 0.0, 0.0, 0.0, -2.0 * a]);
         let trace = q[0] + q[4] + q[8];
         assert!(trace.abs() < 1e-15, "Quadrupole tensor must be traceless");
+    }
+
+    #[test]
+    fn quadrupole_from_j2_matches_zonal_componentwise() {
+        let cases = [
+            (3.986004418e14, 6.378137e6, 1.08262668e-3, 7.0e6),
+            (1.25e12, 1.8e5, 2.5e-3, 4.5e5),
+        ];
+
+        for (gm, equatorial_radius, j2, radius) in cases {
+            let q = quadrupole_from_j2(gm, equatorial_radius, j2);
+            let positions = [
+                (
+                    "equator",
+                    Vec3 {
+                        x: radius,
+                        y: 0.0,
+                        z: 0.0,
+                    },
+                ),
+                (
+                    "pole",
+                    Vec3 {
+                        x: 0.0,
+                        y: 0.0,
+                        z: -radius,
+                    },
+                ),
+                (
+                    "mixed",
+                    Vec3 {
+                        x: 3.0 * radius / 7.0,
+                        y: -2.0 * radius / 7.0,
+                        z: 6.0 * radius / 7.0,
+                    },
+                ),
+            ];
+
+            for (direction, position) in positions {
+                let actual = quadrupole_tensor_acceleration(position, gm, &q);
+                let expected = zonal_harmonics_acceleration(position, gm, equatorial_radius, &[j2]);
+                let tolerance = 2e-12 * gm / radius.powi(2);
+                for (axis, value, target) in [
+                    ("x", actual.x, expected.x),
+                    ("y", actual.y, expected.y),
+                    ("z", actual.z, expected.z),
+                ] {
+                    assert!(
+                        (value - target).abs() <= tolerance,
+                        "gm={gm}, radius={radius}, {direction} {axis}: quadrupole={value}, zonal={target}, tolerance={tolerance}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn quadrupole_acceleration_matches_finite_difference_potential_gradient() {
+        let gm = 3.986004418e14;
+        let equatorial_radius = 6.378137e6;
+        let j2 = 1.08262668e-3;
+        let q = quadrupole_from_j2(gm, equatorial_radius, j2);
+        let position = Vec3 {
+            x: 3.0e6,
+            y: -2.0e6,
+            z: 6.0e6,
+        };
+        let potential = |p: Vec3| {
+            let r2 = p.x * p.x + p.y * p.y + p.z * p.z;
+            let radius = r2.sqrt();
+            let qr = [
+                q[0] * p.x + q[1] * p.y + q[2] * p.z,
+                q[3] * p.x + q[4] * p.y + q[5] * p.z,
+                q[6] * p.x + q[7] * p.y + q[8] * p.z,
+            ];
+            let r_q_r = p.x * qr[0] + p.y * qr[1] + p.z * qr[2];
+            -gm / radius - 0.5 * G * r_q_r / (r2 * r2 * radius)
+        };
+        let actual = quadrupole_tensor_acceleration(position, gm, &q);
+        let step = 70.0;
+
+        for (axis, value) in [("x", actual.x), ("y", actual.y), ("z", actual.z)] {
+            let mut plus = position;
+            let mut minus = position;
+            match axis {
+                "x" => {
+                    plus.x += step;
+                    minus.x -= step;
+                }
+                "y" => {
+                    plus.y += step;
+                    minus.y -= step;
+                }
+                _ => {
+                    plus.z += step;
+                    minus.z -= step;
+                }
+            }
+            let expected = -(potential(plus) - potential(minus)) / (2.0 * step);
+            let tolerance = 2e-8 * gm / 7.0e6_f64.powi(2);
+            assert!(
+                (value - expected).abs() <= tolerance,
+                "{axis}: analytic={value}, finite difference={expected}, tolerance={tolerance}"
+            );
+        }
     }
 
     #[test]

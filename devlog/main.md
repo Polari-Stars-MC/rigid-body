@@ -14,6 +14,7 @@
 
 # Logs
 
+- [2026-12-16_15-20-43.md](logs/2026-12-16_15-20-43.md) — repair formula, force-queue, frame, JNI and lifecycle contracts through parallel audits and reviewed implementation
 - [2026-12-16_10-40-40.md](logs/2026-12-16_10-40-40.md) — fix the 10R gravity seam, preserve nested domain-cache state, and document host capability boundaries
 - [2026-12-15_22-57-33.md](logs/2026-12-15_22-57-33.md) — advance P1–P4 with synchronized Verlet endpoints, archive guards, host contract notes, gravity diagnostics and cited ephemeris comparisons
 - [2026-12-15_20-10-42.md](logs/2026-12-15_20-10-42.md) — preserve frame-aware force precision, reject invalid integration writebacks, align JNI construction validation, and close P0
@@ -240,3 +241,6 @@ log: 2026-12-14 15:22:09 - [Preserve local state when frame reparenting overflow
 log: 2026-12-14 16:29:36 - [Reject overflow in direct frame position queries](logs/2026-12-14_16-29-36.md).
 log: 2026-12-14 16:38:44 - [Check same-frame separation for overflow](logs/2026-12-14_16-38-44.md).
 log: 2026-12-15 20:10:42 - [Preserve frame-aware force precision, reject invalid integration writebacks, and align JNI construction validation](logs/2026-12-15_20-10-42.md).
+log: 2026-12-15 22:57:33 - [Advance integration, archive, host-contract and gravity diagnostics with independent reference evidence](logs/2026-12-15_22-57-33.md).
+log: 2026-12-16 10:40:40 - [Close the 10R gravity seam and nested domain-cache lifecycle gaps](logs/2026-12-16_10-40-40.md).
+log: 2026-12-16 15:20:43 - [Repair formula, force-queue, frame, JNI and lifecycle contracts through parallel audits and reviewed implementation](logs/2026-12-16_15-20-43.md).

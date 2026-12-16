@@ -1,5 +1,6 @@
 #[cfg(test)]
 mod tests {
+    use mps_formula::error::{ERR_INVALID_ARGUMENT, ERR_OK, error_code};
     use mps_formula::ffi::*;
     use mps_formula::quantum::*;
 
@@ -14,6 +15,66 @@ mod tests {
         let mut normalized = QuantumWaveFunction::default();
         assert_eq!(quantum_wave_normalize(wave, &mut normalized), Bool::TRUE);
         assert!((quantum_wave_probability_density(normalized) - 1.0).abs() < 1.0e-12);
+    }
+
+    #[test]
+    fn wave_probability_density_rejects_an_unrepresentable_result() {
+        let wave = QuantumWaveFunction {
+            amplitude_real: 1.0e308,
+            amplitude_imag: 1.0e308,
+        };
+        assert!(quantum_wave_probability_density(wave).is_nan());
+        assert_eq!(error_code(), ERR_INVALID_ARGUMENT);
+
+        // A later ordinary call must leave the thread-local error slot clean.
+        assert_eq!(
+            quantum_wave_probability_density(QuantumWaveFunction {
+                amplitude_real: 3.0,
+                amplitude_imag: 4.0,
+            }),
+            25.0
+        );
+        assert_eq!(error_code(), ERR_OK);
+    }
+
+    #[test]
+    fn wave_normalization_scales_extreme_finite_amplitudes() {
+        let mut normalized = QuantumWaveFunction::default();
+        let huge = QuantumWaveFunction {
+            amplitude_real: 1.0e308,
+            amplitude_imag: 1.0e308,
+        };
+        assert_eq!(quantum_wave_normalize(huge, &mut normalized), Bool::TRUE);
+        assert!(normalized.amplitude_real.is_finite());
+        assert!(normalized.amplitude_imag.is_finite());
+        assert!((normalized.amplitude_real - std::f64::consts::FRAC_1_SQRT_2).abs() < 1.0e-15);
+        assert!((normalized.amplitude_imag - std::f64::consts::FRAC_1_SQRT_2).abs() < 1.0e-15);
+        assert!((quantum_wave_probability_density(normalized) - 1.0).abs() < 1.0e-15);
+
+        let tiny = QuantumWaveFunction {
+            amplitude_real: 1.0e-300,
+            amplitude_imag: 0.0,
+        };
+        assert_eq!(quantum_wave_normalize(tiny, &mut normalized), Bool::TRUE);
+        assert_eq!(normalized.amplitude_real, 1.0);
+        assert_eq!(normalized.amplitude_imag, 0.0);
+        assert_eq!(error_code(), ERR_OK);
+    }
+
+    #[test]
+    fn wave_zero_norm_has_zero_density_but_cannot_be_normalized() {
+        let zero = QuantumWaveFunction::default();
+        assert_eq!(quantum_wave_probability_density(zero), 0.0);
+        assert_eq!(error_code(), ERR_OK);
+
+        let mut output = QuantumWaveFunction {
+            amplitude_real: 7.0,
+            amplitude_imag: 8.0,
+        };
+        assert_eq!(quantum_wave_normalize(zero, &mut output), Bool::FALSE);
+        assert_eq!(error_code(), ERR_INVALID_ARGUMENT);
+        assert_eq!(output.amplitude_real, 7.0);
+        assert_eq!(output.amplitude_imag, 8.0);
     }
 
     #[test]
@@ -84,6 +145,21 @@ mod tests {
         let lambda1 = 1.0e-11;
         let lp = compton_scattered_wavelength(lambda1, std::f64::consts::PI).unwrap();
         assert!((lp - (lambda1 + dlambda_back)).abs() < 1.0e-20);
+    }
+
+    #[test]
+    fn heisenberg_uncertainty_uses_the_actual_lower_bound() {
+        assert_eq!(heisenberg_uncertainty_satisfied(0.0, 0.0), Some(false));
+        assert_eq!(
+            heisenberg_uncertainty_satisfied(1.0e-20, 1.0e-20),
+            Some(false)
+        );
+
+        let minimum = minimum_uncertainty_product();
+        assert_eq!(heisenberg_uncertainty_satisfied(minimum, 1.0), Some(true));
+        assert_eq!(heisenberg_uncertainty_satisfied(1.0, 1.0), Some(true));
+        assert_eq!(heisenberg_uncertainty_satisfied(-1.0, 1.0), None);
+        assert_eq!(heisenberg_uncertainty_satisfied(f64::NAN, 1.0), None);
     }
 
     #[test]

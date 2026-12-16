@@ -581,11 +581,9 @@ pub extern "C" fn anvilkit_app_destroy(app: *mut crate::rapier::ffi::AnvilKitApp
         let alive = {
             let app = unsafe { &*app };
             let _gate = app.gate.lock.lock();
-            let was_alive = app
-                .gate
+            app.gate
                 .alive
-                .swap(false, std::sync::atomic::Ordering::AcqRel);
-            was_alive
+                .swap(false, std::sync::atomic::Ordering::AcqRel)
         };
         if !alive {
             set_error(

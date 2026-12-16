@@ -14,11 +14,12 @@
 //! declarations without re-running `cargo run -p xtask -- dump-metrics`,
 //! `mps-web` will silently display stale numbers. This module recomputes
 //! the same counts inline (using `walkdir`-free directory scans similar
-//! to `xtask`'s own scan) and compares with the destacado via simple text
-//! parsing. Drift fails CI with a hint to re-run the xtask subcommand.
+//! to `xtask`'s own scan) and compares them with the generated file via simple
+//! text parsing. Drift fails CI with a hint to re-run the xtask subcommand.
 //!
-//! The actual scan logic is iso with xtask: count `#[test]` line-by-line in
-//! `crates/mps-test/src/**/*.rs`, count `jni!(`/`jni_e_c!(` lines in
+//! The actual scan logic is identical to xtask: count `#[test]` line-by-line in
+//! `crates/mps-test/src/**/*.rs` and `crates/mps-test/tests/**/*.rs`, count
+//! `jni!(`/`jni_e_c!(` lines in
 //! `crates/mps-jni/src/**`, and count `^pub ... extern "C" fn` lines in
 //! `crates/mps-core/src/rapier/**/*.rs`.
 //!
@@ -26,7 +27,7 @@
 //! depending on `xtask`, because:
 //!
 //! - `xtask` is a bin crate (no `lib.rs`); dependents cannot `use` it.
-//! - Extraction into a `mpd-build-common` shared helper would add a code
+//! - Extraction into an `mps-build-common` shared helper would add a code
 //!   dependency on `walkdir` for mps-test, increasing test compile time.
 //!
 //! If scan logic in xtask changes, mirror the change here.
@@ -38,16 +39,17 @@ mod tests {
     use std::fs;
 
     fn count_tests() -> usize {
-        let dir = sibling_crate_dir("mps-test/src");
         let mut count = 0;
-        for path in collect_rs_files(&dir) {
-            let Ok(content) = fs::read_to_string(&path) else {
-                continue;
-            };
-            count += content
-                .lines()
-                .filter(|line| line.trim() == "#[test]")
-                .count();
+        for dir in ["mps-test/src", "mps-test/tests"] {
+            for path in collect_rs_files(&sibling_crate_dir(dir)) {
+                let Ok(content) = fs::read_to_string(&path) else {
+                    continue;
+                };
+                count += content
+                    .lines()
+                    .filter(|line| line.trim() == "#[test]")
+                    .count();
+            }
         }
         count
     }

@@ -231,11 +231,20 @@ fn find_workspace_root() -> Option<std::path::PathBuf> {
     None
 }
 
-/// Count `#[test]` lines across the test crate's `src/` tree.
+/// Count `#[test]` lines in the test mirror and its separate integration-test targets.
+///
+/// `mps-test/tests` contains real tests even though Cargo builds each file as a
+/// separate binary, so both directories contribute to the published total.
 fn count_tests(workspace_root: &Path) -> usize {
-    let test_dir = workspace_root.join("crates/mps-test/src");
+    ["crates/mps-test/src", "crates/mps-test/tests"]
+        .iter()
+        .map(|dir| count_tests_in(&workspace_root.join(dir)))
+        .sum()
+}
+
+fn count_tests_in(test_dir: &Path) -> usize {
     let mut count = 0;
-    for entry in WalkDir::new(&test_dir).into_iter().filter_map(|e| e.ok()) {
+    for entry in WalkDir::new(test_dir).into_iter().filter_map(|e| e.ok()) {
         let path = entry.path();
         if path.extension().and_then(|s| s.to_str()) != Some("rs") {
             continue;
@@ -659,7 +668,7 @@ fn metrics_output(workspace_root: &Path) -> Result<MetricsOutput, String> {
          // Do NOT edit by hand — re-run the command above after large changes.\n\
          //\n\
          // Source of truth:\n\
-         //   TEST_COUNT       = `grep -rh '#[test]' crates/mps-test/src/ | wc -l`\n\
+         //   TEST_COUNT       = `grep -rh '#[test]' crates/mps-test/src/ crates/mps-test/tests/ | wc -l`\n\
          //   JNI_METHOD_COUNT= one line each for `jni!(`, `jni_e_c!(` or a line-leading\n\
          //                      `jni_space!(` in crates/mps-jni/src/**/*.rs, EXCLUDING comment\n\
          //                      lines and macro-helper arms (`jni!(@ty ..)`, `jni_e_c!(@..)`)\n\
@@ -846,5 +855,14 @@ mod tests {
     fn diff_summary_explains_a_trailing_newline_only_difference() {
         let report = diff_summary("a\n", "a");
         assert!(report.contains("trailing newline"), "{report}");
+    }
+
+    #[test]
+    fn test_count_includes_integration_targets() {
+        let root = find_workspace_root().expect("workspace root");
+        let mirror = count_tests_in(&root.join("crates/mps-test/src"));
+        let integration = count_tests_in(&root.join("crates/mps-test/tests"));
+        assert!(integration > 0, "integration-test targets must exist");
+        assert_eq!(count_tests(&root), mirror + integration);
     }
 }

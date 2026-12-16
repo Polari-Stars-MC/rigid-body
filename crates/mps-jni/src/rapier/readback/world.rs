@@ -44,11 +44,11 @@ jni!(int worldBodySnapshot(long world, long out_handles, long out_values, int ca
 /// triple even when the address happens to be reused. Never keep a buffer across
 /// a destroy: that is a use-after-free.
 ///
-/// The buffer covers **segment 0 only**. A single `ByteBuffer` cannot describe a
-/// larger arena (`java.nio.Buffer` indexes with an `int`), so a segmented arena
-/// raises header `flags` bit `MPS_CORE_ARENA_FLAG_SEGMENTED` and the host maps
-/// every segment through `worldGetArenaSegmentAddress` /
-/// `worldGetArenaSegmentSize` instead.
+/// The buffer is available only for a single-segment arena. A segmented arena
+/// consists of independent allocations, so this entry rejects it with
+/// `ERR_UNSUPPORTED` rather than pairing segment 0's address with the combined
+/// logical size. The host maps every segment through
+/// `worldGetArenaSegmentAddress` / `worldGetArenaSegmentSize` instead.
 #[unsafe(export_name = "Java_org_polaris2023_mps_MPSNative_worldGetArenaDirectByteBuffer")]
 #[allow(non_snake_case)]
 pub extern "system" fn worldGetArenaDirectByteBuffer(
@@ -74,18 +74,21 @@ pub extern "system" fn worldGetArenaDirectByteBuffer(
         if addr == 0 || size == 0 {
             return std::ptr::null_mut();
         }
-        // Refuse loudly instead of letting `NewDirectByteBuffer` fail on a
-        // capacity that does not fit its `int`: the host would only see `null`.
-        if size > i32::MAX as u64 {
+        // A logical size above one segment is the sum of independent
+        // allocations, not a valid extent starting at segment 0's address.
+        let Some(capacity) = crate::arena_direct_buffer_capacity(
+            size,
+            mps_core::rapier::shared_arena::MPS_CORE_ARENA_SEGMENT_BYTES as u64,
+        ) else {
             er::set_error(
                 er::ERR_UNSUPPORTED,
-                "arena is larger than one ByteBuffer: map the segments reported by \
+                "arena is segmented or exceeds one ByteBuffer: map the segments reported by \
                  worldGetArenaSegmentCount / worldGetArenaSegmentAddress / \
                  worldGetArenaSegmentSize instead",
             );
             return std::ptr::null_mut();
-        }
-        unsafe { env.new_direct_byte_buffer(addr as _, size as _) }
+        };
+        unsafe { env.new_direct_byte_buffer(addr as _, capacity) }
             .map(|bb| bb.as_raw())
             .unwrap_or(std::ptr::null_mut())
     })

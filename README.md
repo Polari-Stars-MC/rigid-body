@@ -51,8 +51,8 @@
 | 指标 | 数值 |
 | --- | --- |
 | 工作区 crate | 19 |
-| 测试数（`mps-test`，镜像全部 crate） | 2737 |
-| `mps-formula` 子模块（学科 + 科学家）/ 公开函数 | 147 / 977 |
+| 测试数（`mps-test`，镜像全部 crate） | 2785 |
+| `mps-formula` 子模块（学科 + 科学家）/ 公开函数 | 147 / 979 |
 | `mps-core` C 导出（`pub extern "C"`） | 1142 |
 | `mps-cosmos` C 导出（`cosmos_*`） | 156 |
 | `mps-formula` C 导出 | 163 |
@@ -82,7 +82,7 @@ Universe → Domain → Galaxy → Sector → Barycenter → StellarSystem → P
 - 每个 `extern "C"` 都套 `ffi_guard`：panic 在边界收成 `ERR_*` 错误码，不会打死宿主进程（因此 `panic = "unwind"` 是硬约束）。
 - 已发布的符号名与参数不改；需要扩展时加新符号或 `_with` 变体，不改老签名。
 - 顶级 ABI 版本在 `mps-ffm::ABI_VERSION`（当前 **5**），宿主加载后先比对再工作。
-- 默认 features 为空；`anvilkit-bridge` / `relative-force` 门控的导出在头文件顶部有单独清单，并和测试侧白名单互相校验。
+- `mps-core` / `mps-jni` / `mps-ffm` 默认只启用 `arena`；`mps-core` 的 `anvilkit-bridge` / `relative-force` / `profiler` 默认关闭，`mps-jni` 只转发前两个可选 feature。使用 `--no-default-features` 裁剪 arena 后，已发布的 arena 符号仍然保留，但调用会明确报 `ERR_UNSUPPORTED`。`anvilkit-bridge` / `relative-force` 门控的导出在头文件顶部有单独清单，并和测试侧白名单互相校验。
 - 存档与快照都带版本号；读不出的存档会被明确拒绝，而不是给一个看似正常的空世界。
 ## 实战示例
 
@@ -636,7 +636,7 @@ int written = debugRecordingExport(world, blob.address(), blobSlotsF64);
 - **`shape_type` 是整数编码**：`0` Ball(a=半径)、`1` Cuboid(a,b,c=半长)、`2` CapsuleY(a=半高,b=半径)、`3/4` CapsuleX/Z、`5` Cylinder、`6` RoundCylinder、`7` Cone、`8` RoundCone、`9` RoundCuboid(第四个参数是圆角)。
 - **四元数**：`SetPose` 里的全零四元数是"保持当前旋转"的哨兵；非单位四元数、非有限参数一律拒绝，不会被悄悄归一化。
 - **事件环形缓冲要先 init**：没调 `worldInit*EventRing` 就 drain，拿到的是 0 条，而且不是错误。
-- **默认 features 为空**：`anvilkit-bridge` / `relative-force` 的符号不在默认库里，编译能过、加载才炸；`verify` 的 `headers` / `headers-cc` 两步就是为这个存在的。
+- **默认 features 不是空集**：宿主库默认启用 `arena`，可选桥接功能和 `mps-core` 的 `profiler` 仍默认关闭。`anvilkit-bridge` / `relative-force` 的符号不在默认库里，编译能过、加载才炸；`verify` 的 `headers` / `headers-cc` 两步就是为这个存在的。`--no-default-features` 不会删除已发布的 arena 入口，而是让调用明确返回 `ERR_UNSUPPORTED`。
 - **生成物别手改**：`include/*.h`、`crates/mps-web/src/metrics.rs` 都会在 `verify` 里被重新生成并比对。
 - **存档要绝对路径**，且读不出来的存档会被明确拒绝，而不是还原成一个看似正常的空世界。
 ## 实战教学：八个太阳系模拟（Java）

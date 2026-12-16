@@ -196,7 +196,7 @@ pub extern "C" fn query_cast_rays(
             set_error(ERR_INVALID_ARGUMENT, "invalid ray parameters");
             return 0;
         }
-        for ray in rays.chunks_exact(6) {
+        for ray in rays.as_chunks::<6>().0 {
             let origin = Vec3 {
                 x: ray[0],
                 y: ray[1],

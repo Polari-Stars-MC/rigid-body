@@ -759,19 +759,19 @@ mod tests {
             .collect();
 
         // 0..=30: one distinct bit each, never bit 0 (frame-less default membership).
-        for i in 0..=30usize {
+        for (i, group) in groups.iter().enumerate().take(31) {
             assert_eq!(
-                groups[i].memberships.bits(),
+                group.memberships.bits(),
                 1u32 << (1 + i as u32),
                 "frame {i} owns bit {}",
                 1 + i
             );
             assert_eq!(
-                groups[i].memberships.bits() & 1,
+                group.memberships.bits() & 1,
                 0,
                 "frame {i} must not occupy GROUP_1 (bit 0)"
             );
-            assert!(groups[i].test(groups[i]), "frame {i} must contact itself");
+            assert!(group.test(*group), "frame {i} must contact itself");
         }
         // Every distinct pair among the representable frames fails the two-way test.
         for i in 0..=30usize {

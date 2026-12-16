@@ -4445,7 +4445,7 @@ struct ColliderBuilderHandle *collider_builder_create(uint32_t shape_type, struc
  * # Safety
  *
  * `normal` is passed by value; no raw pointers are dereferenced.
- * A non-finite normal fails with `ERR_INVALID_ARGUMENT` and returns null.
+ * A non-finite or zero normal fails with `ERR_INVALID_ARGUMENT` and returns null.
  */
 struct ColliderBuilderHandle *collider_builder_create_halfspace(struct Vec3 normal);
 

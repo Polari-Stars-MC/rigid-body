@@ -488,7 +488,7 @@ fn field_names(block: &str) -> Vec<String> {
             if line.is_empty() || line.starts_with("//") || line == "{" {
                 return None;
             }
-            let line = line.trim_end_matches(|c| c == ',' || c == ';').trim();
+            let line = line.trim_end_matches([',', ';']).trim();
             let name = match line.split_once(':') {
                 Some((name, _)) => name.trim(),
                 None => line.split_whitespace().last()?,

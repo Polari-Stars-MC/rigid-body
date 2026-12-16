@@ -128,6 +128,13 @@ impl core::ops::Neg for Complex {
 /// Upper bound on the Mie order (prevents an endless loop on pathological parameters).
 pub const MAX_MIE_ORDER: u32 = 2000;
 
+// Bound downward-recursion work before converting a floating-point argument to an index or
+// allocating. This covers the documented x <= 1900 domain even for m = 6 + 0.1i, whose complex
+// argument needs start = 11_427. The cap is a work/memory budget, not a mathematical bound on m.
+// At the cap, the temporary buffers hold at most 100_002 f64 values (800_016 bytes) or 100_001
+// Complex values (1_600_016 bytes).
+const MAX_RECURSION_START: usize = 100_000;
+
 /// Compute the spherical Bessel function `j_n(x)` by Miller downward recursion (`x > 0`, real argument).
 ///
 /// Returns the array `j_0..j_n`, of length `n + 1`.
@@ -139,21 +146,35 @@ pub const MAX_MIE_ORDER: u32 = 2000;
 /// Miller's algorithm picks `j_{N} = 0`, `j_{N-1} = 1` arbitrarily, recurses down to `j_0` and then
 /// normalises with the analytic `j_0 = sin(x)/x`.
 ///
-/// The starting order `N` is `max(n, ⌊x⌋) + 20`; the margin ensures the recursion has converged.
+/// The starting order `N` is `max(n + 20, ⌈x⌉ + 30)`; the margin ensures the recursion has
+/// converged. Starting orders above 100,000 are rejected before allocation, limiting `x` to 99,970
+/// and the temporary buffer to 100,002 `f64` values (800,016 bytes).
 ///
 /// # Returns
-/// `Some(vec)`; `None` when `x <= 0`, `n > MAX_MIE_ORDER` or a value is non-finite.
+/// `Some(vec)`; `None` when `x <= 0`, `n > MAX_MIE_ORDER`, the required recursion exceeds the
+/// work limit, or a value is non-finite.
 pub fn spherical_bessel_j_series(x: f64, n: u32) -> Option<Vec<f64>> {
     if !x.is_finite() || x <= 0.0 || n > MAX_MIE_ORDER {
         return None;
     }
     let nmax = n as usize;
+    let order_start = nmax.checked_add(20)?;
+    let x_ceil = x.ceil();
+    if x_ceil > MAX_RECURSION_START as f64 {
+        return None;
+    }
+    let argument_start = (x_ceil as usize).checked_add(30)?;
     // The recursion start must pass the turning point n = x: j_n(x) oscillates for n < x and decays
     // exponentially for n > x. Miller's algorithm is only valid when started in the decaying region,
     // hence max(n + 20, ceil(x) + 30).
-    let start = (nmax + 20).max((x.ceil() as usize) + 30);
+    let start = order_start.max(argument_start);
+    if start > MAX_RECURSION_START {
+        return None;
+    }
+    let len = start.checked_add(2)?;
+    let out_len = nmax.checked_add(1)?;
 
-    let mut j = vec![0.0f64; start + 2];
+    let mut j = vec![0.0f64; len];
     // Arbitrary start (Miller): j[start] = 0, j[start-1] = 1e-30 (to avoid all zeros).
     j[start] = 0.0;
     j[start - 1] = 1.0e-30;
@@ -171,7 +192,7 @@ pub fn spherical_bessel_j_series(x: f64, n: u32) -> Option<Vec<f64>> {
     let scale = j0_exact / j[0];
     let out = j
         .iter()
-        .take(nmax + 1)
+        .take(out_len)
         .map(|v| v * scale)
         .collect::<Vec<f64>>();
     Some(out)
@@ -273,19 +294,32 @@ pub fn mie_max_order(size_parameter: f64) -> Option<u32> {
 ///
 /// `start = max(nmax, ⌈|z|⌉) + 25`. The extra 25 orders guarantee the downward recursion has
 /// converged; `⌈|z|⌉` guarantees the start really is far above `|z|` (otherwise `D_N ≈ 0` does not
-/// hold).
+/// hold). Starting orders above 100,000 are rejected before allocation, limiting `|z|` to 99,975
+/// and the temporary buffer to 100,001 `Complex` values (1,600,016 bytes).
 ///
 /// # Returns
-/// `Some(vec)` (length `nmax + 1`); `None` when `z` is zero or non-finite.
+/// `Some(vec)` (length `nmax + 1`); `None` when `z` is zero or non-finite, `nmax` is zero or above
+/// `MAX_MIE_ORDER`, or the required recursion exceeds the work limit.
 pub fn logarithmic_derivative_series(z: Complex, nmax: u32) -> Option<Vec<Complex>> {
     if !z.is_finite() || z.norm_sqr() <= 0.0 || nmax == 0 || nmax > MAX_MIE_ORDER {
         return None;
     }
     let n_use = nmax as usize;
-    let start = (z.abs().ceil() as usize).max(n_use) + 25;
+    let magnitude_ceil = z.abs().ceil();
+    if !magnitude_ceil.is_finite() || magnitude_ceil > MAX_RECURSION_START as f64 {
+        return None;
+    }
+    let argument_start = (magnitude_ceil as usize).checked_add(25)?;
+    let order_start = n_use.checked_add(25)?;
+    let start = argument_start.max(order_start);
+    if start > MAX_RECURSION_START {
+        return None;
+    }
+    let len = start.checked_add(1)?;
+    let out_len = n_use.checked_add(1)?;
 
-    let mut d = vec![Complex::ZERO; start + 1];
-    // D_start ≈ 0（start ≫ |z|）。
+    let mut d = vec![Complex::ZERO; len];
+    // D_start is approximately zero when start is far above |z|.
     for k in (1..=start).rev() {
         let kz = Complex::from_real(k as f64) / z;
         let denom = d[k] + kz;
@@ -294,7 +328,7 @@ pub fn logarithmic_derivative_series(z: Complex, nmax: u32) -> Option<Vec<Comple
         }
         d[k - 1] = kz - Complex::ONE / denom;
     }
-    d.truncate(n_use + 1);
+    d.truncate(out_len);
     Some(d)
 }
 

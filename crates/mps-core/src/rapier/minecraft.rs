@@ -570,21 +570,19 @@ fn read_sections(
     Ok((metas, keys))
 }
 
+/// Material grids and their associated geometry and aggregate measurements.
+pub type ExtractedGrids = (
+    Vec<MaterialKey>,
+    Vec<Grid>,
+    Vec<Vec<Aabb>>,
+    Vec<f64>,
+    Vec<f64>,
+    i32,
+    usize,
+);
+
 /// Main thread: decode the whole chunk and route each cell into the per-material grids (one chunk-wide boolean array per material).
-pub fn extract_grids(
-    data: &[u8],
-) -> Result<
-    (
-        Vec<MaterialKey>,
-        Vec<Grid>,
-        Vec<Vec<Aabb>>,
-        Vec<f64>,
-        Vec<f64>,
-        i32,
-        usize,
-    ),
-    &'static str,
-> {
+pub fn extract_grids(data: &[u8]) -> Result<ExtractedGrids, &'static str> {
     extract_grids_with(data, None)
 }
 
@@ -596,18 +594,7 @@ pub fn extract_grids(
 pub fn extract_grids_with(
     data: &[u8],
     materials: Option<MaterialTable>,
-) -> Result<
-    (
-        Vec<MaterialKey>,
-        Vec<Grid>,
-        Vec<Vec<Aabb>>,
-        Vec<f64>,
-        Vec<f64>,
-        i32,
-        usize,
-    ),
-    &'static str,
-> {
+) -> Result<ExtractedGrids, &'static str> {
     let (header, table) = read_header_with(data, materials)?;
     let min_y = header.min_section_y * 16;
     let height = header.section_count as usize * 16;

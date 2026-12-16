@@ -651,7 +651,7 @@ pub extern "C" fn disaster_apply_forces(
         // It is host-supplied, so reject a frame that would iterate an unbounded
         // number of times *before* walking the bodies: the failure must be fast
         // and independent of how many bodies happen to sit in the cell. The
-        // negated comparison also catches a NaN produced by an overflowing
+        // partial-order check also catches a NaN produced by an overflowing
         // `reference_area · dt`.
         let max_impacts = f64::from(MPS_MAX_HAIL_IMPACTS);
         for sample in &field {
@@ -659,7 +659,10 @@ pub extern "C" fn disaster_apply_forces(
                 continue;
             };
             let expected = *intensity * reference_area * dt;
-            if !(expected <= max_impacts) {
+            if matches!(
+                expected.partial_cmp(&max_impacts),
+                None | Some(std::cmp::Ordering::Greater)
+            ) {
                 set_error(
                     ERR_CAPACITY,
                     &format!(

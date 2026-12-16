@@ -26,10 +26,14 @@ jni_space!(int cosmosWorldStep(long world, double dt) {
 });
 
 // `step_n`: advance `dt` `n` times in a loop; if any step is invalid the whole batch is rejected.
-// Returns 0 = success; 1 = NonFinite; 2 = NonPositive; 3 = TooLarge.
+// Returns 0 = success; 1 = NonFinite; 2 = NonPositive; 3 = TooLarge; -1 = negative count.
 jni_space!(int cosmosWorldStepN(long world, double dt, int n) {
+    let Some(n) = count_from_jint(n) else { return -1; };
     let Some(w) = world_mut(world) else { return 1; };
-    match w.step_n(dt, checked_u32_from_jint(n)) {
+    // Discard only errors left by earlier calls. Arena protocol and command
+    // rejections reported by this step must survive its successful return.
+    er::clear_error();
+    match w.step_n(dt, n) {
         Ok(()) => 0,
         Err(StepSkipReason::NonFinite) => 1,
         Err(StepSkipReason::NonPositive) => 2,

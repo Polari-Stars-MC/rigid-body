@@ -102,4 +102,77 @@ mod tests {
         assert!(control[0] < 0.0);
         assert!(report.final_cost < report.initial_cost);
     }
+
+    #[test]
+    fn frequency_response_solves_coupled_state_space_system() {
+        let a = [0.0, 1.0, -1.0, 0.0];
+        let b = [0.0, 1.0];
+        let c = [1.0, 0.0];
+
+        let magnitude = transfer_function_magnitude(&a, &b, &c, 0.0, 0.0, 2).unwrap();
+        let (re, im) = nyquist_point(&a, &b, &c, 0.0, 0.0, 2).unwrap();
+        let gain_db = bode_gain_db(&a, &b, &c, 0.0, 0.0, 2).unwrap();
+
+        assert!((magnitude - 1.0).abs() < 1.0e-12);
+        assert!((re - 1.0).abs() < 1.0e-12);
+        assert!(im.abs() < 1.0e-12);
+        assert!(gain_db.abs() < 1.0e-12);
+    }
+
+    #[test]
+    fn frequency_response_matches_diagonal_system() {
+        let a = [-1.0, 0.0, 0.0, -2.0];
+        let b = [1.0, 1.0];
+        let c = [2.0, 3.0];
+        let d = 0.5;
+        let omega = 0.5;
+        let expected_re: f64 = d + 2.0 / 1.25 + 6.0 / 4.25;
+        let expected_im = -1.0 / 1.25 - 1.5 / 4.25;
+        let expected_magnitude = expected_re.hypot(expected_im);
+
+        let magnitude = transfer_function_magnitude(&a, &b, &c, d, omega, 2).unwrap();
+        let (re, im) = nyquist_point(&a, &b, &c, d, omega, 2).unwrap();
+        let gain_db = bode_gain_db(&a, &b, &c, d, omega, 2).unwrap();
+
+        assert!((magnitude - expected_magnitude).abs() < 1.0e-12);
+        assert!((re - expected_re).abs() < 1.0e-12);
+        assert!((im - expected_im).abs() < 1.0e-12);
+        assert!((gain_db - 20.0 * expected_magnitude.log10()).abs() < 1.0e-12);
+    }
+
+    #[test]
+    fn frequency_response_preserves_subnormal_pivot_division() {
+        let u = f64::from_bits(1);
+
+        // Common scaling preserves u / (2u + iu) = 1 / (2 + i).
+        let point = nyquist_point(&[-2.0 * u], &[u], &[1.0], 0.0, u, 1);
+
+        assert_eq!(point, Some((0.4, -0.2)));
+    }
+
+    #[test]
+    fn frequency_response_rejects_singular_resolvent() {
+        let a = [1.0, 2.0, 2.0, 4.0];
+        let b = [1.0, 0.0];
+        let c = [1.0, 0.0];
+
+        assert_eq!(transfer_function_magnitude(&a, &b, &c, 0.0, 0.0, 2), None);
+        assert_eq!(nyquist_point(&a, &b, &c, 0.0, 0.0, 2), None);
+        assert_eq!(bode_gain_db(&a, &b, &c, 0.0, 0.0, 2), None);
+    }
+
+    #[test]
+    fn frequency_response_rejects_non_finite_inputs() {
+        let rejects = |a: &[f64], b: &[f64], c: &[f64], d: f64, omega: f64| {
+            assert_eq!(transfer_function_magnitude(a, b, c, d, omega, 1), None);
+            assert_eq!(nyquist_point(a, b, c, d, omega, 1), None);
+            assert_eq!(bode_gain_db(a, b, c, d, omega, 1), None);
+        };
+
+        rejects(&[f64::NAN], &[1.0], &[1.0], 0.0, 1.0);
+        rejects(&[-1.0], &[f64::INFINITY], &[1.0], 0.0, 1.0);
+        rejects(&[-1.0], &[1.0], &[f64::NEG_INFINITY], 0.0, 1.0);
+        rejects(&[-1.0], &[1.0], &[1.0], f64::NAN, 1.0);
+        rejects(&[-1.0], &[1.0], &[1.0], 0.0, f64::INFINITY);
+    }
 }

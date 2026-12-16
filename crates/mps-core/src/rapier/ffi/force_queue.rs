@@ -159,11 +159,14 @@ impl ForceQueueHeader {
 
     /// Checks if the bitmap bit at `index` is set.
     ///
-    /// Returns `false` for an out-of-range index instead of reading out of
-    /// bounds: this is a safe function, so it must not be able to invoke UB
-    /// (`get_unchecked` here was reachable with any `index`).
+    /// Returns `false` for an index outside the bitmap declared by `capacity`.
+    ///
+    /// # Safety
+    /// Caller must guarantee `self` points to a valid, properly allocated header
+    /// with sufficient trailing capacity for bitmap + payload, exactly as required
+    /// by [`Self::bitmap`].
     #[inline]
-    pub fn is_bit_set(&self, index: u64) -> bool {
+    pub unsafe fn is_bit_set(&self, index: u64) -> bool {
         let word = index / 64;
         let bit = index % 64;
         let bitmap = unsafe { self.bitmap() };
@@ -174,9 +177,14 @@ impl ForceQueueHeader {
     }
 
     /// Clears the bitmap bit at `index` (Rust consumer side). No-op when the
-    /// index is out of range, for the same reason as `is_bit_set`.
+    /// index is outside the bitmap declared by `capacity`.
+    ///
+    /// # Safety
+    /// Caller must guarantee `self` points to a valid, properly allocated header
+    /// with sufficient trailing capacity for bitmap + payload, exactly as required
+    /// by [`Self::bitmap`].
     #[inline]
-    pub fn clear_bit(&self, index: u64) {
+    pub unsafe fn clear_bit(&self, index: u64) {
         let word = index / 64;
         let bit = index % 64;
         let bitmap = unsafe { self.bitmap() };
@@ -277,6 +285,12 @@ pub extern "C" fn rigid_body_consume_force_queue(
             return ERR_INVALID_ARGUMENT;
         }
 
+        // Payload validation failures are consume-and-reject: the bad slot must
+        // not block every later valid slot or be applied again on a retry.
+        // Structural failures above and below still return early because the
+        // consumer cannot safely identify or advance past their slots.
+        let mut first_error = None;
+
         // Process slots [tail, head)
         while tail != head {
             let idx = tail & mask;
@@ -296,30 +310,30 @@ pub extern "C" fn rigid_body_consume_force_queue(
                     return ERR_INVALID_ARGUMENT;
                 };
                 if slot.iter().any(|value| !value.is_finite()) {
-                    set_error(
-                        ERR_INVALID_ARGUMENT,
-                        "force queue payload contains a non-finite body id, force, or torque",
-                    );
-                    return ERR_INVALID_ARGUMENT;
-                }
-                let body_id = slot[0] as u64;
-                let force = Vector::new(slot[1], slot[2], slot[3]);
+                    if first_error.is_none() {
+                        first_error = Some(ERR_INVALID_ARGUMENT);
+                    }
+                } else {
+                    let body_id = slot[0] as u64;
+                    let force = Vector::new(slot[1], slot[2], slot[3]);
 
-                // Apply force at center of mass
-                let handle = unpack_rigid_body_handle(body_id);
-                if let Some(body) = world.inner.bodies.get_mut(handle) {
-                    body.add_force(force, true); // true = wake up
-                }
-
-                // If stride == 7, also apply torque
-                if stride == 7 {
-                    let torque = Vector::new(slot[4], slot[5], slot[6]);
+                    // Apply force at center of mass
+                    let handle = unpack_rigid_body_handle(body_id);
                     if let Some(body) = world.inner.bodies.get_mut(handle) {
-                        body.add_torque(torque, true);
+                        body.add_force(force, true); // true = wake up
+                    }
+
+                    // If stride == 7, also apply torque
+                    if stride == 7 {
+                        let torque = Vector::new(slot[4], slot[5], slot[6]);
+                        if let Some(body) = world.inner.bodies.get_mut(handle) {
+                            body.add_torque(torque, true);
+                        }
                     }
                 }
 
-                // Clear bitmap bit with Release ordering (pairs with Java's Acquire load if any)
+                // Applied and rejected slots are both consumed. Release pairs
+                // with Java's Acquire load, if any.
                 word.fetch_and(!(1u64 << bit), Ordering::Release);
             }
 
@@ -328,6 +342,15 @@ pub extern "C" fn rigid_body_consume_force_queue(
             unsafe {
                 (*(core::ptr::addr_of!(hdr.tail) as *mut AtomicU64)).store(tail, Ordering::Release);
             }
+        }
+
+        if let Some(code) = first_error {
+            set_error(
+                code,
+                "force queue rejected one or more slots containing a non-finite \
+                 body id, force, or torque; all readable slots were consumed",
+            );
+            return code;
         }
 
         ERR_OK

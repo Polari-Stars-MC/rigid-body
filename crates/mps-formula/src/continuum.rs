@@ -56,7 +56,7 @@ fn tetra_scale(a: Vector3f64, b: Vector3f64, c: Vector3f64, d: Vector3f64) -> f6
 /// length scale `scale`, i.e. when the four vertices are coplanar to within
 /// rounding. A zero `scale` means all four points coincide.
 fn tetra_volume_is_negligible(volume: f64, scale: f64) -> bool {
-    if !(scale > 0.0) {
+    if scale.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
         return true;
     }
     volume.abs() <= TETRA_VOLUME_RELATIVE_TOLERANCE * scale * scale * scale
@@ -143,7 +143,9 @@ fn solve_dense_system_in_place(
                 pivot_row = row;
             }
         }
-        if !(matrix_scale > 0.0) || pivot_abs <= pivot_tolerance {
+        if matrix_scale.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater)
+            || pivot_abs <= pivot_tolerance
+        {
             return false;
         }
         if pivot_row != pivot {

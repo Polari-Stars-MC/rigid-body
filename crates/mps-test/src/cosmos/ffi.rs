@@ -2358,7 +2358,7 @@ fn world_step_rejects_a_misaligned_pointer() {
     use mps_cosmos::ffi::cosmos_world_step;
     use mps_formula::error::{ERR_INVALID_ARGUMENT, error_code};
 
-    let misaligned = 0x1 as *mut mps_cosmos::world::CosmosWorld;
+    let misaligned = std::ptr::without_provenance_mut::<mps_cosmos::world::CosmosWorld>(1);
     let rc = cosmos_world_step(misaligned, 0.01);
     assert_eq!(rc, -2);
     assert_eq!(error_code(), ERR_INVALID_ARGUMENT);

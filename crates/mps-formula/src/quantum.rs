@@ -78,7 +78,8 @@ pub extern "C" fn quantum_reduced_planck_constant() -> f64 {
 /// # Safety
 ///
 /// `wave` is passed by value; no pointers are dereferenced. Non-finite
-/// amplitudes return `f64::NAN`.
+/// amplitudes, or a density that cannot be represented as a finite `f64`,
+/// return `f64::NAN` with `ERR_INVALID_ARGUMENT`.
 #[unsafe(no_mangle)]
 pub extern "C" fn quantum_wave_probability_density(wave: QuantumWaveFunction) -> f64 {
     ffi_guard(f64::NAN, || {
@@ -89,7 +90,16 @@ pub extern "C" fn quantum_wave_probability_density(wave: QuantumWaveFunction) ->
             );
             return f64::NAN;
         }
-        wave.amplitude_real * wave.amplitude_real + wave.amplitude_imag * wave.amplitude_imag
+        let density =
+            wave.amplitude_real * wave.amplitude_real + wave.amplitude_imag * wave.amplitude_imag;
+        if !density.is_finite() {
+            set_error(
+                ERR_INVALID_ARGUMENT,
+                "quantum wave probability density is not representable as a finite f64",
+            );
+            return f64::NAN;
+        }
+        density
     })
 }
 
@@ -111,19 +121,23 @@ pub extern "C" fn quantum_wave_normalize(
             set_error(ERR_INVALID_ARGUMENT, "invalid quantum wave function");
             return Bool::FALSE;
         }
-        let density = quantum_wave_probability_density(wave);
-        if density <= EPSILON {
+        // Scale first so finite nonzero amplitudes cannot overflow or underflow
+        // while their norm is being evaluated.
+        let scale = wave.amplitude_real.abs().max(wave.amplitude_imag.abs());
+        if scale == 0.0 {
             set_error(ERR_INVALID_ARGUMENT, "quantum wave function has zero norm");
             return Bool::FALSE;
         }
+        let scaled_real = wave.amplitude_real / scale;
+        let scaled_imag = wave.amplitude_imag / scale;
+        let scaled_norm = scaled_real.hypot(scaled_imag);
         let Some(out_wave) = (unsafe { out_wave.as_mut() }) else {
             set_error(ERR_NULL_POINTER, "quantum wave output is null");
             return Bool::FALSE;
         };
-        let norm = density.sqrt();
         *out_wave = QuantumWaveFunction {
-            amplitude_real: wave.amplitude_real / norm,
-            amplitude_imag: wave.amplitude_imag / norm,
+            amplitude_real: scaled_real / scaled_norm,
+            amplitude_imag: scaled_imag / scaled_norm,
         };
         clear_error();
         Bool::TRUE
@@ -397,7 +411,7 @@ pub fn heisenberg_uncertainty_satisfied(delta_x: f64, delta_p: f64) -> Option<bo
     if !delta_x.is_finite() || delta_x < 0.0 || !delta_p.is_finite() || delta_p < 0.0 {
         return None;
     }
-    Some(delta_x * delta_p >= REDUCED_PLANCK / 2.0 - 1.0e-15)
+    Some(delta_x * delta_p >= REDUCED_PLANCK / 2.0)
 }
 
 /// Minimum uncertainty product: hbar/2

@@ -481,7 +481,7 @@ fn slerp(first: [f64; 4], second: [f64; 4], alpha: f64) -> [f64; 4] {
     // `dot` in `(-1, 0.9995]` keeps this away from zero, but a body pose that
     // is not unit length could still land here; fall back to the current tick
     // rather than divide by rounding noise.
-    if !(sin_theta > 1.0e-9) {
+    if sin_theta.partial_cmp(&1.0e-9) != Some(std::cmp::Ordering::Greater) {
         return normalize_quaternion(second).unwrap_or(second);
     }
     let weight_first = ((1.0 - alpha) * theta).sin() / sin_theta;

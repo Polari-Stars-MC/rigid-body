@@ -275,7 +275,7 @@ pub extern "C" fn collider_builder_create(
 /// # Safety
 ///
 /// `normal` is passed by value; no raw pointers are dereferenced.
-/// A non-finite normal fails with `ERR_INVALID_ARGUMENT` and returns null.
+/// A non-finite or zero normal fails with `ERR_INVALID_ARGUMENT` and returns null.
 #[unsafe(no_mangle)]
 pub extern "C" fn collider_builder_create_halfspace(normal: Vec3) -> *mut ColliderBuilderHandle {
     ffi_guard(std::ptr::null_mut(), || {
@@ -284,10 +284,26 @@ pub extern "C" fn collider_builder_create_halfspace(normal: Vec3) -> *mut Collid
             return std::ptr::null_mut();
         }
 
+        // Normalize after scaling by the largest component. The direction is
+        // unchanged, while zero, subnormal and near-maximum finite inputs avoid
+        // underflow or overflow in the squared norm.
+        let scale = normal.x.abs().max(normal.y.abs()).max(normal.z.abs());
+        let normalized = (scale > 0.0)
+            .then(|| vec3_to_rapier(normal) / scale)
+            .and_then(|scaled| scaled.try_normalize());
+        let Some(normalized) = normalized else {
+            set_error(
+                ERR_INVALID_ARGUMENT,
+                "halfspace normal must be finite and non-zero",
+            );
+            return std::ptr::null_mut();
+        };
+
         let builder = Box::into_raw(Box::new(ColliderBuilderHandle {
-            inner: ColliderBuilder::halfspace(Unit::new_unchecked(
-                vec3_to_rapier(normal).normalize(),
-            )),
+            // `try_normalize` established the unit-length invariant. The
+            // fork's glam vector does not implement nalgebra's `Normed`, so
+            // `Unit::try_new` is not available for this vector type.
+            inner: ColliderBuilder::halfspace(Unit::new_unchecked(normalized)),
             voxel_source: None,
         }));
         register_builder(builder);
