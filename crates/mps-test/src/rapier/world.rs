@@ -501,6 +501,14 @@ mod tests {
             world_double_buffer_size(world),
             16 * 192 + 8 * 176 + 4 * 160 + 4096
         );
+
+        // Removing the rest shrinks all the way in one check (count 0 -> min).
+        for handle in handles.drain(..) {
+            mps_core::rapier::rigid_body::world_remove_rigid_body(world, handle, Bool::TRUE);
+        }
+        assert_eq!(world_double_buffer_refresh_read(world), Bool::TRUE);
+        assert_eq!(world_double_buffer_body_capacity(world), 8);
+        assert_eq!(world_double_buffer_size(world), MIN_DATA + 4096);
         world_destroy(world);
     }
 
