@@ -324,6 +324,9 @@ pub const MPS_DOUBLE_BUFFER_HEADER_TOTAL_SIZE_OFFSET: u64 = 16;
 pub const MPS_DOUBLE_BUFFER_HEADER_DATA_SIZE_OFFSET: u64 = 24;
 pub const MPS_DOUBLE_BUFFER_HEADER_RING_SIZE_OFFSET: u64 = 32;
 pub const MPS_DOUBLE_BUFFER_HEADER_BODY_CAPACITY_OFFSET: u64 = 40;
+pub const MPS_DOUBLE_BUFFER_HEADER_BODY_COUNT_OFFSET: u64 = 12;
+pub const MPS_DOUBLE_BUFFER_HEADER_COLLIDER_COUNT_OFFSET: u64 = 52;
+pub const MPS_DOUBLE_BUFFER_HEADER_JOINT_COUNT_OFFSET: u64 = 124;
 pub const MPS_DOUBLE_BUFFER_HEADER_COLLIDER_CAPACITY_OFFSET: u64 = 44;
 pub const MPS_DOUBLE_BUFFER_HEADER_JOINT_CAPACITY_OFFSET: u64 = 48;
 pub const MPS_DOUBLE_BUFFER_HEADER_BODY_HOT_OFFSET: u64 = 56;
@@ -679,13 +682,14 @@ impl WorldDoubleBuffer {
             db_write_u32(out, 0, MPS_DOUBLE_BUFFER_MAGIC);
             db_write_u32(out, 4, MPS_DOUBLE_BUFFER_VERSION);
             db_write_u32(out, 8, MPS_DOUBLE_BUFFER_HEADER_BYTES);
-            db_write_u32(out, 12, 0);
+            db_write_u32(out, 12, bodies.len().min(self.body_capacity) as u32);
             db_write_u64(out, 16, self.read_size as u64);
             db_write_u64(out, 24, self.data_size as u64);
             db_write_u64(out, 32, self.ring_size as u64);
             db_write_u32(out, 40, self.body_capacity as u32);
             db_write_u32(out, 44, self.collider_capacity as u32);
             db_write_u32(out, 48, self.joint_capacity as u32);
+            db_write_u32(out, 52, colliders.iter().count().min(self.collider_capacity) as u32);
             db_write_u64(out, 56, body_hot as u64);
             db_write_u64(out, 64, collider_hot as u64);
             db_write_u64(out, 72, body_cold as u64);
@@ -697,6 +701,7 @@ impl WorldDoubleBuffer {
             db_write_u32(out, 112, MPS_DOUBLE_BUFFER_BODY_COLD_BYTES);
             db_write_u32(out, 116, MPS_DOUBLE_BUFFER_COLLIDER_COLD_BYTES);
             db_write_u32(out, 120, MPS_DOUBLE_BUFFER_JOINT_COLD_BYTES);
+            db_write_u32(out, 124, impulse_joints.iter().count().min(self.joint_capacity) as u32);
         }
 
         for (i, (handle, body)) in bodies.iter().enumerate().take(self.body_capacity) {
