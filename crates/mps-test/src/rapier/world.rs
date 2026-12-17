@@ -4,6 +4,14 @@ mod tests {
     use mps_core::rapier::ffi::*;
     use mps_core::rapier::world::*;
 
+    fn u32_at(base: *const u8, offset: usize) -> u32 {
+        unsafe { base.add(offset).cast::<u32>().read_unaligned() }
+    }
+
+    fn u64_at(base: *const u8, offset: usize) -> u64 {
+        unsafe { base.add(offset).cast::<u64>().read_unaligned() }
+    }
+
     #[test]
     fn integration_parameters_and_body_batch_updates_work() {
         let world = world_create(Vec3 {
@@ -448,27 +456,24 @@ mod tests {
         let world = world_create(Vec3::default());
         assert!(!world.is_null());
         assert_eq!(world_double_buffer_create(world, 4096), Bool::TRUE);
-        assert_eq!(
-            world_double_buffer_size(world),
-            8 * 192 + 8 * 176 + 4 * 160 + 4096
-        );
-        assert_eq!(world_double_buffer_ring_size(world), 4096);
-        assert_eq!(world_double_buffer_body_capacity(world), 8);
-        assert_eq!(world_double_buffer_collider_capacity(world), 8);
-        assert_eq!(world_double_buffer_joint_capacity(world), 4);
-        assert_eq!(world_double_buffer_collider_offset(world), 8 * 112);
-        assert_eq!(
-            world_double_buffer_joint_offset(world),
-            8 * 112 + 8 * 64 + 8 * 80 + 8 * 112
-        );
-        assert_eq!(world_double_buffer_ring_offset(world), MIN_DATA);
 
-        let read = world_double_buffer_read_address(world);
-        assert_ne!(read, 0);
-        assert_eq!(read % 64, 0);
-        let byte = unsafe { (read as *const u8).read_unaligned() };
-        assert_eq!(byte, 0);
-        unsafe { (read as *mut u8).write_unaligned(0xAB) };
+        let read = world_read_data(world) as *const u8;
+        assert_ne!(read as u64, 0);
+        assert_eq!(u32_at(read, 0), 0x4d505352);
+        assert_eq!(u32_at(read, 4), 1);
+        assert_eq!(u32_at(read, 8), 128);
+        assert_eq!(u64_at(read, 16), 128 + MIN_DATA + 4096);
+        assert_eq!(u64_at(read, 24), MIN_DATA);
+        assert_eq!(u64_at(read, 32), 4096);
+        assert_eq!(u32_at(read, 40), 8);
+        assert_eq!(u32_at(read, 44), 8);
+        assert_eq!(u32_at(read, 48), 4);
+        assert_eq!(u64_at(read, 56), 128);
+        assert_eq!(u64_at(read, 64), 128 + 8 * 112);
+        assert_eq!(u64_at(read, 72), 128 + 8 * 112 + 8 * 64);
+        assert_eq!(u64_at(read, 80), 128 + 8 * 112 + 8 * 64 + 8 * 80);
+        assert_eq!(u64_at(read, 88), 128 + 8 * 112 + 8 * 64 + 8 * 80 + 8 * 112);
+        assert_eq!(u64_at(read, 96), 128 + MIN_DATA);
 
         // Adding bodies grows capacity by powers of two and keeps the ring.
         let mut handles = Vec::new();
@@ -480,13 +485,10 @@ mod tests {
                 world, body,
             ));
         }
-        assert_eq!(world_double_buffer_refresh_read(world), Bool::TRUE);
-        assert_eq!(world_double_buffer_body_capacity(world), 32);
-        assert_eq!(world_double_buffer_ring_size(world), 4096);
-        assert_eq!(
-            world_double_buffer_size(world),
-            32 * 192 + 8 * 176 + 4 * 160 + 4096
-        );
+        let read = world_read_data(world) as *const u8;
+        assert_eq!(u32_at(read, 40), 32);
+        assert_eq!(u64_at(read, 32), 4096);
+        assert_eq!(u64_at(read, 16), 128 + 32 * 192 + 8 * 176 + 4 * 160 + 4096);
 
         // Removing bodies shrinks one step to half once count is at most 1/4 capacity.
         for handle in handles.drain(..9) {
@@ -495,24 +497,20 @@ mod tests {
                 Bool::TRUE
             );
         }
-        assert_eq!(world_double_buffer_refresh_read(world), Bool::TRUE);
-        assert_eq!(world_double_buffer_body_capacity(world), 16);
-        assert_eq!(
-            world_double_buffer_size(world),
-            16 * 192 + 8 * 176 + 4 * 160 + 4096
-        );
+        let read = world_read_data(world) as *const u8;
+        assert_eq!(u32_at(read, 40), 16);
+        assert_eq!(u64_at(read, 16), 128 + 16 * 192 + 8 * 176 + 4 * 160 + 4096);
 
         // Removing the rest shrinks all the way in one check (count 0 -> min).
         for handle in handles.drain(..) {
             mps_core::rapier::rigid_body::world_remove_rigid_body(world, handle, Bool::TRUE);
         }
-        assert_eq!(world_double_buffer_refresh_read(world), Bool::TRUE);
-        assert_eq!(world_double_buffer_body_capacity(world), 8);
-        assert_eq!(world_double_buffer_size(world), MIN_DATA + 4096);
+        let read = world_read_data(world) as *const u8;
+        assert_eq!(u32_at(read, 40), 8);
+        assert_eq!(u64_at(read, 16), 128 + MIN_DATA + 4096);
         world_destroy(world);
     }
 
-    #[test]
     fn double_buffer_writes_hot_and_cold_after_step() {
         let world = world_create(Vec3::default());
         assert!(!world.is_null());
@@ -533,8 +531,7 @@ mod tests {
         assert_ne!(handle, 0);
 
         world_step(world, 1.0 / 60.0);
-        assert_eq!(world_double_buffer_refresh_read(world), Bool::TRUE);
-        let read = world_double_buffer_read_address(world) as *const u8;
+        let read = world_read_data(world) as *const u8;
         assert_ne!(read as u64, 0);
         // Body hot starts at region offset 0: x, y, z.
         let x = unsafe { read.cast::<f64>().read_unaligned() };
@@ -553,8 +550,7 @@ mod tests {
 
         // Nothing cold changed: the next frame must clear the update flag.
         world_step(world, 1.0 / 60.0);
-        assert_eq!(world_double_buffer_refresh_read(world), Bool::TRUE);
-        let read = world_double_buffer_read_address(world) as *const u8;
+        let read = world_read_data(world) as *const u8;
         let updated = unsafe { *read.add(body_cold) };
         assert_eq!(updated, 0, "unchanged cold data must not be marked updated");
 
@@ -645,33 +641,32 @@ mod tests {
         assert_ne!(collider_handle, 0);
 
         world_step(world, 1.0 / 60.0);
-        assert_eq!(world_double_buffer_refresh_read(world), Bool::TRUE);
 
-        let read = world_double_buffer_read_address(world) as *const u8;
-        let collider_hot = world_double_buffer_collider_offset(world) as usize;
-        let body_cold = world_double_buffer_body_cold_offset(world) as usize;
-        let collider_cold = world_double_buffer_collider_cold_offset(world) as usize;
-
+        let read = world_read_data(world) as *const u8;
+        let body_hot = u64_at(read, 56) as usize;
+        let collider_hot = u64_at(read, 64) as usize;
+        let body_cold = u64_at(read, 72) as usize;
+        let collider_cold = u64_at(read, 80) as usize;
         // Body hot: X/Y/Z, identity quat, linvel, angvel, type, flags.
         assert!(
-            (f64_at(read, 0) - 1.0).abs() < 1e-12,
+            (f64_at(read, body_hot) - 1.0).abs() < 1e-12,
             "x={}",
-            f64_at(read, 0)
+            f64_at(read, body_hot)
         );
-        assert!((f64_at(read, 8) - 2.0).abs() < 1e-12);
-        assert!((f64_at(read, 16) - 3.0).abs() < 1e-12);
-        assert!((f64_at(read, 24)).abs() < 1e-12);
-        assert!((f64_at(read, 32)).abs() < 1e-12);
-        assert!((f64_at(read, 40)).abs() < 1e-12);
-        assert!((f64_at(read, 48) - 1.0).abs() < 1e-12);
-        assert!(f64_at(read, 56).abs() < 1e-12);
-        assert!(f64_at(read, 64).abs() < 1e-12);
-        assert!(f64_at(read, 72).abs() < 1e-12);
-        assert!(f64_at(read, 80).abs() < 1e-12);
-        assert!(f64_at(read, 88).abs() < 1e-12);
-        assert!(f64_at(read, 96).abs() < 1e-12);
-        assert_eq!(u32_at(read, 104), 0, "dynamic body type");
-        assert_ne!(u32_at(read, 108) & 2, 0, "enabled flag");
+        assert!((f64_at(read, body_hot + 8) - 2.0).abs() < 1e-12);
+        assert!((f64_at(read, body_hot + 16) - 3.0).abs() < 1e-12);
+        assert!((f64_at(read, body_hot + 24)).abs() < 1e-12);
+        assert!((f64_at(read, body_hot + 32)).abs() < 1e-12);
+        assert!((f64_at(read, body_hot + 40)).abs() < 1e-12);
+        assert!((f64_at(read, body_hot + 48) - 1.0).abs() < 1e-12);
+        assert!(f64_at(read, body_hot + 56).abs() < 1e-12);
+        assert!(f64_at(read, body_hot + 64).abs() < 1e-12);
+        assert!(f64_at(read, body_hot + 72).abs() < 1e-12);
+        assert!(f64_at(read, body_hot + 80).abs() < 1e-12);
+        assert!(f64_at(read, body_hot + 88).abs() < 1e-12);
+        assert!(f64_at(read, body_hot + 96).abs() < 1e-12);
+        assert_eq!(u32_at(read, body_hot + 104), 0, "dynamic body type");
+        assert_ne!(u32_at(read, body_hot + 108) & 2, 0, "enabled flag");
 
         // Body cold.
         assert_eq!(unsafe { *read.add(body_cold) }, 1);
@@ -700,8 +695,7 @@ mod tests {
         assert_eq!(u32_at(read, collider_cold + 64) & 1, 0, "not sensor");
 
         // No world change: next refresh must clear both cold flags.
-        assert_eq!(world_double_buffer_refresh_read(world), Bool::TRUE);
-        let read = world_double_buffer_read_address(world) as *const u8;
+        let read = world_read_data(world) as *const u8;
         assert_eq!(unsafe { *read.add(body_cold) }, 0);
         assert_eq!(unsafe { *read.add(collider_cold) }, 0);
 

@@ -312,6 +312,31 @@ pub const MPS_DOUBLE_BUFFER_MIN_BODIES: u32 = 8;
 pub const MPS_DOUBLE_BUFFER_MIN_COLLIDERS: u32 = 8;
 /// Minimum joint record capacity.
 pub const MPS_DOUBLE_BUFFER_MIN_JOINTS: u32 = 4;
+/// Bytes of the read-region header. All section offsets are relative to the
+/// read-region base and include this header.
+pub const MPS_DOUBLE_BUFFER_HEADER_BYTES: u32 = 128;
+pub const MPS_DOUBLE_BUFFER_MAGIC: u32 = 0x4d505352;
+pub const MPS_DOUBLE_BUFFER_VERSION: u32 = 1;
+pub const MPS_DOUBLE_BUFFER_HEADER_MAGIC_OFFSET: u64 = 0;
+pub const MPS_DOUBLE_BUFFER_HEADER_VERSION_OFFSET: u64 = 4;
+pub const MPS_DOUBLE_BUFFER_HEADER_BYTES_OFFSET: u64 = 8;
+pub const MPS_DOUBLE_BUFFER_HEADER_TOTAL_SIZE_OFFSET: u64 = 16;
+pub const MPS_DOUBLE_BUFFER_HEADER_DATA_SIZE_OFFSET: u64 = 24;
+pub const MPS_DOUBLE_BUFFER_HEADER_RING_SIZE_OFFSET: u64 = 32;
+pub const MPS_DOUBLE_BUFFER_HEADER_BODY_CAPACITY_OFFSET: u64 = 40;
+pub const MPS_DOUBLE_BUFFER_HEADER_COLLIDER_CAPACITY_OFFSET: u64 = 44;
+pub const MPS_DOUBLE_BUFFER_HEADER_JOINT_CAPACITY_OFFSET: u64 = 48;
+pub const MPS_DOUBLE_BUFFER_HEADER_BODY_HOT_OFFSET: u64 = 56;
+pub const MPS_DOUBLE_BUFFER_HEADER_COLLIDER_HOT_OFFSET: u64 = 64;
+pub const MPS_DOUBLE_BUFFER_HEADER_BODY_COLD_OFFSET: u64 = 72;
+pub const MPS_DOUBLE_BUFFER_HEADER_COLLIDER_COLD_OFFSET: u64 = 80;
+pub const MPS_DOUBLE_BUFFER_HEADER_JOINT_COLD_OFFSET: u64 = 88;
+pub const MPS_DOUBLE_BUFFER_HEADER_RING_OFFSET: u64 = 96;
+pub const MPS_DOUBLE_BUFFER_HEADER_BODY_HOT_BYTES_OFFSET: u64 = 104;
+pub const MPS_DOUBLE_BUFFER_HEADER_COLLIDER_HOT_BYTES_OFFSET: u64 = 108;
+pub const MPS_DOUBLE_BUFFER_HEADER_BODY_COLD_BYTES_OFFSET: u64 = 112;
+pub const MPS_DOUBLE_BUFFER_HEADER_COLLIDER_COLD_BYTES_OFFSET: u64 = 116;
+pub const MPS_DOUBLE_BUFFER_HEADER_JOINT_COLD_BYTES_OFFSET: u64 = 120;
 
 const DOUBLE_BUFFER_BODY_RECORD: usize = MPS_DOUBLE_BUFFER_BODY_RECORD_BYTES as usize;
 const DOUBLE_BUFFER_COLLIDER_RECORD: usize = MPS_DOUBLE_BUFFER_COLLIDER_RECORD_BYTES as usize;
@@ -324,6 +349,7 @@ const DOUBLE_BUFFER_JOINT_COLD: usize = MPS_DOUBLE_BUFFER_JOINT_COLD_BYTES as us
 const DOUBLE_BUFFER_MIN_BODIES: usize = MPS_DOUBLE_BUFFER_MIN_BODIES as usize;
 const DOUBLE_BUFFER_MIN_COLLIDERS: usize = MPS_DOUBLE_BUFFER_MIN_COLLIDERS as usize;
 const DOUBLE_BUFFER_MIN_JOINTS: usize = MPS_DOUBLE_BUFFER_MIN_JOINTS as usize;
+const DOUBLE_BUFFER_HEADER: usize = MPS_DOUBLE_BUFFER_HEADER_BYTES as usize;
 /// Command-ring slot size in the write region.
 pub const MPS_COMMAND_SLOT_BYTES: u32 = 64;
 /// Maximum number of command slots in the write region.
@@ -420,7 +446,9 @@ impl WorldDoubleBuffer {
         joint_capacity: usize,
     ) -> Option<Self> {
         let data_size = Self::data_size_for(body_capacity, collider_capacity, joint_capacity);
-        let read_size = data_size.checked_add(ring_size)?;
+        let read_size = data_size
+            .checked_add(ring_size)?
+            .checked_add(DOUBLE_BUFFER_HEADER)?;
         let write_size = COMMAND_RING_BYTES;
         let write_out_size = COMMAND_WRITE_OUT_BYTES;
         if read_size == 0
@@ -531,7 +559,10 @@ impl WorldDoubleBuffer {
         }
 
         let new_data_size = Self::data_size_for(new_bodies, new_colliders, new_joints);
-        let Some(new_read_size) = new_data_size.checked_add(self.ring_size) else {
+        let Some(new_read_size) = new_data_size
+            .checked_add(self.ring_size)
+            .and_then(|n| n.checked_add(DOUBLE_BUFFER_HEADER))
+        else {
             return false;
         };
         let Ok(new_layout) = std::alloc::Layout::from_size_align(new_read_size, Self::ALIGN) else {
@@ -590,11 +621,11 @@ impl WorldDoubleBuffer {
     }
 
     pub(crate) fn body_hot_offset(&self) -> usize {
-        0
+        DOUBLE_BUFFER_HEADER
     }
 
     pub(crate) fn collider_hot_offset(&self) -> usize {
-        self.body_capacity * DOUBLE_BUFFER_BODY_HOT
+        self.body_hot_offset() + self.body_capacity * DOUBLE_BUFFER_BODY_HOT
     }
 
     pub(crate) fn body_cold_offset(&self) -> usize {
@@ -610,7 +641,7 @@ impl WorldDoubleBuffer {
     }
 
     pub(crate) fn ring_offset(&self) -> usize {
-        self.data_size
+        DOUBLE_BUFFER_HEADER + self.data_size
     }
 
     pub(crate) fn read_address(&self) -> u64 {
@@ -643,6 +674,30 @@ impl WorldDoubleBuffer {
         let body_cold = self.body_cold_offset();
         let collider_cold = self.collider_cold_offset();
         let joint_cold = self.joint_cold_offset();
+
+        unsafe {
+            db_write_u32(out, 0, MPS_DOUBLE_BUFFER_MAGIC);
+            db_write_u32(out, 4, MPS_DOUBLE_BUFFER_VERSION);
+            db_write_u32(out, 8, MPS_DOUBLE_BUFFER_HEADER_BYTES);
+            db_write_u32(out, 12, 0);
+            db_write_u64(out, 16, self.read_size as u64);
+            db_write_u64(out, 24, self.data_size as u64);
+            db_write_u64(out, 32, self.ring_size as u64);
+            db_write_u32(out, 40, self.body_capacity as u32);
+            db_write_u32(out, 44, self.collider_capacity as u32);
+            db_write_u32(out, 48, self.joint_capacity as u32);
+            db_write_u64(out, 56, body_hot as u64);
+            db_write_u64(out, 64, collider_hot as u64);
+            db_write_u64(out, 72, body_cold as u64);
+            db_write_u64(out, 80, collider_cold as u64);
+            db_write_u64(out, 88, joint_cold as u64);
+            db_write_u64(out, 96, self.ring_offset() as u64);
+            db_write_u32(out, 104, MPS_DOUBLE_BUFFER_BODY_HOT_BYTES);
+            db_write_u32(out, 108, MPS_DOUBLE_BUFFER_COLLIDER_HOT_BYTES);
+            db_write_u32(out, 112, MPS_DOUBLE_BUFFER_BODY_COLD_BYTES);
+            db_write_u32(out, 116, MPS_DOUBLE_BUFFER_COLLIDER_COLD_BYTES);
+            db_write_u32(out, 120, MPS_DOUBLE_BUFFER_JOINT_COLD_BYTES);
+        }
 
         for (i, (handle, body)) in bodies.iter().enumerate().take(self.body_capacity) {
             let base = unsafe { out.add(body_hot + i * DOUBLE_BUFFER_BODY_HOT) };
@@ -2645,205 +2700,28 @@ pub extern "C" fn world_double_buffer_create(world: *mut WorldHandle, ring_bytes
     })
 }
 
-/// Size in bytes of each bridge region, or 0 when none was created.
+/// Refresh the read region and return its base address, or 0 on failure.
 ///
-/// # Safety
-///
-/// `world` must be a valid pointer returned by `world_create` (or null).
+/// The returned pointer starts with the 128-byte read header; all section
+/// offsets in the header are relative to this pointer.
 #[unsafe(no_mangle)]
-pub extern "C" fn world_double_buffer_size(world: *const WorldHandle) -> u64 {
+pub extern "C" fn world_read_data(world: *mut WorldHandle) -> u64 {
     ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some(world) = (unsafe { world.as_mut() }) else {
+            set_error(ERR_NULL_POINTER, "world is null");
             return 0;
         };
-        world
-            .inner
-            .double_buffer
-            .as_ref()
-            .map_or(0, |buffer| buffer.size() as u64)
-    })
-}
-
-/// Address of the current reader region, or 0 when none was created.
-///
-/// # Safety
-///
-/// `world` must be a valid pointer returned by `world_create` (or null).
-#[unsafe(no_mangle)]
-pub extern "C" fn world_double_buffer_read_address(world: *const WorldHandle) -> u64 {
-    ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        if world.inner.double_buffer.is_none() {
+            set_error(ERR_INVALID_ARGUMENT, "double buffer was not created");
             return 0;
-        };
+        }
+        world.inner.refresh_double_buffer_read();
+        clear_error();
         world
             .inner
             .double_buffer
             .as_ref()
             .map_or(0, WorldDoubleBuffer::read_address)
-    })
-}
-
-/// Record-data size of each bridge region, excluding the trailing ring buffer.
-#[unsafe(no_mangle)]
-pub extern "C" fn world_double_buffer_data_size(world: *const WorldHandle) -> u64 {
-    ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
-            return 0;
-        };
-        world
-            .inner
-            .double_buffer
-            .as_ref()
-            .map_or(0, |buffer| buffer.data_size() as u64)
-    })
-}
-
-/// Ring-buffer size appended to each bridge region.
-#[unsafe(no_mangle)]
-pub extern "C" fn world_double_buffer_ring_size(world: *const WorldHandle) -> u64 {
-    ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
-            return 0;
-        };
-        world
-            .inner
-            .double_buffer
-            .as_ref()
-            .map_or(0, |buffer| buffer.ring_size() as u64)
-    })
-}
-
-/// Body record capacity of each bridge region.
-#[unsafe(no_mangle)]
-pub extern "C" fn world_double_buffer_body_capacity(world: *const WorldHandle) -> u32 {
-    ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
-            return 0;
-        };
-        world.inner.double_buffer.as_ref().map_or(0, |buffer| {
-            buffer.body_capacity().min(u32::MAX as usize) as u32
-        })
-    })
-}
-
-/// Collider record capacity of each bridge region.
-#[unsafe(no_mangle)]
-pub extern "C" fn world_double_buffer_collider_capacity(world: *const WorldHandle) -> u32 {
-    ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
-            return 0;
-        };
-        world.inner.double_buffer.as_ref().map_or(0, |buffer| {
-            buffer.collider_capacity().min(u32::MAX as usize) as u32
-        })
-    })
-}
-
-/// Joint record capacity of each bridge region.
-#[unsafe(no_mangle)]
-pub extern "C" fn world_double_buffer_joint_capacity(world: *const WorldHandle) -> u32 {
-    ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
-            return 0;
-        };
-        world.inner.double_buffer.as_ref().map_or(0, |buffer| {
-            buffer.joint_capacity().min(u32::MAX as usize) as u32
-        })
-    })
-}
-
-/// Byte offset of the collider records inside each region.
-#[unsafe(no_mangle)]
-pub extern "C" fn world_double_buffer_collider_offset(world: *const WorldHandle) -> u64 {
-    ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
-            return 0;
-        };
-        world
-            .inner
-            .double_buffer
-            .as_ref()
-            .map_or(0, |buffer| buffer.collider_hot_offset() as u64)
-    })
-}
-
-/// Byte offset of the joint records inside each region.
-#[unsafe(no_mangle)]
-pub extern "C" fn world_double_buffer_joint_offset(world: *const WorldHandle) -> u64 {
-    ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
-            return 0;
-        };
-        world
-            .inner
-            .double_buffer
-            .as_ref()
-            .map_or(0, |buffer| buffer.joint_cold_offset() as u64)
-    })
-}
-
-/// Byte offset of the trailing ring buffer inside each region.
-#[unsafe(no_mangle)]
-pub extern "C" fn world_double_buffer_ring_offset(world: *const WorldHandle) -> u64 {
-    ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
-            return 0;
-        };
-        world
-            .inner
-            .double_buffer
-            .as_ref()
-            .map_or(0, |buffer| buffer.ring_offset() as u64)
-    })
-}
-
-/// Byte offset of the body cold records inside each region.
-#[unsafe(no_mangle)]
-pub extern "C" fn world_double_buffer_body_cold_offset(world: *const WorldHandle) -> u64 {
-    ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
-            return 0;
-        };
-        world
-            .inner
-            .double_buffer
-            .as_ref()
-            .map_or(0, |buffer| buffer.body_cold_offset() as u64)
-    })
-}
-
-/// Byte offset of the collider cold records inside each region.
-#[unsafe(no_mangle)]
-pub extern "C" fn world_double_buffer_collider_cold_offset(world: *const WorldHandle) -> u64 {
-    ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
-            return 0;
-        };
-        world
-            .inner
-            .double_buffer
-            .as_ref()
-            .map_or(0, |buffer| buffer.collider_cold_offset() as u64)
-    })
-}
-
-/// Refresh the read region with one frame of world data.
-///
-/// Call explicitly from the thread that owns the world, after `world_step`.
-#[unsafe(no_mangle)]
-pub extern "C" fn world_double_buffer_refresh_read(world: *mut WorldHandle) -> Bool {
-    ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
-            set_error(ERR_NULL_POINTER, "world is null");
-            return Bool::FALSE;
-        };
-        if world.inner.double_buffer.is_none() {
-            set_error(ERR_INVALID_ARGUMENT, "double buffer was not created");
-            return Bool::FALSE;
-        }
-        world.inner.refresh_double_buffer_read();
-        clear_error();
-        Bool::TRUE
     })
 }
 

@@ -172,6 +172,56 @@
 #define MPS_DOUBLE_BUFFER_MIN_JOINTS 4
 
 /**
+ * Bytes of the read-region header. All section offsets are relative to the
+ * read-region base and include this header.
+ */
+#define MPS_DOUBLE_BUFFER_HEADER_BYTES 128
+
+#define MPS_DOUBLE_BUFFER_MAGIC 1297109842
+
+#define MPS_DOUBLE_BUFFER_VERSION 1
+
+#define MPS_DOUBLE_BUFFER_HEADER_MAGIC_OFFSET 0
+
+#define MPS_DOUBLE_BUFFER_HEADER_VERSION_OFFSET 4
+
+#define MPS_DOUBLE_BUFFER_HEADER_BYTES_OFFSET 8
+
+#define MPS_DOUBLE_BUFFER_HEADER_TOTAL_SIZE_OFFSET 16
+
+#define MPS_DOUBLE_BUFFER_HEADER_DATA_SIZE_OFFSET 24
+
+#define MPS_DOUBLE_BUFFER_HEADER_RING_SIZE_OFFSET 32
+
+#define MPS_DOUBLE_BUFFER_HEADER_BODY_CAPACITY_OFFSET 40
+
+#define MPS_DOUBLE_BUFFER_HEADER_COLLIDER_CAPACITY_OFFSET 44
+
+#define MPS_DOUBLE_BUFFER_HEADER_JOINT_CAPACITY_OFFSET 48
+
+#define MPS_DOUBLE_BUFFER_HEADER_BODY_HOT_OFFSET 56
+
+#define MPS_DOUBLE_BUFFER_HEADER_COLLIDER_HOT_OFFSET 64
+
+#define MPS_DOUBLE_BUFFER_HEADER_BODY_COLD_OFFSET 72
+
+#define MPS_DOUBLE_BUFFER_HEADER_COLLIDER_COLD_OFFSET 80
+
+#define MPS_DOUBLE_BUFFER_HEADER_JOINT_COLD_OFFSET 88
+
+#define MPS_DOUBLE_BUFFER_HEADER_RING_OFFSET 96
+
+#define MPS_DOUBLE_BUFFER_HEADER_BODY_HOT_BYTES_OFFSET 104
+
+#define MPS_DOUBLE_BUFFER_HEADER_COLLIDER_HOT_BYTES_OFFSET 108
+
+#define MPS_DOUBLE_BUFFER_HEADER_BODY_COLD_BYTES_OFFSET 112
+
+#define MPS_DOUBLE_BUFFER_HEADER_COLLIDER_COLD_BYTES_OFFSET 116
+
+#define MPS_DOUBLE_BUFFER_HEADER_JOINT_COLD_BYTES_OFFSET 120
+
+/**
  * Command-ring slot size in the write region.
  */
 #define MPS_COMMAND_SLOT_BYTES 64
@@ -780,6 +830,30 @@ typedef struct AabbDesc {
   struct Vec3 mins;
   struct Vec3 maxs;
 } AabbDesc;
+
+/**
+ * Solver impulses applied to `collider` by contacts with `ground` during the
+ * most recently completed `world_step` (not a force and not an interval sum).
+ * The tangent is in the **world** coordinate system; project to the contact
+ * plane using `normal_world` before taking root-local X/Z components.
+ */
+typedef struct ContactPairImpulseReport {
+  double normal_impulse;
+  struct Vec3 tangent_impulse_world;
+  /**
+   * Normal of the *accumulated* normal impulse applied to `collider`.
+   * Zero when no positive normal impulse was applied.
+   */
+  struct Vec3 normal_world;
+  /**
+   * Number of solver contacts with nonzero normal or tangent impulse.
+   */
+  uint32_t contact_count;
+  /**
+   * The world_step counter at which this report was sampled.
+   */
+  uint64_t step_index;
+} ContactPairImpulseReport;
 
 typedef struct EffectiveCharacterMovement {
   struct Vec3 translation;
@@ -3535,6 +3609,24 @@ uint8_t collider_set_contact_force_event_threshold_flag(struct WorldHandle *worl
  * `world` must be a valid pointer returned by `world_create` and not yet destroyed.
  */
 double collider_get_density(const struct WorldHandle *world, ColliderHandleRaw handle);
+
+/**
+ * Query a pair of live packed collider handles after a completed solver step.
+ *
+ * This is intentionally pair-filtered: the caller identifies one foot and
+ * one external ground collider; no other static surfaces or self-contacts are
+ * mixed in. Zero contacts yield a valid, all-zero report. `step_index==0`
+ * means no physics step has yet completed and is rejected.
+ *
+ * # Safety
+ * `world` must be a live `world_create` pointer, `out_report` must be an
+ * aligned writable `ContactPairImpulseReport`. No concurrent `world_step`,
+ * body mutation or contact-query operation on the same world is allowed.
+ */
+struct Bool world_get_contact_pair_impulses(const struct WorldHandle *world,
+                                            ColliderHandleRaw collider,
+                                            ColliderHandleRaw ground,
+                                            struct ContactPairImpulseReport *out_report);
 
 /**
  * Creates a world with a default collider policy (0=None, 1=Simple, 2=Compound, 3=Adaptive).
@@ -11948,79 +12040,12 @@ struct Bool world_get_clear_user_torque_after_step(const struct WorldHandle *wor
 struct Bool world_double_buffer_create(struct WorldHandle *world, uint64_t ring_bytes);
 
 /**
- * Size in bytes of each bridge region, or 0 when none was created.
+ * Refresh the read region and return its base address, or 0 on failure.
  *
- * # Safety
- *
- * `world` must be a valid pointer returned by `world_create` (or null).
+ * The returned pointer starts with the 128-byte read header; all section
+ * offsets in the header are relative to this pointer.
  */
-uint64_t world_double_buffer_size(const struct WorldHandle *world);
-
-/**
- * Address of the current reader region, or 0 when none was created.
- *
- * # Safety
- *
- * `world` must be a valid pointer returned by `world_create` (or null).
- */
-uint64_t world_double_buffer_read_address(const struct WorldHandle *world);
-
-/**
- * Record-data size of each bridge region, excluding the trailing ring buffer.
- */
-uint64_t world_double_buffer_data_size(const struct WorldHandle *world);
-
-/**
- * Ring-buffer size appended to each bridge region.
- */
-uint64_t world_double_buffer_ring_size(const struct WorldHandle *world);
-
-/**
- * Body record capacity of each bridge region.
- */
-uint32_t world_double_buffer_body_capacity(const struct WorldHandle *world);
-
-/**
- * Collider record capacity of each bridge region.
- */
-uint32_t world_double_buffer_collider_capacity(const struct WorldHandle *world);
-
-/**
- * Joint record capacity of each bridge region.
- */
-uint32_t world_double_buffer_joint_capacity(const struct WorldHandle *world);
-
-/**
- * Byte offset of the collider records inside each region.
- */
-uint64_t world_double_buffer_collider_offset(const struct WorldHandle *world);
-
-/**
- * Byte offset of the joint records inside each region.
- */
-uint64_t world_double_buffer_joint_offset(const struct WorldHandle *world);
-
-/**
- * Byte offset of the trailing ring buffer inside each region.
- */
-uint64_t world_double_buffer_ring_offset(const struct WorldHandle *world);
-
-/**
- * Byte offset of the body cold records inside each region.
- */
-uint64_t world_double_buffer_body_cold_offset(const struct WorldHandle *world);
-
-/**
- * Byte offset of the collider cold records inside each region.
- */
-uint64_t world_double_buffer_collider_cold_offset(const struct WorldHandle *world);
-
-/**
- * Refresh the read region with one frame of world data.
- *
- * Call explicitly from the thread that owns the world, after `world_step`.
- */
-struct Bool world_double_buffer_refresh_read(struct WorldHandle *world);
+uint64_t world_read_data(struct WorldHandle *world);
 
 /**
  * Address of the writable command region.
