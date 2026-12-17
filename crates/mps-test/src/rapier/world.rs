@@ -448,8 +448,10 @@ mod tests {
         let world = world_create(Vec3::default());
         assert!(!world.is_null());
         assert_eq!(world_double_buffer_create(world, 4096), Bool::TRUE);
-        assert_eq!(world_double_buffer_size(world), MIN_DATA + 4096);
-        assert_eq!(world_double_buffer_data_size(world), MIN_DATA);
+        assert_eq!(
+            world_double_buffer_size(world),
+            8 * 192 + 8 * 176 + 4 * 160 + 4096
+        );
         assert_eq!(world_double_buffer_ring_size(world), 4096);
         assert_eq!(world_double_buffer_body_capacity(world), 8);
         assert_eq!(world_double_buffer_collider_capacity(world), 8);
@@ -485,16 +487,18 @@ mod tests {
             32 * 192 + 8 * 176 + 4 * 160 + 4096
         );
 
-        // Removing bodies halves the data region once the target is at most half.
+        // Removing bodies shrinks one step to half once count is at most 1/4 capacity.
         for handle in handles.drain(..9) {
             assert_eq!(
                 mps_core::rapier::rigid_body::world_remove_rigid_body(world, handle, Bool::TRUE),
                 Bool::TRUE
             );
         }
-        assert_eq!(world_double_buffer_body_capacity(world), 8);
-        assert_eq!(world_double_buffer_size(world), MIN_DATA + 4096);
-
+        assert_eq!(world_double_buffer_body_capacity(world), 16);
+        assert_eq!(
+            world_double_buffer_size(world),
+            16 * 192 + 8 * 176 + 4 * 160 + 4096
+        );
         world_destroy(world);
     }
 

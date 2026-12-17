@@ -501,13 +501,13 @@ impl WorldDoubleBuffer {
         } else {
             // Shrink only below 1/4 capacity (4x hysteresis).
             if bodies <= self.body_capacity / 4 {
-                new_bodies = Self::target_capacity(bodies, DOUBLE_BUFFER_MIN_BODIES);
+                new_bodies = (self.body_capacity / 2).max(DOUBLE_BUFFER_MIN_BODIES);
             }
             if colliders <= self.collider_capacity / 4 {
-                new_colliders = Self::target_capacity(colliders, DOUBLE_BUFFER_MIN_COLLIDERS);
+                new_colliders = (self.collider_capacity / 2).max(DOUBLE_BUFFER_MIN_COLLIDERS);
             }
             if joints <= self.joint_capacity / 4 {
-                new_joints = Self::target_capacity(joints, DOUBLE_BUFFER_MIN_JOINTS);
+                new_joints = (self.joint_capacity / 2).max(DOUBLE_BUFFER_MIN_JOINTS);
             }
         }
 
