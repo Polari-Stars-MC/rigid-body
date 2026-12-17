@@ -2918,6 +2918,5 @@ jni!(int worldReadCommands(long world, int count) {
 
 /// Refresh the read region and return its base pointer (header first).
 jni!(long worldReadData(long world) {
-    wo::world_double_buffer_refresh_read(m::<WH>(world));
-    wo::world_double_buffer_read_address(cp::<WH>(world)) as jlong
+    wo::world_double_buffer_refresh_read(m::<WH>(world)) as jlong
 });

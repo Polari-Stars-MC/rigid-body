@@ -13,8 +13,7 @@ mod tests {
     }
 
     fn read_data(world: *mut mps_core::rapier::ffi::WorldHandle) -> *const u8 {
-        assert_eq!(world_double_buffer_refresh_read(world), Bool::TRUE);
-        world_double_buffer_read_address(world) as *const u8
+        world_double_buffer_refresh_read(world) as *const u8
     }
 
     #[test]
