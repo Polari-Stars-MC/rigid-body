@@ -4,12 +4,11 @@
 //! # Where this sits
 //!
 //! ```text
-//! mps (this library) --dlopen--> mps-gpu (dispatcher) --dlopen--> mps-wgpu
-//!                                                     \---------> mps-cuda
+//! mps (this library) --dlopen--> mps-gpu (dispatcher) --dlopen--> mps-vulkan
 //! ```
 //!
-//! The engine's three GPU stages (the fluid pair stage, the soft strain limiter
-//! and the rigid contact relaxation) call into
+//! The engine's two GPU stages (the fluid pair stage and the soft strain limiter)
+//! call into
 //! [`gpu_host`](rapier3d::dynamics::gpu_host), which owns no device type: it defines
 //! the shape of one step and asks the *host* for an implementation. This module is
 //! that host half. It owns the loader ([`loader`]), the `dyn GpuDevice` built on

@@ -4,8 +4,7 @@
 //! # Position in the stack
 //!
 //! ```text
-//! mps-core --dlopen--> mps-gpu (this library) --dlopen--> mps-wgpu
-//!                                              \---------> mps-cuda
+//! mps-core --dlopen--> mps-gpu (this library) --dlopen--> mps-vulkan
 //! ```
 //!
 //! The host knows nothing about adapters, drivers or graphics APIs. It opens
@@ -26,7 +25,8 @@
 //! 1. An explicit selection (`mps_gpu_select_backend_v1`) wins: a candidate name
 //!    or a path to one library.
 //! 2. Otherwise `MPS_GPU_BACKEND` (names, comma separated) orders the
-//!    candidates, then the default order: CANN, CUDA, wgpu, OpenCL.
+//!    candidates, then the default order, which holds the single `f64` Vulkan
+//!    backend.
 //! 3. Each candidate is tried in turn; a library that will not load, or a probe
 //!    that reports no usable adapter, moves on to the next one.
 //!
@@ -345,10 +345,10 @@ pub unsafe extern "C" fn mps_gpu_last_error_v1(
 /// buffers they describe, which the host guarantees for the duration of the
 /// call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn mps_gpu_fluid_step_v1(
+pub unsafe extern "C" fn mps_gpu_fluid_step_v2(
     handle: abi::DeviceHandle,
-    step: *const abi::MpsFluidStepV1,
-    out: *mut abi::MpsFluidOutV1,
+    step: *const abi::MpsFluidStepV2,
+    out: *mut abi::MpsFluidOutV2,
 ) -> i32 {
     abi::guard_status(|| {
         let Some(device) = (unsafe { device(handle) }) else {
@@ -369,10 +369,10 @@ pub unsafe extern "C" fn mps_gpu_fluid_step_v1(
 /// `handle` must be live; `step` and `out` must be pointer-valid with the
 /// buffers they describe.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn mps_gpu_soft_step_v1(
+pub unsafe extern "C" fn mps_gpu_soft_step_v2(
     handle: abi::DeviceHandle,
-    step: *const abi::MpsSoftStepV1,
-    out: *mut abi::MpsSoftOutV1,
+    step: *const abi::MpsSoftStepV2,
+    out: *mut abi::MpsSoftOutV2,
 ) -> i32 {
     abi::guard_status(|| {
         let Some(device) = (unsafe { device(handle) }) else {
@@ -382,30 +382,6 @@ pub unsafe extern "C" fn mps_gpu_soft_step_v1(
             return abi::STATUS_INVALID_ARGUMENT;
         }
         let raw = unsafe { device.backend.soft_step(device.inner, step, out) };
-        device.status(raw)
-    })
-}
-
-/// Run the rigid contact relaxation on the device.
-///
-/// # Safety
-///
-/// `handle` must be live; `step` and `out` must be pointer-valid with the
-/// buffers they describe.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn mps_gpu_rigid_step_v1(
-    handle: abi::DeviceHandle,
-    step: *const abi::MpsRigidStepV1,
-    out: *mut abi::MpsRigidOutV1,
-) -> i32 {
-    abi::guard_status(|| {
-        let Some(device) = (unsafe { device(handle) }) else {
-            return abi::STATUS_INVALID_ARGUMENT;
-        };
-        if step.is_null() || out.is_null() {
-            return abi::STATUS_INVALID_ARGUMENT;
-        }
-        let raw = unsafe { device.backend.rigid_step(device.inner, step, out) };
         device.status(raw)
     })
 }

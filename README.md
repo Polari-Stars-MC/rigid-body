@@ -2,7 +2,7 @@
 
 **mps** 既是米每秒，也是 Motion Physics System：一个 Rust workspace 物理引擎，用 **f64** 做刚体仿真，把世界、刚体、碰撞、查询、事件以及整个太空域收在一个稳定的 **C ABI** 后面。JVM 侧通过 JNI cdylib（`libmps`）或 FFM 直接调用它，Rapier 的类型从不跨越边界。
 
-- 版本 **0.1.4**，edition 2024，**19 个 crate**，约 20 万行 Rust。
+- 版本 **0.1.4**，edition 2024，**16 个 crate**，约 20 万行 Rust。
 - 对外只有两种界面：生成的 C 头文件（`rigid_body.h`、`cosmos.h`，以及给"用 `sun.misc.Unsafe` 直接读仲裁区"的宿主准备的 `mps_unsafe.h`）和 Java 类 `org.polaris2023.mps.MPSNative`。
 - `rapier/` 是 vendored 的 Rapier fork，自己是独立 workspace，经 path 依赖进来。
 
@@ -30,16 +30,13 @@
 | `mps-bindgen-macro` | `#[java_struct]` / `#[java_enum]` 标记，供 `gen-java` 扫描 | 不生成任何运行时代码 |
 | `xtask` | 验收门禁与生成器（`verify` / `dump-metrics` / `readme-metrics` / `gen-java` / `web-audit`） | — |
 
-可装载的 GPU 栈：一份纯类型契约、一个分发器、四个设备后端。它们都不是交付库的依赖——和交付库并列编译，运行时才打开（`mps-core` → `mps-gpu` → 某个设备后端），所以没有可用 GPU 的机器照样整机跑 CPU。
+可装载的 GPU 栈：一份纯类型契约、一个分发器、一个 f64 的设备后端。它们都不是交付库的依赖——和交付库并列编译，运行时才打开（`mps-core` → `mps-gpu` → `mps-vulkan`），所以没有可用 GPU 的机器照样整机跑 CPU。
 
 | crate | 做什么 | 不做什么 |
 | --- | --- | --- |
 | `mps-gpu-abi` | 这一栈的 C 契约：符号名、带版本的结构体、设备符号清单 | 不含设备代码，不做分发 |
 | `mps-gpu` | 分发器：宿主只打开这一个库，再转发给实际存在的后端 | 自己不干设备活 |
-| `mps-wgpu` | wgpu 后端（Vulkan / DX12 / Metal / GLES） | 不碰 rapier 类型，不用 f64 |
-| `mps-cuda` | CUDA 后端（NVIDIA）；不链接 CUDA 运行时，自己加载驱动 | 不碰 rapier 类型，不用 f64 |
-| `mps-cann` | 昇腾 NPU 后端，走 CANN / AscendCL | 不碰 rapier 类型，不用 f64 |
-| `mps-opencl` | OpenCL 1.2+ 后端（老驱动、Kirin / Maleoon GPU） | 不碰 rapier 类型，不用 f64 |
+| `mps-vulkan` | 唯一的设备后端：直连 Vulkan（ash），内核用 f64 计算，WGSL 在进程内编译成 SPIR-V | 不碰 rapier 类型，不提供 f32 路径 |
 
 依赖严格单向：`mps-formula` / `mps-mode-abi` / `mps-arena` ← `mps-core` / `mps-cosmos` ← `mps-jni` / `mps-ffm` / `mps-test` / `mps-web`。`mps-cosmos` 不得依赖 `mps-core`；仲裁协议两边都不拥有，所以它单独放在 `mps-arena`。
 
@@ -50,8 +47,8 @@
 <!-- metrics:begin -->
 | 指标 | 数值 |
 | --- | --- |
-| 工作区 crate | 19 |
-| 测试数（`mps-test`，镜像全部 crate） | 2854 |
+| 工作区 crate | 16 |
+| 测试数（`mps-test`，镜像全部 crate） | 2832 |
 | `mps-formula` 子模块（学科 + 科学家）/ 公开函数 | 147 / 979 |
 | `mps-core` C 导出（`pub extern "C"`） | 1142 |
 | `mps-cosmos` C 导出（`cosmos_*`） | 156 |
@@ -1376,7 +1373,7 @@ dust_lab/
 
 ```powershell
 cargo build --release -p mps-jni                        # 宿主永远是纯 CPU 库
-cargo build --release -p mps-gpu -p mps-wgpu -p mps-cuda -p mps-cann -p mps-opencl  # 各后端 dll，和它放到同一个目录
+cargo build --release -p mps-gpu -p mps-vulkan  # 分发器 + 后端 dll，放到引擎同一个目录
 javac -d out src/org/polaris2023/mps/*.java
 java -cp out org.polaris2023.mps.DustLab "$PWD/target/release/libmps.so"
 ```
@@ -1490,7 +1487,7 @@ if (fluidGetBackend(world, fluid, backend.address())) {
 | 2 | 保留位：编译期没编进 GPU（现在不再产生） |
 | 3 | 没有可用适配器 |
 | 4 | 保留位：平台不支持（现在不再产生） |
-| 5 | 精度不匹配（f64 数据 + 只支持 f32 的设备） |
+| 5 | 设备不支持 f64（缺少 `shaderFloat64`，契约 v2 没有 f32 路径） |
 | 6 | 初始化失败 |
 | 7 | 设备丢失 |
 | 8 | 粒子数低于阈值 |
@@ -1498,7 +1495,7 @@ if (fluidGetBackend(world, fluid, backend.address())) {
 | 10 | **没加载到 GPU 库**（找不到、加载失败、或 ABI 版本不符） |
 | 11 | 库加载了，但这个后端在这台机器上跑不起来（没驱动、没 CUDA 运行时） |
 
-GPU 现在是**可加载的库**，不是编译期开关：`mps` 自己一个图形栈都不链。`mps-gpu` 负责调度，按需打开四个后端之一：`mps-cann`（华为 Ascend NPU，走 CANN/AscendCL）、`mps-cuda`（NVIDIA）、`mps-wgpu`（wgpu 走 Vulkan / DX12 / Metal / GL）、`mps-opencl`（Kirin / Maleoon 等 OpenCL 1.2+ 设备），顺序就是列出的顺序，库放在引擎同目录或由 `MPS_GPU_LIB` 指定；`MPS_GPU_BACKEND` 可以改顺序或限定，而一旦显式指定就不会回退到别的后端。放上库，这一步就能用设备；不放，每一步都留在 CPU 上并报 `reason = 10` —— 同一个二进制，不用重编。库放在别处的 JVM 用 `gpuRegisterLibrary(path)`（或 `gpuRegisterLibraryBytes(bytes, name)`）注册，`gpuCopyBackendName` 告诉你生效的是哪个。上面那张表就是这个设计的要点：既然"没编进去"不再是答案，缺库就必须自己说出来。
+GPU 现在是**可加载的库**，不是编译期开关：`mps` 自己一个图形栈都不链。`mps-gpu` 负责调度，打开唯一的后端 `mps-vulkan`（直连 Vulkan，内核在 f64 下计算）；库放在引擎同目录或由 `MPS_GPU_LIB` 指定，`MPS_GPU_BACKEND` 只用于给候选排序（当前只有一个）。放上库，这一步就能用设备；不放，每一步都留在 CPU 上并报 `reason = 10` —— 同一个二进制，不用重编。设备没有 `shaderFloat64` 时报 `reason = 5`，因为契约 v2 不再接受 f32 设备。库放在别处的 JVM 用 `gpuRegisterLibrary(path)`（或 `gpuRegisterLibraryBytes(bytes, name)`）注册，`gpuCopyBackendName` 告诉你生效的是哪个。
 
 **latch 是单向的**：`fluidDisableGpu`（单池）、`worldDisableFluidGpu`（整世界）、`particlePipelineDisableGpuGlobally`（进程级）、以及环境变量 `RAPIER_GPU=off` 任一触发后，再调 `fluidSetGpuMode(world, fluid, 0)` 会被 `ERR_UNSUPPORTED` 拒绝。软体管线是同一套语义：`softPipelineSetGpuMode` / `softPipelineSetGpuThreshold`，环境变量 `RAPIER_SOFT_GPU`。
 

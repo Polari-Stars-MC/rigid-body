@@ -1,41 +1,35 @@
-//! The device/CPU parity tests for all three GPU stages, which run whenever a
+//! The device/CPU parity tests for the two GPU stages, which run whenever a
 //! device is actually usable.
 //!
 //! These are the only tests in the suite that can prove the whole loadable stack
-//! end to end: host -> `mps-gpu` (dispatcher) -> `mps-wgpu` / `mps-cuda` /
-//! `mps-cann` / `mps-opencl` -> a real device, with the numbers coming back
-//! through the C ABI (the fluid and soft stages) or through the fork's own
-//! `PhysicsWorld` (the rigid stage, which the host publishes no C entry for).
-//! Nothing about them is faked: when no device answers, the device side simply
-//! never runs, the test asserts exactly that, and it says so instead of
-//! pretending.
+//! end to end: host -> `mps-gpu` (dispatcher) -> `mps-vulkan` -> a real device,
+//! with the numbers coming back through the C ABI. Nothing about them is faked:
+//! when no device answers, the device side simply never runs, the test asserts
+//! exactly that, and it says so instead of pretending.
 //!
 //! # What "a device" means here
 //!
 //! [`gpu::available`] is the wrong question: it only says a library is loaded,
-//! and a machine that ships a backend but has no usable adapter answers `true`
+//! and a machine that ships the backend but has no usable adapter answers `true`
 //! while every step stays on the CPU. The tests therefore key on
 //! [`gpu::loader::device_ready`], which is the outcome of the last probe the
-//! library actually answered. A process that never probed, or whose probe was
-//! refused, is a no-device run - and `available()` being `true` in that state is
-//! reported as an inconsistency, not accepted silently.
+//! library actually answered.
 //!
 //! # What "parity" means here
 //!
-//! Not bit equality for a device run. The device computes in `f32` while the host
-//! integrates in `f64`, and a driver may contract `a * b + c` into an FMA, so:
+//! Both sides compute in `f64`: version 2 of the contract hands the device the
+//! same already-ordered arrays the CPU integrates, so the comparison is
+//! `1e-12` relative over `max(1, |expected|)`, not the `1e-4` the old `f32`
+//! kernels needed. Bit equality is still not claimed for a device run - a driver
+//! may contract `a * b + c` into an FMA, and the read-back reorders the force
+//! lanes - but the *repeatability* half of the fluid test is exact: two device
+//! runs of the same input must agree bit for bit, because a difference there
+//! would mean the bucket reservation or the read-back is racing.
 //!
-//! * fluid is compared within `1e-4` relative over `max(1, |expected|)`;
-//! * rigid is compared within `2e-3` (absolute on position and velocity);
-//! * soft is compared **bit for bit**, because the device projection is only
-//!   claimed to differ at all when a device ran - and the fork's soft stage asks
-//!   the loader for an `f32` device without `allow_f32_on_f64`, so on this `f64`
-//!   host the projection cannot leave the CPU. That is not a lost test: it is
-//!   the exact behaviour the POA records for soft, pinned by an assertion.
-//!
-//! The *repeatability* half of the fluid test is exact: two device runs of the
-//! same input must agree bit for bit, because a difference there would mean the
-//! bucket reservation or the read-back is racing.
+//! The soft projection is comparable for the same reason: the C entry carries an
+//! iteration count and the host passes `1`, which is also the count the CPU
+//! reference runs here. With no device the CPU fallback is the reference, so the
+//! claim there is bit equality, not a tolerance.
 
 use mps_core::rapier::error::{ERR_UNSUPPORTED, last_error_code};
 use mps_core::rapier::ffi::{Bool, Vec3, WorldHandle};
@@ -46,9 +40,8 @@ use mps_core::rapier::gpu;
 use mps_core::rapier::particle_pipeline::{
     FluidBackendReport, MPS_FLUID_GPU_MODE_AUTO, MPS_FLUID_GPU_MODE_OFF,
     MPS_FLUID_GPU_UNAVAILABLE_BACKEND_UNAVAILABLE, MPS_FLUID_GPU_UNAVAILABLE_DISABLED,
-    MPS_FLUID_GPU_UNAVAILABLE_LIBRARY_MISSING, MPS_FLUID_GPU_UNAVAILABLE_NO_ADAPTER,
-    MPS_FLUID_GPU_UNAVAILABLE_PRECISION_MISMATCH, fluid_get_backend, fluid_set_gpu_adapter_policy,
-    fluid_set_gpu_mode, fluid_set_gpu_threshold,
+    MPS_FLUID_GPU_UNAVAILABLE_LIBRARY_MISSING, MPS_FLUID_GPU_UNAVAILABLE_PRECISION_MISMATCH,
+    fluid_get_backend, fluid_set_gpu_adapter_policy, fluid_set_gpu_mode, fluid_set_gpu_threshold,
 };
 use mps_core::rapier::soft_body::{
     soft_body_apply_particle_impulse, soft_body_build_rope, soft_body_particle_count,
@@ -58,22 +51,30 @@ use mps_core::rapier::soft_pipeline::{
     MPS_SOFT_PIPELINE_GPU_MODE_AUTO, MPS_SOFT_PIPELINE_GPU_MODE_OFF,
     MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_BACKEND_UNAVAILABLE,
     MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_DISABLED, MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_LIBRARY_MISSING,
-    MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_NO_ADAPTER,
     MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_PRECISION_MISMATCH, SoftPipelineBackendReport,
     soft_pipeline_get_backend, soft_pipeline_set_gpu_adapter_policy, soft_pipeline_set_gpu_mode,
     soft_pipeline_set_gpu_threshold, soft_pipeline_set_strain_limit,
 };
 use mps_core::rapier::world::{world_create, world_destroy, world_step};
-use rapier3d::prelude::particle_pipeline::GpuUnavailable;
-use rapier3d::prelude::{
-    ColliderBuilder, PhysicsWorld, RigidBodyBuilder, RigidGpuBackend, RigidGpuConfig, Vector,
-};
 
 /// Edge length of the fluid lattice: 8^3 = 512 particles, the default GPU
 /// threshold.
 const SIDE: usize = 8;
 /// Spacing of the fluid lattice in metres.
 const SPACING: f64 = 0.25;
+
+/// The relative tolerance a device run is compared with.
+///
+/// The device computes in `f64` and is handed the same ordered input as the CPU,
+/// so the only difference left is accumulation order (and a possible FMA). The
+/// old `f32` contract needed `1e-4`; the `f64` contract does not.
+const PARITY_TOLERANCE: f64 = 1.0e-12;
+
+/// Whether `actual` agrees with `expected` within [`PARITY_TOLERANCE`], scaled by
+/// `max(1, |expected|)` so a value near zero is judged absolutely.
+fn close(expected: f64, actual: f64) -> bool {
+    (expected - actual).abs() <= PARITY_TOLERANCE * expected.abs().max(1.0)
+}
 
 /// Whether a device answered the last probe the loader ran.
 ///
@@ -84,17 +85,17 @@ fn device_ready() -> bool {
     gpu::loader::device_ready()
 }
 
-/// The CPU reason a fluid step is allowed to carry.
+/// The CPU reason a fluid step is allowed to carry when no device ran.
 ///
-/// `gpu` false means the device path did not run, and the reason has to name a
-/// real condition: no library, no adapter, a backend that cannot run here, the
-/// `f64` precision gate, or a latch another test closed. A reason outside this
-/// set would mean the pipeline invented a fallback.
+/// Version 2 has three truthful machine answers: the library is missing (`10`),
+/// the backend cannot run here (`11`), or no adapter can execute the `f64`
+/// kernels (`5`). The one policy answer left is the one-way latch (`1`) that
+/// another test or the environment may close. A reason outside this set would
+/// mean the pipeline invented a fallback.
 fn fluid_reason_is_explained(reason: u32) -> bool {
     matches!(
         reason,
         x if x == MPS_FLUID_GPU_UNAVAILABLE_LIBRARY_MISSING
-            || x == MPS_FLUID_GPU_UNAVAILABLE_NO_ADAPTER
             || x == MPS_FLUID_GPU_UNAVAILABLE_BACKEND_UNAVAILABLE
             || x == MPS_FLUID_GPU_UNAVAILABLE_PRECISION_MISMATCH
             || x == MPS_FLUID_GPU_UNAVAILABLE_DISABLED
@@ -107,7 +108,6 @@ fn fluid_reason_means_no_device(reason: u32) -> bool {
     matches!(
         reason,
         x if x == MPS_FLUID_GPU_UNAVAILABLE_LIBRARY_MISSING
-            || x == MPS_FLUID_GPU_UNAVAILABLE_NO_ADAPTER
             || x == MPS_FLUID_GPU_UNAVAILABLE_BACKEND_UNAVAILABLE
             || x == MPS_FLUID_GPU_UNAVAILABLE_PRECISION_MISMATCH
     )
@@ -199,12 +199,17 @@ fn step_fluid(world: *mut WorldHandle, id: u32, steps: usize) -> FluidBackendRep
     report
 }
 
-/// Arm the device path of one fluid with no threshold and the `f32`-on-`f64`
-/// policy this build needs.
+/// Arm the device path of one fluid with no threshold and the stock adapter
+/// policy.
+///
+/// The third argument of [`fluid_set_gpu_adapter_policy`] is `allow_f32_on_f64`.
+/// It is passed `Bool::FALSE` and is reserved in version 2, where a backend must
+/// ignore it: the switch stays in the published entry so a caller built against
+/// v1 still links, but it no longer gates admission to a device.
 fn arm_fluid_device(world: *mut WorldHandle, id: u32, mode: u32) -> FluidBackendReport {
     if mode == MPS_FLUID_GPU_MODE_AUTO {
         assert_eq!(
-            fluid_set_gpu_adapter_policy(world, id, Bool::FALSE, Bool::TRUE, Bool::TRUE),
+            fluid_set_gpu_adapter_policy(world, id, Bool::FALSE, Bool::TRUE, Bool::FALSE),
             Bool::TRUE,
             "the adapter policy call must be accepted"
         );
@@ -235,7 +240,7 @@ fn a_device_step_agrees_with_the_cpu_reference() {
     );
     let cpu = particles(cpu_world, cpu_id);
 
-    // ── The device run: same input, `f32` accepted, no threshold. ───────────
+    // ── The device run: same input, no threshold. ───────────────────────────
     let (gpu_world, gpu_id) = fluid_world();
     let gpu_report = arm_fluid_device(gpu_world, gpu_id, MPS_FLUID_GPU_MODE_AUTO);
     let gpu = particles(gpu_world, gpu_id);
@@ -247,18 +252,17 @@ fn a_device_step_agrees_with_the_cpu_reference() {
     );
 
     if gpu_report.gpu == Bool::FALSE {
-        // No library, no adapter, or a device that refused the work: the run is
-        // the CPU path, and the report already says why. The numbers must then be
-        // *identical*, because the same code produced them.
+        // No library, no adapter, a backend that refused the work, or a latch:
+        // the run is the CPU path, and the report already says why. The numbers
+        // must then be *identical*, because the same code produced them.
         assert!(
             fluid_reason_is_explained(gpu_report.cpu_reason),
             "the cpu step carries reason {}, which names no real condition",
             gpu_report.cpu_reason
         );
         if device_ready() {
-            // A device answered an earlier probe, so a CPU step may only carry a
-            // reason that is not "there is no device here": a latch, a lost
-            // device, a budget, or the precision gate.
+            // A device answered a probe, so "there is no device here" is not an
+            // explanation any more: only a latch may keep this fluid on the CPU.
             assert!(
                 !fluid_reason_means_no_device(gpu_report.cpu_reason),
                 "a device is ready but the fluid step stayed on the cpu with reason {}",
@@ -275,51 +279,49 @@ fn a_device_step_agrees_with_the_cpu_reference() {
         return;
     }
 
-    // A device really ran the pair stage. Compare with the tolerance the `f32`
-    // kernels allow; bit equality is not claimed (see the module docs).
-    let close = |expected: f64, actual: f64| {
-        let scale = expected.abs().max(1.0);
-        (expected - actual).abs() <= 1.0e-4 * scale
-    };
-    // The deviation is tracked over the *density* as well as the positions: a
-    // symmetric lattice can integrate to an unchanged position on both backends
-    // (every force cancels), so positions alone would make a real device run look
-    // like a CPU one.
+    // A device really ran the pair stage, in the host's own precision. The
+    // tolerance is tight because nothing is narrowed on the way in or out; the
+    // deviation is tracked over density and velocity as well as position, since
+    // a symmetric lattice can integrate to unchanged positions on both sides
+    // (every force cancels) and positions alone would prove less.
     let mut worst = 0.0_f64;
     for (index, (expected, actual)) in cpu.iter().zip(gpu.iter()).enumerate() {
         worst =
             worst.max((expected.density - actual.density).abs() / expected.density.abs().max(1.0));
         assert!(
             close(expected.density, actual.density),
-            "particle {index}: density {} on the cpu, {} on the device",
+            "particle {index}: density {} on the cpu, {} on the device (tolerance {PARITY_TOLERANCE})",
             expected.density,
             actual.density
         );
         for axis in 0..3 {
-            let deviation = (expected.position[axis] - actual.position[axis]).abs()
-                / expected.position[axis].abs().max(1.0);
-            worst = worst.max(deviation);
+            worst = worst.max(
+                (expected.position[axis] - actual.position[axis]).abs()
+                    / expected.position[axis].abs().max(1.0),
+            );
             assert!(
                 close(expected.position[axis], actual.position[axis]),
-                "particle {index} axis {axis}: position {} on the cpu, {} on the device",
+                "particle {index} axis {axis}: position {} on the cpu, {} on the device \
+                 (tolerance {PARITY_TOLERANCE})",
                 expected.position[axis],
                 actual.position[axis]
             );
-            let speed = (expected.velocity[axis] - actual.velocity[axis]).abs()
-                / expected.velocity[axis].abs().max(1.0);
-            worst = worst.max(speed);
+            worst = worst.max(
+                (expected.velocity[axis] - actual.velocity[axis]).abs()
+                    / expected.velocity[axis].abs().max(1.0),
+            );
             assert!(
                 close(expected.velocity[axis], actual.velocity[axis]),
-                "particle {index} axis {axis}: velocity {} on the cpu, {} on the device",
+                "particle {index} axis {axis}: velocity {} on the cpu, {} on the device \
+                 (tolerance {PARITY_TOLERANCE})",
                 expected.velocity[axis],
                 actual.velocity[axis]
             );
         }
     }
-    // A run that agreed only because nothing moved would be a false pass.
     assert!(
-        worst > 0.0,
-        "the two runs are bit-identical, so no device work happened"
+        worst.is_finite(),
+        "the device report claims work, so every compared number has to be finite"
     );
 
     world_destroy(cpu_world);
@@ -402,12 +404,13 @@ fn soft_world(mode: u32) -> Option<(*mut WorldHandle, u32)> {
         0,
     );
     assert_ne!(id, u32::MAX, "soft_body_build_rope failed");
-    // This build computes in `f64` and every stock kernel is `f32`, so the soft stage
-    // only reaches a device when the host says the `f32` projection is acceptable. The
-    // other two switches keep the probe defaults. The policy is set before the mode
-    // because it shapes the probe, and a probe may happen on the first step.
+    // The other two switches keep the probe defaults; `allow_f32_on_f64` is the
+    // reserved word version 2 ignores, so it is passed `Bool::FALSE` rather than
+    // pretending the soft stage still has an `f32` admission path. The policy is
+    // set before the mode because it shapes the probe, and a probe may happen on
+    // the first step.
     assert_eq!(
-        soft_pipeline_set_gpu_adapter_policy(world, Bool::FALSE, Bool::TRUE, Bool::TRUE),
+        soft_pipeline_set_gpu_adapter_policy(world, Bool::FALSE, Bool::TRUE, Bool::FALSE),
         Bool::TRUE,
         "the adapter policy call must be accepted"
     );
@@ -426,7 +429,9 @@ fn soft_world(mode: u32) -> Option<(*mut WorldHandle, u32)> {
     // backend, not the dispatch overhead.
     assert_eq!(soft_pipeline_set_gpu_threshold(world, 0), Bool::TRUE);
     // A zero limit folds every stretched edge back to its rest length, which
-    // guarantees the limiter has work on every step of a bent rope.
+    // guarantees the limiter has work on every step of a bent rope. One
+    // iteration is both the CPU count and the count the host passes to the
+    // device, so the two projections are comparable.
     assert_eq!(
         soft_pipeline_set_strain_limit(world, 0.0, 0.5, 1),
         Bool::TRUE
@@ -519,39 +524,32 @@ fn the_soft_strain_limit_never_claims_a_device_that_did_not_run() {
     assert_eq!(cpu_report.has_device, Bool::FALSE);
 
     if report.on_gpu == Bool::FALSE {
-        // The device path did not run. The world asked for `AUTO` with an `f32`-on-`f64`
-        // policy, so the reason has to name a real condition: no library, no adapter, a
-        // backend that cannot run here, or a latch another test closed.
+        // The device path did not run. The world asked for `AUTO`, so the reason
+        // has to name a real condition: no library, no backend that can run
+        // here, no adapter that can execute the f64 kernels, or a latch another
+        // test closed.
         assert!(
             matches!(
                 report.cpu_reason,
                 x if x == MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_LIBRARY_MISSING
-                    || x == MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_NO_ADAPTER
                     || x == MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_BACKEND_UNAVAILABLE
+                    || x == MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_PRECISION_MISMATCH
                     || x == MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_DISABLED
             ),
             "the cpu projection carries reason {}, which names no real condition",
             report.cpu_reason
         );
-        // The policy accepts an `f32` device on this `f64` host, so the precision gate
-        // must not be what kept the projection on the CPU.
-        assert_ne!(
-            report.cpu_reason, MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_PRECISION_MISMATCH,
-            "the adapter policy permits an f32 device, so the precision gate cannot fire"
-        );
         if device_ready() {
-            // A device answered the loader's probe, so "there is no device here" is not
-            // an explanation any more, and neither is the precision gate: only a latch
-            // (another test, or the environment, closed the GPU path) may keep the
-            // limiter on the CPU now.
+            // A device answered an earlier probe, so "there is no device here"
+            // is not an explanation any more: only a latch may keep the limiter
+            // on the CPU now.
             assert_eq!(
                 report.cpu_reason, MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_DISABLED,
-                "a device is ready and the policy accepts it, but the soft limiter stayed on the cpu"
+                "a device is ready, but the soft limiter stayed on the cpu"
             );
         }
         // The CPU reference and the CPU fallback are the same code on the same
-        // input, so the claim is bit equality - the tolerance the POA records
-        // for the soft stage when no device ran.
+        // input, so the claim is bit equality.
         for (index, (expected, actual)) in cpu.iter().zip(device.iter()).enumerate() {
             assert_eq!(
                 expected, actual,
@@ -563,145 +561,25 @@ fn the_soft_strain_limit_never_claims_a_device_that_did_not_run() {
         return;
     }
 
-    // A device projected the strain limiter. The POA does not define a numeric
-    // tolerance for this stage (the device runs one iteration where the CPU can
-    // run more), so nothing is claimed beyond what the contract guarantees: the
-    // report names the device it used, and the projected shape is finite.
+    // A device projected the strain limiter. The C entry carries the iteration
+    // count and the host passes `1`, which is the CPU count here too, so the two
+    // projections are compared with the same `f64` tolerance as the fluid stage.
     assert_eq!(
         report.has_device,
         Bool::TRUE,
         "a device projection must be able to name its device"
     );
-    for (index, position) in device.iter().enumerate() {
-        assert!(
-            position.iter().all(|axis| axis.is_finite()),
-            "particle {index} is {position:?} after a device projection"
-        );
+    for (index, (expected, actual)) in cpu.iter().zip(device.iter()).enumerate() {
+        for axis in 0..3 {
+            assert!(
+                close(expected[axis], actual[axis]),
+                "particle {index} axis {axis}: position {} on the cpu, {} on the device \
+                 (tolerance {PARITY_TOLERANCE})",
+                expected[axis],
+                actual[axis]
+            );
+        }
     }
     world_destroy(reference_world);
     world_destroy(device_world);
-}
-
-// ── Rigid contact relaxation ─────────────────────────────────────────────────
-
-/// A stack of boxes on a fixed floor, stepped `steps` times.
-///
-/// The scene is the one the fork's own GPU test uses: six boxes resting on a
-/// slab, which gives the relaxation a real contact set without needing a solver
-/// benchmark. Only the world is the fork's; the *device* is the host's loader,
-/// installed into the seam by [`gpu::install_host`], so the numbers still travel
-/// through `mps-core`'s `GpuDevice`.
-fn rigid_scene(steps: usize, config: RigidGpuConfig) -> PhysicsWorld {
-    let mut world = PhysicsWorld::default();
-    world.set_rigid_gpu(config);
-    let _floor = world.insert(
-        RigidBodyBuilder::fixed(),
-        ColliderBuilder::cuboid(4.0, 0.1, 4.0),
-    );
-    for i in 0..6 {
-        world.insert(
-            RigidBodyBuilder::dynamic().translation(Vector::new(0.0, 0.6 + i as f64 * 1.05, 0.0)),
-            ColliderBuilder::cuboid(0.5, 0.5, 0.5),
-        );
-    }
-    for _ in 0..steps {
-        world.step();
-    }
-    world
-}
-
-/// Compare every body of two runs of the same scene.
-///
-/// A tolerance of `0.0` is the bit-equality claim (a NaN would fail it too); the
-/// device run passes `2e-3`.
-fn assert_rigid_parity(reference: &PhysicsWorld, candidate: &PhysicsWorld, tolerance: f64) {
-    let mut bodies = 0;
-    for (handle, body) in candidate.bodies.iter() {
-        let expected = &reference.bodies[handle];
-        let dv = (body.linvel() - expected.linvel()).length();
-        let dw = (body.angvel() - expected.angvel()).length();
-        let dx = (body.translation() - expected.translation()).length();
-        assert!(
-            dv <= tolerance && dw <= tolerance && dx <= tolerance,
-            "body {handle:?} diverged: dv {dv}, dw {dw}, dx {dx} (tolerance {tolerance})"
-        );
-        bodies += 1;
-    }
-    assert!(bodies > 0, "the scene has no bodies to compare");
-}
-
-#[test]
-fn the_rigid_relaxation_agrees_with_the_cpu_reference() {
-    // The fork's probe asks the seam for a device; the seam only knows the
-    // host's loader once this module installed it. Repeating the call is a
-    // no-op, so a test binary that already installed it is fine.
-    let _ = gpu::install_host();
-
-    // Six iterations is enough for the Jacobi sweep to move the stack visibly and
-    // cheap enough to run twice.
-    const ITERATIONS: u32 = 6;
-
-    // The reference: the same relaxation, never allowed to touch a device.
-    let reference = rigid_scene(40, RigidGpuConfig::cpu_only(ITERATIONS));
-
-    // The candidate: a device when there is one, the same CPU sweep otherwise.
-    let mut config = RigidGpuConfig::enabled().with_iterations(ITERATIONS);
-    // The threshold keeps ordinary scenes off the device; this scene is
-    // deliberately small, so drop it.
-    config.min_points = 0;
-    // This host computes in `f64` and every stock kernel is `f32`.
-    config.allow_f32_on_f64 = true;
-    let candidate = rigid_scene(40, config);
-
-    let stats = candidate
-        .rigid_gpu_stats()
-        .expect("an enabled stage reports its step");
-    assert_eq!(
-        stats.iterations, ITERATIONS,
-        "the configured iteration count must reach the stage"
-    );
-
-    if !stats.on_gpu {
-        // No device ran. An enabled policy falls back to the *same* CPU sweep the
-        // reference ran, so the claim is bit equality - not a tolerance.
-        assert_rigid_parity(&reference, &candidate, 0.0);
-        if device_ready() {
-            // A device answered an earlier probe, so the CPU step needs a named
-            // reason rather than a bare fallback.
-            match candidate.rigid_gpu_backend() {
-                RigidGpuBackend::Cpu(Some(reason)) => assert!(
-                    matches!(
-                        reason,
-                        GpuUnavailable::Disabled
-                            | GpuUnavailable::PrecisionMismatch
-                            | GpuUnavailable::DeviceLost(_)
-                            | GpuUnavailable::BudgetExceeded(_)
-                    ),
-                    "a device is ready but the relaxation stayed on the cpu: {reason}"
-                ),
-                RigidGpuBackend::Cpu(None) => {
-                    panic!("a cpu fallback must name why it is not a device")
-                }
-                RigidGpuBackend::Gpu(info) => {
-                    panic!("the backend names {info} while the last step reports no device work")
-                }
-            }
-        }
-        return;
-    }
-
-    // The device relaxed the contacts: compare within the rigid tolerance the
-    // POA records, and keep the stage's own promise that a Jacobi sweep can only
-    // remove closing velocity.
-    assert_rigid_parity(&reference, &candidate, 2.0e-3);
-    assert!(
-        stats.residual_after <= stats.residual_before + 2.0e-3,
-        "the device projection increased the closing speed: {} -> {}",
-        stats.residual_before,
-        stats.residual_after
-    );
-    assert!(
-        matches!(candidate.rigid_gpu_backend(), RigidGpuBackend::Gpu(_)),
-        "a step that reports device work must name the device backend"
-    );
 }

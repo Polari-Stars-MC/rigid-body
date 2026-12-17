@@ -2,7 +2,7 @@
 name = "mps-gpu"
 version.workspace = true
 edition.workspace = true
-description = "GPU dispatcher: opens mps-wgpu / mps-cuda at run time and forwards the ABI."
+description = "GPU dispatcher: opens mps-vulkan at run time and forwards the f64 ABI."
 
 [lib]
 # `cdylib` only. The host never links this crate; it opens the shared library and

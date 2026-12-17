@@ -1,65 +1,49 @@
-//! Mirror of the loadable GPU stack: the C contract, the loader, the registration
-//! entries and the backend/CPU parity tests.
+//! Mirror of the loadable GPU stack: the version-2 C contract, the dispatcher's
+//! candidate resolution, the host's code mappings and the device/CPU parity
+//! tests.
 //!
-//! The device code itself is not linkable here - it lives in a shared library
-//! that this machine may not have - but everything around it is testable, and it
-//! is what actually breaks in practice:
+//! There is exactly one backend left: `mps-vulkan`, an `f64` implementation of
+//! the eleven-symbol contract that the host reaches through the `mps-gpu`
+//! dispatcher. The four former backends (`mps-wgpu`, `mps-cuda`, `mps-cann`,
+//! `mps-opencl`) and the per-stage mirror files that read their sources are gone;
+//! version 2 has no `f32` path and no rigid contact symbol, so a mirror of those
+//! files would pin a contract nothing publishes any more.
 //!
-//! * the contract: struct sizes, parameter-block offsets, strides and status
-//!   codes, cross-checked against the kernel sources `include_str!` reads, so the
-//!   host and every backend cannot drift apart without a test failing;
-//! * the loader: what happens with no library, with a path that does not exist,
-//!   with bytes that are not a library, and the difference between "a library is
-//!   loaded" (`available`) and "a device answered" (`loader::device_ready`) -
-//!   the distinction the parity tests key their skip on;
-//! * the registration entries: a bad path must fail, and must not disturb a
-//!   library that is already loaded;
-//! * parity, when a device is present: the fluid pair stage through the C ABI,
-//!   the rigid contact relaxation through the fork's `PhysicsWorld` (the host
-//!   publishes no rigid-GPU C entry), and the soft strain limiter through the
-//!   soft-pipeline ABI. With no device, each test asserts that the device path
-//!   did *not* run and that the CPU fallback is the reference, bit for bit.
+//! What is testable here without a driver:
 //!
-//! The `gpu` feature links `mps-gpu-abi` and `mps-cuda` on purpose: the four
-//! backends export the same twelve symbols, so one test binary can link at most
-//! one of them. The mirrors above read the other backends as text instead.
+//! * `abi_contract`: the numbers the host and the backend agree on - the
+//!   `ABI_VERSION = 2`, the 80-byte `f64` parameter block, the stage structs
+//!   with their `f64` pointers, every status/API/precision/class code and the
+//!   two reserved words of the policy struct;
+//! * `backend`: a mirror of `mps-gpu/src/backend.rs` - the single `vulkan`
+//!   candidate, the two library spellings, the environment variables and the
+//!   rule that one missing symbol rejects the whole library;
+//! * `device`: a mirror of the host's `rapier/gpu/device.rs` - an unknown
+//!   precision code now falls back to `f64`, an unknown API code still falls
+//!   back to Vulkan, and an unknown class to `Unknown`;
+//! * `loader_contract`: the loader with no library, with a path that does not
+//!   exist, with bytes that are not a library, and the difference between "a
+//!   library is loaded" (`available`) and "a device answered"
+//!   (`loader::device_ready`) - the distinction the parity tests key their skip
+//!   on;
+//! * `device_parity`, when a device is present: the fluid pair stage and the
+//!   soft strain limiter through the C ABI, compared with the CPU reference in
+//!   `f64`. With no device, each test asserts that the device path did *not* run,
+//!   that the reason code names a real condition, and that the CPU fallback is
+//!   the reference, bit for bit.
+//!
+//! `mps-vulkan` is `cdylib`-only, so nothing here links it. Where a private
+//! function or a kernel source has to agree with the contract, the mirror reads
+//! the source text instead of pretending to call it.
 
 pub mod abi_contract;
-// Mirror of `mps-cann/src/acl.rs`: the AscendCL runtime loader contract.
-pub mod acl;
 // Mirror of `mps-gpu/src/backend.rs`: dispatcher candidate order and symbols.
 pub mod backend;
-// Mirror of `mps-cann/src/binary.rs`: the CANN kernel inventory and lookup.
-pub mod binary;
-// Mirror of the four backend `device.rs` modules.
+// Mirror of the host's `rapier/gpu/device.rs`: API, class and precision codes.
 pub mod device;
 // End to end through the dispatcher, when a backend library is present.
 pub mod device_parity;
-// Mirror of the two native `driver.rs` modules: result classification.
-pub mod driver;
-// Mirror of `mps-wgpu/src/fluid.rs`.
-pub mod fluid;
-// Mirror of `mps-wgpu/src/fluid_kernel.rs`.
-pub mod fluid_kernel;
-// Mirror of the three backend fluid stages.
-pub mod fluid_stage;
-// Mirror of the CUDA/OpenCL/CANN kernel entry-point inventory.
-pub mod kernels;
 pub mod loader_contract;
-// Mirror of `mps-cuda/src/nvrtc.rs`.
-pub mod nvrtc;
-// Mirror of `mps-wgpu/src/rigid.rs`.
-pub mod rigid;
-// Mirror of `mps-wgpu/src/rigid_kernel.rs`.
-pub mod rigid_kernel;
-// Mirror of the three backend rigid stages.
-pub mod rigid_stage;
-// Mirror of `mps-wgpu/src/soft.rs`.
-pub mod soft;
-// Mirror of `mps-wgpu/src/soft_kernel.rs`.
-pub mod soft_kernel;
-// Mirror of the three backend soft stages.
-pub mod soft_stage;
 
 /// Strip comments from Rust- or C-like source text, keeping string literals.
 ///

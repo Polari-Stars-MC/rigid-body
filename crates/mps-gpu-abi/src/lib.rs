@@ -8,8 +8,7 @@
 //! its own shared library and the host opens it at run time:
 //!
 //! ```text
-//! mps-core (host) --dlopen--> mps-gpu (dispatcher) --dlopen--> mps-wgpu
-//!                                                    \-------> mps-cuda
+//! mps-core (host) --dlopen--> mps-gpu (dispatcher) --dlopen--> mps-vulkan
 //! ```
 //!
 //! Neither side may name a crate of the other's world, so all three share this
@@ -32,29 +31,29 @@
 //!
 //! # Determinism
 //!
-//! The device computes in `f32` while the host may compute in `f64`. The
-//! conversions, the ordering of every accumulation, and all statistics stay
-//! host-side; a backend receives already-packed arrays and returns already
-//! packed results. The preconditions a backend may rely on are part of each
-//! input struct's documentation, because it can no longer check them itself.
+//! The device computes in `f64`, the same width the host uses, so nothing is
+//! rounded on the way in or out. The ordering of every accumulation and all
+//! statistics still stay host-side; a backend receives already-packed arrays and
+//! returns already packed results. The preconditions a backend may rely on are
+//! part of each input struct's documentation, because it can no longer check
+//! them itself.
+//!
+//! # Version 2
+//!
+//! Version 2 is the `f64` contract. The stage structs carry `f64` pointers and
+//! an `f64` parameter block, the step symbols gain a `_v2` suffix, and the rigid
+//! contact stage is gone: no host entry point ever drove it.
 
 /// Layout and symbol-set version of this contract.
 ///
 /// A library whose `mps_gpu_abi_version_v1` answers anything else is refused
-/// before a single other symbol is used.
-pub const ABI_VERSION: u32 = 1;
+/// before a single other symbol is used. Version 2 is the `f64` contract.
+pub const ABI_VERSION: u32 = 2;
 
 /// The library name stems the host looks for, without platform decoration.
 pub const NAME_DISPATCHER: &str = "mps-gpu";
-/// The wgpu backend's library name stem.
-pub const NAME_WGPU: &str = "mps-wgpu";
-/// The CUDA backend's library name stem.
-pub const NAME_CUDA: &str = "mps-cuda";
-/// The Ascend NPU backend's library name stem (CANN / AscendCL).
-pub const NAME_CANN: &str = "mps-cann";
-/// The OpenCL backend's library name stem (Kirin and Maleoon GPUs, and any other
-/// OpenCL 1.2+ device).
-pub const NAME_OPENCL: &str = "mps-opencl";
+/// The Vulkan backend's library name stem.
+pub const NAME_VULKAN: &str = "mps-vulkan";
 
 // ── Status codes ────────────────────────────────────────────────────────────
 //
@@ -73,7 +72,10 @@ pub const STATUS_FEATURE_NOT_ENABLED: i32 = 2;
 pub const STATUS_NO_ADAPTER: i32 = 3;
 /// Reserved: the platform offers no backend at all.
 pub const STATUS_UNSUPPORTED_PLATFORM: i32 = 4;
-/// The host computes in a wider float than the device can.
+/// No adapter can execute the 64-bit kernels this contract requires.
+///
+/// Version 2 has no `f32` path: an adapter without `shaderFloat64` is refused
+/// with this status instead of being accepted at a lower precision.
 pub const STATUS_PRECISION_MISMATCH: i32 = 5;
 /// An adapter existed but a device could not be created on it.
 pub const STATUS_INIT_FAILED: i32 = 6;
@@ -100,19 +102,20 @@ pub const STATUS_INTERNAL: i32 = 13;
 // `MpsGpuInfoV1::backend` answers with one of these, so a report and the host's
 // own `GpuBackend` agree on what "which API" means without sharing a type.
 
-/// Vulkan.
+/// Vulkan, the only API a version-2 backend reports.
 pub const API_VULKAN: u32 = 0;
-/// Direct3D 12.
+/// Direct3D 12. Published for the host's `MPS_FLUID_GPU_API_*` table; no
+/// version-2 backend reports it.
 pub const API_DX12: u32 = 1;
-/// Metal.
+/// Metal. Published; not reported.
 pub const API_METAL: u32 = 2;
-/// OpenGL or OpenGL ES.
+/// OpenGL or OpenGL ES. Published; not reported.
 pub const API_GL: u32 = 3;
-/// CUDA.
+/// CUDA. Published; not reported.
 pub const API_CUDA: u32 = 4;
-/// CANN, i.e. an Ascend NPU reached through AscendCL.
+/// CANN, i.e. an Ascend NPU reached through AscendCL. Published; not reported.
 pub const API_CANN: u32 = 5;
-/// OpenCL.
+/// OpenCL. Published; not reported.
 pub const API_OPENCL: u32 = 6;
 
 // ── Precision codes ─────────────────────────────────────────────────────────
@@ -121,7 +124,8 @@ pub const API_OPENCL: u32 = 6;
 // own `GpuPrecision` agree on which float the kernels compute in without sharing
 // a type.
 
-/// The kernels compute in 32-bit floats, which is every stock WebGPU device.
+/// 32-bit kernels. Published for the host's enum but no longer produced: a
+/// version-2 backend answers [`PRECISION_F64`] or refuses the probe.
 pub const PRECISION_F32: u32 = 0;
 /// The kernels compute in 64-bit floats.
 pub const PRECISION_F64: u32 = 1;
@@ -163,10 +167,6 @@ pub const FLUID_OUT_REALS: u32 = 12;
 pub const FLUID_RHO_REALS: u32 = 4;
 /// Reals per soft particle on the device (`vec4`, fourth lane unused).
 pub const SOFT_POSITION_REALS: u32 = 4;
-/// `vec4` rows per rigid body on the device.
-pub const RIGID_BODY_ROWS: u32 = 6;
-/// `vec4` rows per contact point on the device.
-pub const RIGID_POINT_ROWS: u32 = 4;
 /// Workgroup size every backend uses, so the published `workgroup_size` field
 /// has one meaning.
 pub const WORKGROUP_SIZE: u32 = 64;
@@ -204,10 +204,11 @@ pub struct MpsGpuPolicyV1 {
     pub allow_software_adapters: u32,
     /// Reject a virtual adapter (a passthrough GPU in a VM).
     pub reject_virtual_adapters: u32,
-    /// Accept a device that computes in `f32` while the host uses `f64`.
+    /// Reserved in version 2: the device computes in `f64`, so there is nothing
+    /// to accept. A version-2 backend must ignore it.
     pub allow_f32_on_f64: u32,
-    /// How many bytes the host's `Real` occupies: `4` or `8`. A backend uses it
-    /// to decide whether the precision gate applies.
+    /// Reserved in version 2: the host's `Real` is `f64` by construction. A
+    /// version-2 backend must ignore it.
     pub host_real_bytes: u32,
     /// Must be zero.
     pub reserved: u32,
@@ -251,7 +252,7 @@ impl Default for MpsGpuInfoV1 {
             backend: 0,
             class: 0,
             vendor: 0,
-            precision: PRECISION_F32,
+            precision: PRECISION_F64,
             workgroup_size: WORKGROUP_SIZE,
         }
     }
@@ -259,31 +260,39 @@ impl Default for MpsGpuInfoV1 {
 
 /// The SPH kernel constants, one uniform buffer's worth.
 ///
-/// The field order and the 48-byte size are the device layout; changing them
-/// changes the shaders, so the host copies field by field and never casts.
+/// The field order and the 80-byte size are the device layout; changing them
+/// changes the shaders, so the host copies field by field and never casts. The
+/// block is `f64` because version 2 computes in the host's own precision; the
+/// explicit `pad` words keep the `std140` size a multiple of 16 and leave no
+/// implicit padding for `bytemuck` to reject.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, bytemuck::Pod, bytemuck::Zeroable)]
-pub struct MpsKernelParamsV1 {
+pub struct MpsKernelParamsV2 {
     /// Smoothing length.
-    pub h: f32,
+    pub h: f64,
     /// `h * h`.
-    pub h2: f32,
+    pub h2: f64,
     /// Poly6 coefficient.
-    pub poly6_k: f32,
+    pub poly6_k: f64,
     /// Spiky-gradient coefficient.
-    pub spiky_k: f32,
+    pub spiky_k: f64,
     /// Viscosity coefficient.
-    pub visc_k: f32,
+    pub visc_k: f64,
     /// Gas constant of the equation of state.
-    pub gas_constant: f32,
+    pub gas_constant: f64,
     /// Rest density.
-    pub rest_density: f32,
+    pub rest_density: f64,
     /// Particle count.
     pub count: u32,
+    /// Padding: keeps `count` and `coincident_epsilon` on their `std140`
+    /// alignment.
+    pub pad0: u32,
     /// Offset applied to the third axis when two particles coincide.
-    pub coincident_epsilon: f32,
-    /// Padding to the 48-byte uniform stride.
-    pub pad: [f32; 3],
+    pub coincident_epsilon: f64,
+    /// Padding to the 80-byte uniform stride.
+    pub pad1: u32,
+    /// Padding to the 80-byte uniform stride.
+    pub pad2: u32,
 }
 
 /// The fluid pair stage's input: the host's already ordered particle cloud.
@@ -299,7 +308,7 @@ pub struct MpsKernelParamsV1 {
 ///   call.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
-pub struct MpsFluidStepV1 {
+pub struct MpsFluidStepV2 {
     /// Particle count (`n`).
     pub count: u32,
     /// Words per particle in `cells`: [`CELLS_STRIDE`].
@@ -309,9 +318,9 @@ pub struct MpsFluidStepV1 {
     /// Number of occupied cells, i.e. `cell_starts` has `cell_count + 1` words.
     pub cell_count: u32,
     /// `count * 4` reals: `x, y, z, mass`.
-    pub pos_mass: *const f32,
+    pub pos_mass: *const f64,
     /// `count * 4` reals: `vx, vy, vz, 0`.
-    pub vel: *const f32,
+    pub vel: *const f64,
     /// `count * cells_stride` words.
     pub cells: *const u32,
     /// `count + 1` words: the bucket prefix sum.
@@ -319,18 +328,18 @@ pub struct MpsFluidStepV1 {
     /// `cell_count + 1` words: the first slot of every occupied cell.
     pub cell_starts: *const u32,
     /// The kernel constants and the particle count.
-    pub params: MpsKernelParamsV1,
+    pub params: MpsKernelParamsV2,
 }
 
 /// The fluid pair stage's output.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
-pub struct MpsFluidOutV1 {
+pub struct MpsFluidOutV2 {
     /// `count * 4` reals: `density, pressure, 0, 0`.
-    pub rho_pres: *mut f32,
+    pub rho_pres: *mut f64,
     /// `count * 12` reals, three `vec4` lanes per particle in this order:
     /// `pressure_force.xyz + neighbours`, `viscosity.xyz + 0`, `centroid.xyz + 0`.
-    pub acc: *mut f32,
+    pub acc: *mut f64,
 }
 
 /// The soft strain limiter's input.
@@ -339,7 +348,7 @@ pub struct MpsFluidOutV1 {
 /// order the accumulation uses, and every `positions` row is `vec4` padded.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
-pub struct MpsSoftStepV1 {
+pub struct MpsSoftStepV2 {
     /// Particle count.
     pub particle_count: u32,
     /// Edge count.
@@ -349,17 +358,17 @@ pub struct MpsSoftStepV1 {
     /// Iterations to run on the device (the host currently passes 1).
     pub iterations: u32,
     /// Over-relaxation factor, already clamped by the host.
-    pub omega: f32,
+    pub omega: f64,
     /// The strain limit as a ratio.
-    pub limit: f32,
+    pub limit: f64,
     /// `particle_count * 4` reals: `x, y, z, 0`.
-    pub positions: *const f32,
+    pub positions: *const f64,
     /// `particle_count` reals.
-    pub inv_mass: *const f32,
+    pub inv_mass: *const f64,
     /// `edge_count * 2` words: the two particle slots of each edge.
     pub edge_ends: *const u32,
     /// `edge_count` reals: the rest length of each edge.
-    pub edge_rest: *const f32,
+    pub edge_rest: *const f64,
     /// `particle_count + 1` words.
     pub incidence_starts: *const u32,
     /// `incidence_count` words.
@@ -369,53 +378,9 @@ pub struct MpsSoftStepV1 {
 /// The soft strain limiter's output: the projected positions.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
-pub struct MpsSoftOutV1 {
+pub struct MpsSoftOutV2 {
     /// `particle_count * 4` reals written by the backend.
-    pub positions: *mut f32,
-}
-
-/// The rigid contact relaxation's input.
-///
-/// Preconditions: `csr_offsets` is the counting-sort prefix sum over bodies and
-/// `csr_entries` lists `(point, side)` pairs with `side` 0 for body A and 1 for
-/// body B; that order is what defines the device's float-sum order.
-#[repr(C)]
-#[derive(Clone, Copy, Debug)]
-pub struct MpsRigidStepV1 {
-    /// Body count.
-    pub body_count: u32,
-    /// Contact point count.
-    pub point_count: u32,
-    /// Incidence entry count.
-    pub entry_count: u32,
-    /// Iterations to run on the device.
-    pub iterations: u32,
-    /// Over-relaxation factor, already clamped by the host.
-    pub omega: f32,
-    /// Must be zero.
-    pub reserved: u32,
-    /// `body_count * 24` reals: six `vec4` rows per body (`linear`, `angular`,
-    /// inverse mass, then the three inverse-inertia rows).
-    pub body_rows: *const f32,
-    /// `point_count * 16` reals: four `vec4` rows per point (`normal` plus the
-    /// effective inverse mass, the two arms, and the bias).
-    pub point_geo: *const f32,
-    /// `point_count * 2` words: the two body slots of each point.
-    pub point_ids: *const u32,
-    /// `body_count + 1` words.
-    pub csr_offsets: *const u32,
-    /// `entry_count * 2` words.
-    pub csr_entries: *const u32,
-}
-
-/// The rigid contact relaxation's output.
-#[repr(C)]
-#[derive(Clone, Copy, Debug)]
-pub struct MpsRigidOutV1 {
-    /// `body_count * 4` reals: the relaxed linear velocity per body.
-    pub linear: *mut f32,
-    /// `body_count * 4` reals: the relaxed angular velocity per body.
-    pub angular: *mut f32,
+    pub positions: *mut f64,
 }
 
 // ── Symbol names ────────────────────────────────────────────────────────────
@@ -434,12 +399,10 @@ pub const SYM_INFO: &str = "mps_gpu_info_v1";
 pub const SYM_HEALTHY: &str = "mps_gpu_healthy_v1";
 /// `fn(*const c_void, *mut u8, usize) -> i64` — two-call copy of the last error.
 pub const SYM_LAST_ERROR: &str = "mps_gpu_last_error_v1";
-/// `fn(*mut c_void, *const MpsFluidStepV1, *mut MpsFluidOutV1) -> i32`.
-pub const SYM_FLUID_STEP: &str = "mps_gpu_fluid_step_v1";
-/// `fn(*mut c_void, *const MpsSoftStepV1, *mut MpsSoftOutV1) -> i32`.
-pub const SYM_SOFT_STEP: &str = "mps_gpu_soft_step_v1";
-/// `fn(*mut c_void, *const MpsRigidStepV1, *mut MpsRigidOutV1) -> i32`.
-pub const SYM_RIGID_STEP: &str = "mps_gpu_rigid_step_v1";
+/// `fn(*mut c_void, *const MpsFluidStepV2, *mut MpsFluidOutV2) -> i32`.
+pub const SYM_FLUID_STEP: &str = "mps_gpu_fluid_step_v2";
+/// `fn(*mut c_void, *const MpsSoftStepV2, *mut MpsSoftOutV2) -> i32`.
+pub const SYM_SOFT_STEP: &str = "mps_gpu_soft_step_v2";
 /// `fn(*mut u8, usize) -> i64` — the backend's own display name.
 pub const SYM_BACKEND_NAME: &str = "mps_gpu_backend_name_v1";
 /// `fn() -> u32` — how many candidates the dispatcher can offer.
@@ -454,7 +417,7 @@ pub const SYM_SELECT_BACKEND: &str = "mps_gpu_select_backend_v1";
 /// The loader resolves all of them up front: a library missing even one is
 /// refused as a whole, so a partially upgraded backend can never be used by
 /// accident.
-pub const DEVICE_SYMBOLS: [&str; 12] = [
+pub const DEVICE_SYMBOLS: [&str; 11] = [
     SYM_ABI_VERSION,
     SYM_PROBE,
     SYM_RETAIN,
@@ -464,7 +427,6 @@ pub const DEVICE_SYMBOLS: [&str; 12] = [
     SYM_LAST_ERROR,
     SYM_FLUID_STEP,
     SYM_SOFT_STEP,
-    SYM_RIGID_STEP,
     SYM_BACKEND_NAME,
     SYM_BACKEND_COUNT,
 ];
@@ -495,13 +457,10 @@ pub type HealthyFn = unsafe extern "C" fn(*const core::ffi::c_void) -> i32;
 pub type LastErrorFn = unsafe extern "C" fn(*const core::ffi::c_void, *mut u8, usize) -> i64;
 /// [`SYM_FLUID_STEP`].
 pub type FluidStepFn =
-    unsafe extern "C" fn(DeviceHandle, *const MpsFluidStepV1, *mut MpsFluidOutV1) -> i32;
+    unsafe extern "C" fn(DeviceHandle, *const MpsFluidStepV2, *mut MpsFluidOutV2) -> i32;
 /// [`SYM_SOFT_STEP`].
 pub type SoftStepFn =
-    unsafe extern "C" fn(DeviceHandle, *const MpsSoftStepV1, *mut MpsSoftOutV1) -> i32;
-/// [`SYM_RIGID_STEP`].
-pub type RigidStepFn =
-    unsafe extern "C" fn(DeviceHandle, *const MpsRigidStepV1, *mut MpsRigidOutV1) -> i32;
+    unsafe extern "C" fn(DeviceHandle, *const MpsSoftStepV2, *mut MpsSoftOutV2) -> i32;
 /// [`SYM_BACKEND_NAME`].
 pub type BackendNameFn = unsafe extern "C" fn(*mut u8, usize) -> i64;
 /// [`SYM_BACKEND_COUNT`].
@@ -583,4 +542,4 @@ where
 
 // The device layout of the parameter block is part of the contract, so a silent
 // change is a compile error rather than a wrong read on the other side.
-const _: () = assert!(core::mem::size_of::<MpsKernelParamsV1>() == 48);
+const _: () = assert!(core::mem::size_of::<MpsKernelParamsV2>() == 80);

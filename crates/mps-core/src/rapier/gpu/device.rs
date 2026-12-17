@@ -2,11 +2,12 @@
 //!
 //! # What this layer does, and what it deliberately does not
 //!
-//! The device only ever sees flat `f32`/`u32` arrays: the precision conversion,
-//! the accumulation order and every statistic stay in the fork, where they are
-//! testable without a driver. This module therefore only *reinterprets* the
-//! fork's step structs as the ABI's, calls the library, and translates a failing
-//! status back into a [`GpuUnavailable`] carrying the library's own message.
+//! The device only ever sees flat `f64`/`u32` arrays: the accumulation order and
+//! every statistic stay in the fork, where they are testable without a driver.
+//! This module therefore only *reinterprets* the fork's step structs as the
+//! ABI's, calls the library, and translates a failing status back into a
+//! [`GpuUnavailable`] carrying the library's own message. Nothing is narrowed on
+//! the way in or out: the contract is `f64` end to end.
 //!
 //! # Ownership of the handle
 //!
@@ -29,9 +30,7 @@
 //! concurrently with a `&mut self` one.
 
 use mps_gpu_abi as abi;
-use rapier3d::dynamics::gpu_host::{
-    FluidOutput, FluidStep, GpuDevice, RigidOutput, RigidStep, SoftOutput, SoftStep,
-};
+use rapier3d::dynamics::gpu_host::{FluidOutput, FluidStep, GpuDevice, SoftOutput, SoftStep};
 use rapier3d::prelude::particle_pipeline::{
     DeviceClass, GpuBackend, GpuInfo, GpuPrecision, GpuUnavailable, vendor_name,
 };
@@ -94,7 +93,7 @@ impl GpuDevice for HostDevice {
         // The uniform block is copied field by field: its device layout is the
         // shaders' layout, so a cast between the two structs would make a change
         // on one side silent on the other.
-        let params = abi::MpsKernelParamsV1 {
+        let params = abi::MpsKernelParamsV2 {
             h: step.params.h,
             h2: step.params.h2,
             poly6_k: step.params.poly6_k,
@@ -103,10 +102,12 @@ impl GpuDevice for HostDevice {
             gas_constant: step.params.gas_constant,
             rest_density: step.params.rest_density,
             count: step.params.count,
+            pad0: 0,
             coincident_epsilon: step.params.coincident_epsilon,
-            pad: step.params.pad,
+            pad1: 0,
+            pad2: 0,
         };
-        let packed = abi::MpsFluidStepV1 {
+        let packed = abi::MpsFluidStepV2 {
             count: step.count,
             cells_stride: abi::CELLS_STRIDE,
             bucket_total: step.bucket_total,
@@ -120,7 +121,7 @@ impl GpuDevice for HostDevice {
             cell_starts: step.cell_starts.as_ptr(),
             params,
         };
-        let mut packed_out = abi::MpsFluidOutV1 {
+        let mut packed_out = abi::MpsFluidOutV2 {
             rho_pres: out.rho_pres.as_mut_ptr(),
             acc: out.acc.as_mut_ptr(),
         };
@@ -133,7 +134,7 @@ impl GpuDevice for HostDevice {
         step: &SoftStep<'_>,
         out: &mut SoftOutput<'_>,
     ) -> Result<(), GpuUnavailable> {
-        let packed = abi::MpsSoftStepV1 {
+        let packed = abi::MpsSoftStepV2 {
             particle_count: step.particle_count,
             edge_count: step.edge_count,
             incidence_count: step.incidence_count,
@@ -147,36 +148,10 @@ impl GpuDevice for HostDevice {
             incidence_starts: step.incidence_starts.as_ptr(),
             incidence_entries: step.incidence_entries.as_ptr(),
         };
-        let mut packed_out = abi::MpsSoftOutV1 {
+        let mut packed_out = abi::MpsSoftOutV2 {
             positions: out.positions.as_mut_ptr(),
         };
         let status = unsafe { (self.library.soft_step)(self.handle, &packed, &mut packed_out) };
-        self.check(status)
-    }
-
-    fn rigid_step(
-        &mut self,
-        step: &RigidStep<'_>,
-        out: &mut RigidOutput<'_>,
-    ) -> Result<(), GpuUnavailable> {
-        let packed = abi::MpsRigidStepV1 {
-            body_count: step.body_count,
-            point_count: step.point_count,
-            entry_count: step.entry_count,
-            iterations: step.iterations,
-            omega: step.omega,
-            reserved: 0,
-            body_rows: step.body_rows.as_ptr(),
-            point_geo: step.point_geo.as_ptr(),
-            point_ids: step.point_ids.as_ptr(),
-            csr_offsets: step.csr_offsets.as_ptr(),
-            csr_entries: step.csr_entries.as_ptr(),
-        };
-        let mut packed_out = abi::MpsRigidOutV1 {
-            linear: out.linear.as_mut_ptr(),
-            angular: out.angular.as_mut_ptr(),
-        };
-        let status = unsafe { (self.library.rigid_step)(self.handle, &packed, &mut packed_out) };
         self.check(status)
     }
 }
@@ -221,13 +196,11 @@ fn describe(info: &abi::MpsGpuInfoV1) -> GpuInfo {
 
 /// The graphics API behind one ABI `GpuBackend` discriminant.
 ///
-/// The contract names seven APIs - the five a wgpu adapter can be (Vulkan, D3D12,
-/// Metal, OpenGL), plus the two accelerator stacks that report their own: CUDA
-/// (`4`, the `mps-cuda` library) and CANN (`5`) / OpenCL (`6`) for the Huawei
-/// backends. Every one of them has a fork variant, so the mapping is total and
-/// lossless; the fallback only covers a code a newer library may invent, and
-/// naming the portable API keeps the report printable instead of inventing a
-/// variant.
+/// The contract still publishes the seven API codes the host header names, so the
+/// mapping stays total: Vulkan (the only one a version-2 backend reports), D3D12,
+/// Metal, OpenGL, CUDA, CANN and OpenCL all have a fork variant. The extra codes
+/// are published values, not live backends, so a report that receives one from a
+/// stale library still prints a name instead of a guess.
 ///
 /// `pub` because the mirror test pins the whole mapping without a device: an
 /// API code that came back as "Vulkan" would name the wrong stack to a user, and
@@ -271,9 +244,8 @@ pub fn class_of(class: u32) -> DeviceClass {
 fn precision_of(precision: u32) -> GpuPrecision {
     match precision {
         abi::PRECISION_F64 => GpuPrecision::F64,
-        // `PRECISION_F32` is `f32`, and so is every code the contract does not
-        // define: a stock device has no `f64` kernels, so this is the honest
-        // default.
-        _ => GpuPrecision::F32,
+        // Version 2 has no `f32` path, so an undefined code cannot mean one. The
+        // honest default is the precision the contract requires.
+        _ => GpuPrecision::F64,
     }
 }

@@ -8,17 +8,18 @@
 //!   barrier in the body — `ffi_guard` (the full entry point) or `ffi_scalar`
 //!   (the scalar-exit variant, the catch_unwind wrapper introduced by `75671f7`,
 //!   semantically equivalent).
-//! - the five GPU libraries (`mps-gpu`, `mps-wgpu`, `mps-cuda`, `mps-cann`,
-//!   `mps-opencl`): every `extern "C" fn` needs the `mps-gpu-abi` barrier,
+//! - the two GPU libraries (`mps-gpu`, the dispatcher, and `mps-vulkan`, the
+//!   only backend): every `extern "C" fn` needs the `mps-gpu-abi` barrier,
 //!   `guard_status` or `guard_len`.
 //! - `mps-jni/src`: every `extern "system" fn` needs `ffi_guard`, or a body
 //!   that opens straight into one of the three entry macros — whose own bodies
 //!   are asserted separately.
 //!
 //! `mps-gpu-abi` itself exports no function (only function-pointer type
-//! aliases), so it has nothing to scan; the GPU backends are loadable libraries
-//! the dispatcher `dlopen`s, and a panic unwinding out of one of them crosses
-//! the C ABI into the host, which is what the barrier exists to stop.
+//! aliases), so it has nothing to scan; the GPU libraries are loadable shared
+//! objects the host and the dispatcher `dlopen`, and a panic unwinding out of
+//! one of them crosses the C ABI into the host, which is what the barrier exists
+//! to stop.
 
 #[cfg(test)]
 mod tests {
@@ -396,26 +397,23 @@ mod tests {
         );
     }
 
-    /// The five GPU libraries: the dispatcher and four loadable backends. Every
+    /// The two GPU libraries: the dispatcher and its one loadable backend. Every
     /// `extern "C"` export must carry the `mps-gpu-abi` panic barrier
-    /// (`guard_status` / `guard_len`) — a panic unwinding out of a backend into
+    /// (`guard_status` / `guard_len`) — a panic unwinding out of the backend into
     /// the dispatcher, and from there into the host, is what the barrier exists
-    /// to stop. `mps-cann` has wrapped all of its exports since the first one;
-    /// the other four libraries shipped half of theirs uncovered, including
-    /// `mps_gpu_release_v1`, whose `Drop` runs device teardown.
+    /// to stop.
     #[test]
     fn every_gpu_extern_c_uses_a_guard() {
         // (crate `src` subdirectory, exports it ships today). The numbers are
         // scan-sanity checks: a drifted one means the definition detection
         // stopped matching, not that a library gained an export — the offenders
         // list is what catches a new unguarded export.
-        const CRATES: &[(&str, usize)] = &[
-            ("mps-gpu/src", 14),
-            ("mps-wgpu/src", 12),
-            ("mps-cuda/src", 12),
-            ("mps-cann/src", 12),
-            ("mps-opencl/src", 12),
-        ];
+        //
+        // `mps-vulkan` is the version-2 backend, which exports the eleven names
+        // in `DEVICE_SYMBOLS`. `mps-gpu` is the dispatcher: it exports those same
+        // eleven on behalf of the backend it selected, plus the two
+        // `DISPATCHER_SYMBOLS`, so its scan finds thirteen.
+        const CRATES: &[(&str, usize)] = &[("mps-gpu/src", 13), ("mps-vulkan/src", 11)];
         let mut offenders = Vec::new();
         let mut checked = 0usize;
         for (subdir, expected) in CRATES {
@@ -440,8 +438,8 @@ mod tests {
             checked += seen;
         }
         assert!(
-            checked >= 62,
-            "scan sanity: expected 62+ extern \"C\" defs across the GPU libraries, got {checked} \
+            checked >= 24,
+            "scan sanity: expected 24+ extern \"C\" defs across the GPU libraries, got {checked} \
              (scan broke? fix definition detection)"
         );
         assert!(

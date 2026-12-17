@@ -19,12 +19,12 @@
 //! unsafe_/ == files(mps-unsafe/src)  - {lib.rs}
 //! rapier/  == files(mps-core/src/rapier) + test-only extras
 //! cosmos/  == files(mps-cosmos/src) - {ffi} + test-only extras
-//! gpu/     == for every GPU crate's module <name> (minus lib.rs), a mirror
-//!             file gpu/<name>.rs (or directory gpu/<name>/) whose source
-//!             references <crate>/src/<name>.rs (or <crate>/src/<name>/).
-//!             A module name may not be a file in one backend and a directory
-//!             in another. Cross-backend tests with no single source module
-//!             are listed as extras.
+//! gpu/     == every module of the dispatcher `mps-gpu` has a mirror file
+//!             gpu/<name>.rs whose source references mps-gpu/src/<name>.rs.
+//!             Tests with no single production module are listed as extras.
+//!             `mps-vulkan` is the only backend; its modules are private to a
+//!             `cdylib` and are covered by the contract tests inside
+//!             `crates/mps-test/src/gpu/` itself (see the GPU test below).
 //! ```
 //!
 //! For arena the rule is the plain 1:1 mirror of `crates/mps-arena/src/` minus
@@ -468,41 +468,27 @@ mod tests {
         }
     }
 
-    /// `mps-test/src/gpu/` mirrors each module of the five loadable GPU crates:
-    /// the dispatcher (`mps-gpu`) and the four backends.
+    /// `mps-test/src/gpu/` mirrors the modules of the loadable GPU stack.
     ///
-    /// They share one folder on purpose. Every backend exports the same twelve
-    /// `mps_gpu_*_v1` symbols, so one test binary can link at most one of the
-    /// backend crates; the `gpu` feature spends that slot on the contract crate
-    /// and CUDA, while `tests/opencl_contract.rs` is a separate binary. The
-    /// guard checks each backend separately: every module of every backend must
-    /// have a mirror file (or directory) under `gpu/` that references that
-    /// backend's source path, so a same-named new module in another backend
-    /// cannot pass by borrowing an existing mirror. A module name whose shape
-    /// is a file in one backend and a directory in another is rejected. The
-    /// three cross-backend tests are extras with no single production module:
+    /// `mps-gpu` (the dispatcher) has one module with a production counterpart,
+    /// `backend`, and its mirror reads that source as text: the crate is
+    /// `cdylib`-only, so its search order and symbol table cannot be called from
+    /// this test binary.
     ///
-    ///   abi_contract    the `mps-gpu-abi` numbers every backend must agree on
+    /// `mps-vulkan` is the only backend, and its mirror requirement is carried by
+    /// this folder as a whole: its modules (`lib`, `device`, `fluid`, `kernels`)
+    /// are private to a `cdylib`, and every contract point the host depends on is
+    /// pinned through `mps-gpu-abi` by the tests below instead of by a per-file
+    /// copy of the Vulkan internals. The extras are therefore:
+    ///
+    ///   abi_contract    the version-2 `mps-gpu-abi` numbers the backend must agree on
+    ///   device          the host's API/class/precision mapping over those numbers
     ///   device_parity   end-to-end host -> dispatcher -> device -> host parity
     ///   loader_contract the host-side loader and registration entries
-    ///
-    /// A module that is private to a `cdylib`-only backend cannot be called
-    /// from here; its mirror file pins a contract (source-level, or through
-    /// the shared ABI) instead of inventing an empty file or a fake link.
     #[test]
-    fn gpu_submodules_mirror_the_five_gpu_crates() {
-        const EXTRAS: &[&str] = &["abi_contract", "device_parity", "loader_contract"];
-        check_gpu_mirror(
-            "mps-test/src/gpu",
-            &[
-                "mps-gpu/src",
-                "mps-wgpu/src",
-                "mps-cuda/src",
-                "mps-cann/src",
-                "mps-opencl/src",
-            ],
-            EXTRAS,
-        );
+    fn gpu_submodules_mirror_the_gpu_crates() {
+        const EXTRAS: &[&str] = &["abi_contract", "device", "device_parity", "loader_contract"];
+        check_gpu_mirror("mps-test/src/gpu", &["mps-gpu/src"], EXTRAS);
     }
 
     /// Every `*.rs` under `crates/mps-test/src` must be reachable from the

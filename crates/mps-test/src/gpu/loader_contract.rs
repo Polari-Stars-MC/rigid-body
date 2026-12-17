@@ -7,6 +7,11 @@
 //! which is the contract the whole extraction is built on. The one thing that is
 //! never allowed is the retired code `2` ("no gpu feature"), because the reason a
 //! step stays on the CPU has to be the truth about this machine.
+//!
+//! The contract the loader enforces is version 2: eleven device symbols, the
+//! `f64` stage entries, and no rigid contact stage. Version 2 has no `f32` path,
+//! so reason `5` (`PRECISION_MISMATCH`) means "no adapter here can execute the
+//! 64-bit kernels", not "the host did not opt into a lossy device".
 
 use mps_core::rapier::ffi::{Bool, Vec3, WorldHandle};
 use mps_core::rapier::fluid_sph::{fluid_add_particle, fluid_create, fluid_step};
@@ -19,6 +24,59 @@ use mps_core::rapier::particle_pipeline::{
     fluid_get_backend, fluid_set_gpu_mode,
 };
 use mps_core::rapier::world::{world_create, world_destroy};
+use mps_gpu_abi as abi;
+
+use super::code_only;
+
+/// The host loader, read as text: what it refuses has to be the version-2
+/// contract, and the refusal happens before any library function is called.
+const LOADER_SOURCE: &str = include_str!("../../../mps-core/src/rapier/gpu/loader.rs");
+
+/// The loader resolves the version-2 eleven-symbol contract as a unit.
+///
+/// It checks `ABI_VERSION` first and then every name in `DEVICE_SYMBOLS`, so a
+/// v1 library - or a v2 one missing a single name - is refused as a whole
+/// instead of failing on whichever stage changed, in the middle of a step. The
+/// two stage names carry the `_v2` suffix and the rigid entry is gone.
+#[test]
+fn the_loader_enforces_the_version_two_eleven_symbol_contract() {
+    assert_eq!(abi::ABI_VERSION, 2);
+    assert_eq!(abi::DEVICE_SYMBOLS.len(), 11);
+    assert!(abi::DEVICE_SYMBOLS.contains(&abi::SYM_FLUID_STEP));
+    assert!(abi::DEVICE_SYMBOLS.contains(&abi::SYM_SOFT_STEP));
+    assert_eq!(abi::SYM_FLUID_STEP, "mps_gpu_fluid_step_v2");
+    assert_eq!(abi::SYM_SOFT_STEP, "mps_gpu_soft_step_v2");
+    assert!(
+        !abi::DEVICE_SYMBOLS
+            .iter()
+            .any(|name| name.contains("rigid")),
+        "version 2 has no rigid stage symbol for the loader to require"
+    );
+
+    let source = code_only(LOADER_SOURCE);
+    assert!(
+        source.contains("for name in abi::DEVICE_SYMBOLS"),
+        "the loader must resolve every published name, not a hand-written subset"
+    );
+    assert!(
+        source.contains("version != abi::ABI_VERSION"),
+        "the loader must refuse a library whose ABI version differs"
+    );
+    assert!(
+        source.contains("abi::SYM_FLUID_STEP") && source.contains("abi::SYM_SOFT_STEP"),
+        "the loader no longer resolves the two version-2 stage entries"
+    );
+    assert!(
+        !source.contains("SYM_RIGID_STEP"),
+        "the loader still resolves the removed rigid stage symbol"
+    );
+    // The pinned-library variable is part of the observable search contract; its
+    // behaviour is unchanged by version 2.
+    assert!(
+        source.contains("pub const ENV_LIB: &str = \"MPS_GPU_LIB\";"),
+        "the pinned-library environment variable changed"
+    );
+}
 
 /// A gravity-free world, so nothing in the test depends on the force laws.
 fn new_world() -> *mut WorldHandle {
@@ -271,14 +329,16 @@ fn a_gpu_request_never_reports_the_retired_feature_code() {
     );
 
     if report.gpu == Bool::TRUE {
-        // A library was found and a device accepted the step: nothing else to
-        // check here, the backend report owns the identity.
-        assert_ne!(report.cpu_reason, MPS_FLUID_GPU_OK);
+        // A library was found and a device accepted the step. The published
+        // contract says `reason` is `MPS_FLUID_GPU_OK` exactly in that case: it
+        // names why the *fallback* happened, so a step that used the device has
+        // no fallback to name.
+        assert_eq!(report.cpu_reason, MPS_FLUID_GPU_OK);
     } else {
         // No device: the reason has to name a real condition on this machine.
-        // The precision gate belongs in the list because this host computes in
-        // `f64` while every stock backend runs `f32` kernels; a probe that
-        // reports `5` is answering truthfully, not failing.
+        // The precision code belongs in the list because version 2 requires an
+        // adapter that can execute the `f64` kernels; a probe that reports `5`
+        // is answering truthfully, not failing.
         assert!(
             matches!(
                 report.cpu_reason,
@@ -293,9 +353,9 @@ fn a_gpu_request_never_reports_the_retired_feature_code() {
         );
         assert_eq!(report.has_device, Bool::FALSE);
         if gpu::loader::device_ready() {
-            // A device exists, so a CPU step needs one of the two explanations
-            // that are not "there is no device": the `f64` precision gate this
-            // host does not opt out of here, or a latch another test closed.
+            // A device exists, so a CPU step cannot claim "there is no device".
+            // What is left is the f64 precision refusal of a narrower adapter
+            // policy, or a latch another test closed.
             assert!(
                 report.cpu_reason == MPS_FLUID_GPU_UNAVAILABLE_PRECISION_MISMATCH
                     || report.cpu_reason == MPS_FLUID_GPU_UNAVAILABLE_DISABLED,

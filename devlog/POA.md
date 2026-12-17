@@ -58,6 +58,25 @@ A7.1–A7.3 and A8.1–A8.3 completed 2026-12-16 after interrupted-agent recover
 
 A8.4 and A9.1 completed 2026-12-16. Cosmos world/builder handles now point to separate 16-byte aligned shells that resolve to the real `Box`; destroy/consume releases the real object while keeping the shell allocation and old-handle rejection, so the per-world residue drops from 10,448 bytes to 16 bytes (still unbounded by created-handle count, explicitly tracked as A8.5). A counting-allocator integration test proves real object release. The GPU stack gains per-backend mirror guards plus 23 behavior/source-contract tests, and the unused direct `fluent 0.16` dependency is removed. The generated `TEST_COUNT` is 2,854.
 
+### GPU: f64-only single Vulkan backend — 2026-12-18
+
+Decisions taken with the user: the device computes in f64 (f32 is dropped, not kept as a fallback);
+the four loadable backends converge to one raw-Vulkan `mps-vulkan`; the Ascend NPU / OpenCL / wgpu
+paths and the unreachable rigid GPU stage are removed. The published host C ABI (`include/*.h`) is
+not changed; the loadable GPU contract (`mps-gpu-abi`) is a separately versioned contract and moves
+to v2. The design is recorded in `devlog/reports/2026-12-18_gpu-f64-vulkan.md`.
+
+- [x] G1 Move the loadable GPU contract to f64 (ABI v2): f64 stage structs and kernel parameters, `_v2` step symbols, the rigid stage removed from the contract, f32 policy fields marked reserved.
+- [x] G2 Move the `rapier` seam to f64: `gpu_host` step structs, the particle and soft packing paths, and the host device conversion (no `as f32` remains on the GPU path).
+- [x] G3 Collapse the dispatcher: one candidate (`mps-vulkan`), delete `mps-wgpu`, `mps-cuda`, `mps-cann`, `mps-opencl` and their mirror tests.
+- [x] G4 Implement `mps-vulkan` on `ash`: instance/adapter/device selection under the policy, f64 SPIR-V compiled from WGSL in process, the fluid three-pass pipeline, the soft strain limiter. Verified on the machine's GTX 1060: fluid parity with the CPU reference within `1e-12`.
+- [x] G5.1 Fix the default probe path: the contract has no `f32` path, so the precision override and the `host_real_bytes` gate are gone; both installed adapters support `shaderFloat64`.
+- [x] G5.2 Fix the shared-device drift: the backend keeps no process-wide device cache, so a lost device cannot be handed out again.
+- [x] G5.3 Make `MPS_GPU_BACKEND` match its documentation (it orders; it never restricted).
+- [x] G5.4 Backend pin/selection semantics: the dispatcher keeps `mps_gpu_select_backend_v1` / `mps_gpu_backend_at_v1` for an embedder that resolves them itself, and `MPS_GPU_BACKEND` is documented as ordering only. No C/JNI entry was added on purpose: the objective requires the published host C ABI to stay unchanged, and a pin entry for a single-candidate stack would grow the surface without changing what a host can reach (`MPS_GPU_LIB` already pins the one library). A future second backend should add the entry together with its own contract.
+- [x] G6.1 Rewrite the GPU mirror for the single backend and v2 (34 tests green, with and without a device).
+- [x] G6.2 Refresh the generated metrics (`dump-metrics`, `readme-metrics`) and the `devlog/main.md` log entry after the full test run. Full mirror: 2,808 passed / 0 failed / 22 ignored; generated `TEST_COUNT` is 2,832 and the workspace crate count is 16.
+
 ### P0 — Close force-coordinate correctness gaps
 
 - [x] P0.1 **Preserve precision through force construction.** The frame-aware gravity path keeps endpoint frame tags, validates resolvability, and uses the sector-lattice separation before rounding. Mirror coverage checks both directions at `±1.25 m`, celestial and n-body terms, same-frame behavior, rotated probe basis, and the `CosmosWorld::step` wiring.

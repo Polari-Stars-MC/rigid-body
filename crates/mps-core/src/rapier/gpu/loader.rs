@@ -29,7 +29,7 @@
 //!    mismatched layout is worse than a missing library - every struct would be
 //!    misread - so the answer is a clean refusal.
 //! 2. Every name in [`mps_gpu_abi::DEVICE_SYMBOLS`] must resolve. A library that
-//!    exports eleven of twelve names would otherwise fail in the middle of a
+//!    exports ten of eleven names would otherwise fail in the middle of a
 //!    simulation step, on whichever stage happened to change.
 //!
 //! # Why a library is never unloaded
@@ -107,12 +107,10 @@ pub(crate) struct Library {
     pub(crate) release: abi::ReleaseFn,
     /// `mps_gpu_last_error_v1`.
     last_error: abi::LastErrorFn,
-    /// `mps_gpu_fluid_step_v1`.
+    /// `mps_gpu_fluid_step_v2`.
     pub(crate) fluid_step: abi::FluidStepFn,
-    /// `mps_gpu_soft_step_v1`.
+    /// `mps_gpu_soft_step_v2`.
     pub(crate) soft_step: abi::SoftStepFn,
-    /// `mps_gpu_rigid_step_v1`.
-    pub(crate) rigid_step: abi::RigidStepFn,
     /// `mps_gpu_backend_name_v1`.
     backend_name: abi::BackendNameFn,
 }
@@ -194,7 +192,7 @@ static STATE: OnceLock<Mutex<State>> = OnceLock::new();
 #[derive(Clone, Debug, Default)]
 struct ReadyDevice {
     /// The backend's own display name, when the library gives one. A dispatcher
-    /// names the backend it selected (`mps-wgpu`, `mps-cuda`, ...); a backend
+    /// names the backend it selected (`mps-vulkan`); a backend
     /// that has nothing to say leaves this `None`, which is not a failure.
     backend: Option<String>,
 }
@@ -358,7 +356,6 @@ fn open(path: &Path) -> Result<Arc<Library>, String> {
         last_error: required!(abi::LastErrorFn, abi::SYM_LAST_ERROR),
         fluid_step: required!(abi::FluidStepFn, abi::SYM_FLUID_STEP),
         soft_step: required!(abi::SoftStepFn, abi::SYM_SOFT_STEP),
-        rigid_step: required!(abi::RigidStepFn, abi::SYM_RIGID_STEP),
         backend_name: required!(abi::BackendNameFn, abi::SYM_BACKEND_NAME),
         path: path.to_path_buf(),
         _file: file,
@@ -367,7 +364,7 @@ fn open(path: &Path) -> Result<Arc<Library>, String> {
 
 // The typed table must grow with the contract: if the ABI gains a symbol, this
 // assertion is what reminds the loader to keep the two lists in step.
-const _: () = assert!(abi::DEVICE_SYMBOLS.len() == 12);
+const _: () = assert!(abi::DEVICE_SYMBOLS.len() == 11);
 
 /// Walk the search order and open the first library that verifies.
 ///
@@ -447,8 +444,8 @@ pub fn device_ready() -> bool {
 /// The backend that answered the most recent successful device probe.
 ///
 /// This is a snapshot taken when the device was created, not a fresh call into
-/// the library: it names the backend the *device* came from (`mps-wgpu`,
-/// `mps-cuda`, ...) and is `None` while no probe has succeeded, or when the
+/// the library: it names the backend the *device* came from (`mps-vulkan`) and
+/// is `None` while no probe has succeeded, or when the
 /// backend declines to name itself. [`backend_name`] is the different question
 /// "what does the loaded library call itself right now", which is answerable
 /// before any device exists.

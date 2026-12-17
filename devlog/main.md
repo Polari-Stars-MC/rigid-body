@@ -10,6 +10,8 @@
 
 # Reports
 
+- [reports/2026-12-18_gpu-f64-vulkan.md](reports/2026-12-18_gpu-f64-vulkan.md) — f64-only GPU contract v2, one raw-Vulkan backend, and the removal of the four f32 backends
+
 - [reports/2026-12-12_deep-audit.md](reports/2026-12-12_deep-audit.md) — eight-agent audit of the whole workspace plus six eight-agent fix rounds
 
 # Logs
@@ -248,3 +250,4 @@ log: 2026-12-16 10:40:40 - [Close the 10R gravity seam and nested domain-cache l
 log: 2026-12-16 15:20:43 - [Repair formula, force-queue, frame, JNI and lifecycle contracts through parallel audits and reviewed implementation](logs/2026-12-16_15-20-43.md).
 log: 2026-12-16 20:40:13 - [Complete exact domain separation, framed arena authority, velocity rebasing, handle quarantine and JNI ledger checks](logs/2026-12-16_20-40-13.md).
 log: 2026-12-16 22:05:09 - [Replace large retired Cosmos shells with compact handle shells and add GPU mirror guards](logs/2026-12-16_22-05-09.md).
+log: 2026-12-18 02:55:52 - [Replace the four f32 GPU backends with one f64 Vulkan backend](logs/2026-12-18_02-55-52.md).

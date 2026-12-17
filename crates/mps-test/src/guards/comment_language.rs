@@ -37,11 +37,12 @@
 //! Scope: every source file under `crates/`, whatever the language — `.rs`,
 //! `.toml`, `.java`, `.kt`, `.cpp`, `.c` and `.h`. That is why each crate is one
 //! entry (`crates/<crate>`) instead of only its `src/`: a Chinese comment in a
-//! `Cargo.toml`, a `cbindgen.toml`, a `build.rs`, the `mps-cann` C kernels or a
-//! Java fixture used to be invisible to this guard, and now it is not. The
-//! generated C headers stay covered by the same walk: their doc comments come
-//! from Rust doc comments, and a Chinese `///` on a `pub extern "C"` function
-//! would end up in the public C header, which is the most visible place of all.
+//! `Cargo.toml`, a `cbindgen.toml`, a `build.rs`, the `mps-vulkan` shader
+//! strings or a Java fixture used to be invisible to this guard, and now it is
+//! not. The generated C headers stay covered by the same walk: their doc
+//! comments come from Rust doc comments, and a Chinese `///` on a
+//! `pub extern "C"` function would end up in the public C header, which is the
+//! most visible place of all.
 //! (They do carry non-ASCII typography — em dashes, `×`, `α` — but that is
 //! English prose around math, so the ideograph range keeps them silent.)
 //!
@@ -99,11 +100,6 @@ mod tests {
             data: 0,
         },
         Baseline {
-            path: "crates/mps-cann",
-            prose: 0,
-            data: 0,
-        },
-        Baseline {
             path: "crates/mps-core",
             prose: 0,
             data: 0,
@@ -114,11 +110,6 @@ mod tests {
         // archives and recording streams and must be language-neutral.
         Baseline {
             path: "crates/mps-cosmos",
-            prose: 0,
-            data: 0,
-        },
-        Baseline {
-            path: "crates/mps-cuda",
             prose: 0,
             data: 0,
         },
@@ -152,11 +143,6 @@ mod tests {
             prose: 0,
             data: 0,
         },
-        Baseline {
-            path: "crates/mps-opencl",
-            prose: 0,
-            data: 0,
-        },
         // The java block below is listed file by file and is skipped during this
         // walk, so the 9 data lines here are `src/`'s own.
         Baseline {
@@ -170,14 +156,14 @@ mod tests {
             data: 0,
         },
         Baseline {
+            path: "crates/mps-vulkan",
+            prose: 0,
+            data: 0,
+        },
+        Baseline {
             path: "crates/mps-web",
             prose: 0,
             data: 2,
-        },
-        Baseline {
-            path: "crates/mps-wgpu",
-            prose: 0,
-            data: 0,
         },
         Baseline {
             path: "crates/xtask",

@@ -106,17 +106,17 @@ pub const MPS_FLUID_BACKEND_GPU: u32 = 3;
 
 /// Vulkan.
 pub const MPS_FLUID_GPU_API_VULKAN: u32 = 0;
-/// Direct3D 12.
+/// Direct3D 12. Published; no backend reports it.
 pub const MPS_FLUID_GPU_API_DX12: u32 = 1;
-/// Metal.
+/// Metal. Published; no backend reports it.
 pub const MPS_FLUID_GPU_API_METAL: u32 = 2;
-/// OpenGL / OpenGL ES.
+/// OpenGL / OpenGL ES. Published; no backend reports it.
 pub const MPS_FLUID_GPU_API_OPENGL: u32 = 3;
-/// CUDA, through the `mps-cuda` library.
+/// CUDA. Published; no backend reports it.
 pub const MPS_FLUID_GPU_API_CUDA: u32 = 4;
-/// CANN, through the `mps-cann` library (Ascend NPU).
+/// CANN (Ascend NPU). Published; no backend reports it.
 pub const MPS_FLUID_GPU_API_CANN: u32 = 5;
-/// OpenCL, through the `mps-opencl` library.
+/// OpenCL. Published; no backend reports it.
 pub const MPS_FLUID_GPU_API_OPENCL: u32 = 6;
 
 /// A discrete GPU with its own memory.
@@ -640,8 +640,9 @@ pub extern "C" fn fluid_set_gpu_threshold(
 ///   SwiftShader). Off by default: they usually lose to the CPU SIMD path.
 /// * `reject_virtual` — never select a virtualised adapter (VDI, remote
 ///   desktop). On by default: some of those drivers hang on compute dispatch.
-/// * `allow_f32_on_f64` — in an `f64` build, accept an `f32` device instead of
-///   preferring the `f64` CPU path.
+/// * `allow_f32_on_f64` — accepted for source compatibility and ignored: the
+///   contract has no `f32` path, so a device that cannot compute in `f64` is
+///   refused instead of downgraded.
 ///
 /// # Safety
 ///

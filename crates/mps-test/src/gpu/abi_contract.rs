@@ -5,45 +5,220 @@
 //! by one turns "the device was lost" into "no adapter" in a user's report. They
 //! are pinned here so a change is a test failure instead of a silent mismatch
 //! that only shows up on a machine with a GPU.
+//!
+//! This is version 2 of the contract: `f64` end to end, eleven device symbols,
+//! and no rigid contact stage. The parameter block is 80 bytes because every
+//! coefficient is now an `f64`, and the stage structs carry `f64` pointers, so
+//! the three `f32` kernel languages the old tests cross-checked no longer exist.
 
+use core::mem::{offset_of, size_of};
+
+use mps_core::rapier::gpu::device::{backend_of, class_of};
 use mps_core::rapier::particle_pipeline::{
     MPS_FLUID_GPU_OK, MPS_FLUID_GPU_UNAVAILABLE_BACKEND_UNAVAILABLE,
     MPS_FLUID_GPU_UNAVAILABLE_BUDGET_EXCEEDED, MPS_FLUID_GPU_UNAVAILABLE_DEVICE_LOST,
     MPS_FLUID_GPU_UNAVAILABLE_DISABLED, MPS_FLUID_GPU_UNAVAILABLE_FEATURE_NOT_ENABLED,
     MPS_FLUID_GPU_UNAVAILABLE_INIT_FAILED, MPS_FLUID_GPU_UNAVAILABLE_LIBRARY_MISSING,
     MPS_FLUID_GPU_UNAVAILABLE_NO_ADAPTER, MPS_FLUID_GPU_UNAVAILABLE_PRECISION_MISMATCH,
-    MPS_FLUID_GPU_UNAVAILABLE_TOO_FEW_PARTICLES,
+    MPS_FLUID_GPU_UNAVAILABLE_TOO_FEW_PARTICLES, MPS_FLUID_GPU_UNAVAILABLE_UNSUPPORTED_PLATFORM,
 };
 use mps_core::rapier::soft_pipeline::{
-    MPS_SOFT_PIPELINE_GPU_OK, MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_LIBRARY_MISSING,
+    MPS_SOFT_PIPELINE_GPU_OK, MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_BACKEND_UNAVAILABLE,
+    MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_BUDGET_EXCEEDED,
+    MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_DEVICE_LOST, MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_DISABLED,
+    MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_FEATURE_NOT_ENABLED,
+    MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_INIT_FAILED,
+    MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_LIBRARY_MISSING,
     MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_NO_ADAPTER,
+    MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_PRECISION_MISMATCH,
+    MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_TOO_FEW_EDGES,
+    MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_UNSUPPORTED_PLATFORM,
 };
 use mps_gpu_abi as abi;
 
-use super::code_only;
+// ── Version and symbols ──────────────────────────────────────────────────────
 
-/// The uniform block a backend uploads must stay 48 bytes: that is the size the
-/// shaders are laid out for, in both the wgpu and the CUDA translation.
+/// The contract is version 2, the `f64` contract, and it is named by exactly one
+/// backend stem.
+#[test]
+fn the_contract_is_version_two_and_names_one_backend() {
+    assert_eq!(abi::ABI_VERSION, 2);
+    assert_eq!(abi::NAME_DISPATCHER, "mps-gpu");
+    assert_eq!(abi::NAME_VULKAN, "mps-vulkan");
+
+    // Version 2 removed the rigid contact symbol and suffixed the two remaining
+    // stage entries. A stale v1 library is refused by the version check, so the
+    // names below are the whole device surface.
+    assert_eq!(abi::SYM_FLUID_STEP, "mps_gpu_fluid_step_v2");
+    assert_eq!(abi::SYM_SOFT_STEP, "mps_gpu_soft_step_v2");
+    assert!(
+        !abi::DEVICE_SYMBOLS
+            .iter()
+            .any(|symbol| symbol.contains("rigid")),
+        "the rigid contact stage is gone in version 2: no device symbol may name it"
+    );
+}
+
+/// The eleven device symbols, in order, and the two dispatcher-only symbols.
+#[test]
+fn the_device_symbol_set_is_eleven_names() {
+    assert_eq!(abi::DEVICE_SYMBOLS.len(), 11);
+    assert_eq!(
+        abi::DEVICE_SYMBOLS,
+        [
+            abi::SYM_ABI_VERSION,
+            abi::SYM_PROBE,
+            abi::SYM_RETAIN,
+            abi::SYM_RELEASE,
+            abi::SYM_INFO,
+            abi::SYM_HEALTHY,
+            abi::SYM_LAST_ERROR,
+            abi::SYM_FLUID_STEP,
+            abi::SYM_SOFT_STEP,
+            abi::SYM_BACKEND_NAME,
+            abi::SYM_BACKEND_COUNT,
+        ],
+        "the order is the documented contract, so an insertion or rename is a \
+         failure even when the count stays at eleven"
+    );
+    // A duplicated name would leave the loader with a hole while the length still
+    // reads eleven.
+    for (index, symbol) in abi::DEVICE_SYMBOLS.iter().enumerate() {
+        assert!(
+            !abi::DEVICE_SYMBOLS[..index].contains(symbol),
+            "`{symbol}` appears twice in DEVICE_SYMBOLS"
+        );
+    }
+
+    assert_eq!(
+        abi::DISPATCHER_SYMBOLS,
+        [abi::SYM_BACKEND_AT, abi::SYM_SELECT_BACKEND]
+    );
+    for symbol in abi::DISPATCHER_SYMBOLS {
+        assert!(
+            !abi::DEVICE_SYMBOLS.contains(&symbol),
+            "`{symbol}` is dispatcher-only and must not be required from a backend"
+        );
+    }
+}
+
+// ── The parameter block and the stage structs ────────────────────────────────
+
+/// The uniform block a backend uploads stays 80 bytes: seven `f64`
+/// coefficients, the particle count and its pad, the coincident epsilon and two
+/// trailing pad words.
 ///
 /// The offsets are pinned as well as the size: a reordering that swapped two
-/// same-width fields would keep the size at 48 and silently make every kernel
-/// read `h2` where the host wrote `poly6_k`. The order is the one every kernel
-/// source in the workspace declares, which the cross-check test below proves.
+/// same-width fields would keep the size at 80 and silently make every kernel
+/// read `h2` where the host wrote `poly6_k`. The explicit pads keep the `std140`
+/// stride a multiple of 16 for `bytemuck`.
 #[test]
 fn the_kernel_parameter_block_keeps_its_device_layout() {
-    use core::mem::offset_of;
+    assert_eq!(size_of::<abi::MpsKernelParamsV2>(), 80);
+    assert_eq!(offset_of!(abi::MpsKernelParamsV2, h), 0);
+    assert_eq!(offset_of!(abi::MpsKernelParamsV2, h2), 8);
+    assert_eq!(offset_of!(abi::MpsKernelParamsV2, poly6_k), 16);
+    assert_eq!(offset_of!(abi::MpsKernelParamsV2, spiky_k), 24);
+    assert_eq!(offset_of!(abi::MpsKernelParamsV2, visc_k), 32);
+    assert_eq!(offset_of!(abi::MpsKernelParamsV2, gas_constant), 40);
+    assert_eq!(offset_of!(abi::MpsKernelParamsV2, rest_density), 48);
+    assert_eq!(offset_of!(abi::MpsKernelParamsV2, count), 56);
+    assert_eq!(offset_of!(abi::MpsKernelParamsV2, pad0), 60);
+    assert_eq!(offset_of!(abi::MpsKernelParamsV2, coincident_epsilon), 64);
+    assert_eq!(offset_of!(abi::MpsKernelParamsV2, pad1), 72);
+    assert_eq!(offset_of!(abi::MpsKernelParamsV2, pad2), 76);
 
-    assert_eq!(core::mem::size_of::<abi::MpsKernelParamsV1>(), 48);
-    assert_eq!(offset_of!(abi::MpsKernelParamsV1, h), 0);
-    assert_eq!(offset_of!(abi::MpsKernelParamsV1, h2), 4);
-    assert_eq!(offset_of!(abi::MpsKernelParamsV1, poly6_k), 8);
-    assert_eq!(offset_of!(abi::MpsKernelParamsV1, spiky_k), 12);
-    assert_eq!(offset_of!(abi::MpsKernelParamsV1, visc_k), 16);
-    assert_eq!(offset_of!(abi::MpsKernelParamsV1, gas_constant), 20);
-    assert_eq!(offset_of!(abi::MpsKernelParamsV1, rest_density), 24);
-    assert_eq!(offset_of!(abi::MpsKernelParamsV1, count), 28);
-    assert_eq!(offset_of!(abi::MpsKernelParamsV1, coincident_epsilon), 32);
-    assert_eq!(offset_of!(abi::MpsKernelParamsV1, pad), 36);
+    // Version 2 computes in the host's own precision, so every coefficient is a
+    // real `f64`; `count` and the three pads stay `u32`.
+    let params: abi::MpsKernelParamsV2 = unsafe { core::mem::zeroed() };
+    let _: f64 = params.h;
+    let _: f64 = params.coincident_epsilon;
+    let _: u32 = params.count;
+    let _: u32 = params.pad0;
+    let _: u32 = params.pad1;
+    let _: u32 = params.pad2;
+}
+
+/// The four stage structs carry `f64` pointers and the ABI's `u32` header.
+///
+/// The field types are asserted at compile time (a `*const f32` would not
+/// type-check against `*const f64`), and the offsets and sizes are derived from
+/// the pointer width, so the test pins the layout on every target rather than
+/// only on 64-bit ones.
+#[test]
+fn the_stage_structs_carry_f64_pointers() {
+    let pointer = size_of::<*const f64>();
+    assert_eq!(size_of::<*mut f64>(), pointer);
+
+    // ── The fluid pair stage's input ────────────────────────────────────────
+    let fluid: abi::MpsFluidStepV2 = unsafe { core::mem::zeroed() };
+    let _: u32 = fluid.count;
+    let _: u32 = fluid.cells_stride;
+    let _: u32 = fluid.bucket_total;
+    let _: u32 = fluid.cell_count;
+    let _: *const f64 = fluid.pos_mass;
+    let _: *const f64 = fluid.vel;
+    let _: *const u32 = fluid.cells;
+    let _: *const u32 = fluid.offsets;
+    let _: *const u32 = fluid.cell_starts;
+    let _: abi::MpsKernelParamsV2 = fluid.params;
+    assert_eq!(offset_of!(abi::MpsFluidStepV2, pos_mass), 16);
+    assert_eq!(offset_of!(abi::MpsFluidStepV2, vel), 16 + pointer);
+    assert_eq!(offset_of!(abi::MpsFluidStepV2, cells), 16 + 2 * pointer);
+    assert_eq!(offset_of!(abi::MpsFluidStepV2, offsets), 16 + 3 * pointer);
+    assert_eq!(
+        offset_of!(abi::MpsFluidStepV2, cell_starts),
+        16 + 4 * pointer
+    );
+    assert_eq!(offset_of!(abi::MpsFluidStepV2, params), 16 + 5 * pointer);
+    assert_eq!(
+        size_of::<abi::MpsFluidStepV2>(),
+        16 + 5 * pointer + size_of::<abi::MpsKernelParamsV2>()
+    );
+
+    // ── The fluid pair stage's output ───────────────────────────────────────
+    let fluid_out: abi::MpsFluidOutV2 = unsafe { core::mem::zeroed() };
+    let _: *mut f64 = fluid_out.rho_pres;
+    let _: *mut f64 = fluid_out.acc;
+    assert_eq!(offset_of!(abi::MpsFluidOutV2, rho_pres), 0);
+    assert_eq!(offset_of!(abi::MpsFluidOutV2, acc), pointer);
+    assert_eq!(size_of::<abi::MpsFluidOutV2>(), 2 * pointer);
+
+    // ── The soft strain limiter's input ────────────────────────────────────
+    let soft: abi::MpsSoftStepV2 = unsafe { core::mem::zeroed() };
+    let _: u32 = soft.particle_count;
+    let _: u32 = soft.edge_count;
+    let _: u32 = soft.incidence_count;
+    let _: u32 = soft.iterations;
+    let _: f64 = soft.omega;
+    let _: f64 = soft.limit;
+    let _: *const f64 = soft.positions;
+    let _: *const f64 = soft.inv_mass;
+    let _: *const u32 = soft.edge_ends;
+    let _: *const f64 = soft.edge_rest;
+    let _: *const u32 = soft.incidence_starts;
+    let _: *const u32 = soft.incidence_entries;
+    assert_eq!(offset_of!(abi::MpsSoftStepV2, omega), 16);
+    assert_eq!(offset_of!(abi::MpsSoftStepV2, limit), 24);
+    assert_eq!(offset_of!(abi::MpsSoftStepV2, positions), 32);
+    assert_eq!(offset_of!(abi::MpsSoftStepV2, inv_mass), 32 + pointer);
+    assert_eq!(offset_of!(abi::MpsSoftStepV2, edge_ends), 32 + 2 * pointer);
+    assert_eq!(offset_of!(abi::MpsSoftStepV2, edge_rest), 32 + 3 * pointer);
+    assert_eq!(
+        offset_of!(abi::MpsSoftStepV2, incidence_starts),
+        32 + 4 * pointer
+    );
+    assert_eq!(
+        offset_of!(abi::MpsSoftStepV2, incidence_entries),
+        32 + 5 * pointer
+    );
+    assert_eq!(size_of::<abi::MpsSoftStepV2>(), 32 + 6 * pointer);
+
+    // ── The soft strain limiter's output ───────────────────────────────────
+    let soft_out: abi::MpsSoftOutV2 = unsafe { core::mem::zeroed() };
+    let _: *mut f64 = soft_out.positions;
+    assert_eq!(offset_of!(abi::MpsSoftOutV2, positions), 0);
+    assert_eq!(size_of::<abi::MpsSoftOutV2>(), pointer);
 }
 
 /// The strides a backend indexes with, pinned to the values the kernels use.
@@ -58,15 +233,38 @@ fn the_flat_layout_constants_are_the_kernel_strides() {
     assert_eq!(abi::FLUID_OUT_REALS, 12);
     assert_eq!(abi::FLUID_RHO_REALS, 4);
     assert_eq!(abi::SOFT_POSITION_REALS, 4);
-    assert_eq!(abi::RIGID_BODY_ROWS, 6);
-    assert_eq!(abi::RIGID_POINT_ROWS, 4);
     assert_eq!(abi::WORKGROUP_SIZE, 64);
 }
 
-/// The ABI's status codes are the published reason codes: the host maps one onto
-/// the other by a cast, so a mismatch here would mislabel every failure.
+// ── Status codes ─────────────────────────────────────────────────────────────
+
+/// The ABI's status codes are the published reason codes, and the numbering is
+/// total from `0` to `13`.
+///
+/// The host maps a status onto a pipeline reason by a single cast, so a mismatch
+/// here would mislabel every failure. Version 2 adds no code and retires none:
+/// `5` now means "no adapter can execute the 64-bit kernels" and is the honest
+/// answer on a machine whose only adapters are `f32`-capable.
 #[test]
 fn the_abi_status_codes_are_the_published_reason_codes() {
+    // The whole numbering, including the two host-side codes the pipelines do not
+    // publish.
+    assert_eq!(abi::STATUS_OK, 0);
+    assert_eq!(abi::STATUS_DISABLED, 1);
+    assert_eq!(abi::STATUS_FEATURE_NOT_ENABLED, 2);
+    assert_eq!(abi::STATUS_NO_ADAPTER, 3);
+    assert_eq!(abi::STATUS_UNSUPPORTED_PLATFORM, 4);
+    assert_eq!(abi::STATUS_PRECISION_MISMATCH, 5);
+    assert_eq!(abi::STATUS_INIT_FAILED, 6);
+    assert_eq!(abi::STATUS_DEVICE_LOST, 7);
+    assert_eq!(abi::STATUS_TOO_FEW, 8);
+    assert_eq!(abi::STATUS_BUDGET_EXCEEDED, 9);
+    assert_eq!(abi::STATUS_LIBRARY_MISSING, 10);
+    assert_eq!(abi::STATUS_BACKEND_UNAVAILABLE, 11);
+    assert_eq!(abi::STATUS_INVALID_ARGUMENT, 12);
+    assert_eq!(abi::STATUS_INTERNAL, 13);
+
+    // The fluid pipeline's published table.
     assert_eq!(abi::STATUS_OK, MPS_FLUID_GPU_OK as i32);
     assert_eq!(
         abi::STATUS_DISABLED,
@@ -79,6 +277,10 @@ fn the_abi_status_codes_are_the_published_reason_codes() {
     assert_eq!(
         abi::STATUS_NO_ADAPTER,
         MPS_FLUID_GPU_UNAVAILABLE_NO_ADAPTER as i32
+    );
+    assert_eq!(
+        abi::STATUS_UNSUPPORTED_PLATFORM,
+        MPS_FLUID_GPU_UNAVAILABLE_UNSUPPORTED_PLATFORM as i32
     );
     assert_eq!(
         abi::STATUS_PRECISION_MISMATCH,
@@ -100,28 +302,65 @@ fn the_abi_status_codes_are_the_published_reason_codes() {
         abi::STATUS_BUDGET_EXCEEDED,
         MPS_FLUID_GPU_UNAVAILABLE_BUDGET_EXCEEDED as i32
     );
-    // The two codes the loadable-library design added.
-    assert_eq!(abi::STATUS_LIBRARY_MISSING, 10);
     assert_eq!(
         abi::STATUS_LIBRARY_MISSING,
         MPS_FLUID_GPU_UNAVAILABLE_LIBRARY_MISSING as i32
     );
-    assert_eq!(abi::STATUS_BACKEND_UNAVAILABLE, 11);
     assert_eq!(
         abi::STATUS_BACKEND_UNAVAILABLE,
         MPS_FLUID_GPU_UNAVAILABLE_BACKEND_UNAVAILABLE as i32
     );
-    // The soft pipeline publishes the same numbering, so one loader serves both.
+
+    // The soft pipeline publishes the same numbering (its `8` names edges rather
+    // than particles), so one loader serves both.
     assert_eq!(abi::STATUS_OK, MPS_SOFT_PIPELINE_GPU_OK as i32);
+    assert_eq!(
+        abi::STATUS_DISABLED,
+        MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_DISABLED as i32
+    );
+    assert_eq!(
+        abi::STATUS_FEATURE_NOT_ENABLED,
+        MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_FEATURE_NOT_ENABLED as i32
+    );
     assert_eq!(
         abi::STATUS_NO_ADAPTER,
         MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_NO_ADAPTER as i32
     );
     assert_eq!(
+        abi::STATUS_UNSUPPORTED_PLATFORM,
+        MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_UNSUPPORTED_PLATFORM as i32
+    );
+    assert_eq!(
+        abi::STATUS_PRECISION_MISMATCH,
+        MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_PRECISION_MISMATCH as i32
+    );
+    assert_eq!(
+        abi::STATUS_INIT_FAILED,
+        MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_INIT_FAILED as i32
+    );
+    assert_eq!(
+        abi::STATUS_DEVICE_LOST,
+        MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_DEVICE_LOST as i32
+    );
+    assert_eq!(
+        abi::STATUS_TOO_FEW,
+        MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_TOO_FEW_EDGES as i32
+    );
+    assert_eq!(
+        abi::STATUS_BUDGET_EXCEEDED,
+        MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_BUDGET_EXCEEDED as i32
+    );
+    assert_eq!(
         abi::STATUS_LIBRARY_MISSING,
         MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_LIBRARY_MISSING as i32
     );
+    assert_eq!(
+        abi::STATUS_BACKEND_UNAVAILABLE,
+        MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_BACKEND_UNAVAILABLE as i32
+    );
 }
+
+// ── Text and message helpers ─────────────────────────────────────────────────
 
 /// Text crosses as a fixed, `NUL`-terminated buffer; a backend that overran it
 /// would corrupt the host's struct.
@@ -165,12 +404,26 @@ fn the_message_copy_follows_the_two_call_protocol() {
     );
 }
 
+// ── API, precision and device-class codes ────────────────────────────────────
+
 /// The API codes a backend reports in `MpsGpuInfoV1::backend` are the published
-/// `MPS_FLUID_GPU_API_*` values: a report that disagreed with the host's own
-/// `GpuBackend` would name the wrong API to a user.
+/// `MPS_FLUID_GPU_API_*` values and the fixed numbering `0..=6`.
+///
+/// Only Vulkan is reported by a version-2 backend; the other six codes stay
+/// published because the host's `GpuBackend` enum and its report table still name
+/// them.
 #[test]
 fn the_api_codes_are_the_published_api_constants() {
     use mps_core::rapier::particle_pipeline as pp;
+
+    assert_eq!(abi::API_VULKAN, 0);
+    assert_eq!(abi::API_DX12, 1);
+    assert_eq!(abi::API_METAL, 2);
+    assert_eq!(abi::API_GL, 3);
+    assert_eq!(abi::API_CUDA, 4);
+    assert_eq!(abi::API_CANN, 5);
+    assert_eq!(abi::API_OPENCL, 6);
+
     assert_eq!(abi::API_VULKAN, pp::MPS_FLUID_GPU_API_VULKAN);
     assert_eq!(abi::API_DX12, pp::MPS_FLUID_GPU_API_DX12);
     assert_eq!(abi::API_METAL, pp::MPS_FLUID_GPU_API_METAL);
@@ -178,117 +431,43 @@ fn the_api_codes_are_the_published_api_constants() {
     assert_eq!(abi::API_CUDA, pp::MPS_FLUID_GPU_API_CUDA);
     assert_eq!(abi::API_CANN, pp::MPS_FLUID_GPU_API_CANN);
     assert_eq!(abi::API_OPENCL, pp::MPS_FLUID_GPU_API_OPENCL);
-    // The two accelerator stacks are distinct codes, and neither is the
+
+    // The accelerator stacks are distinct codes, and none of them is the
     // portability layer's.
     assert_ne!(abi::API_CANN, abi::API_VULKAN);
     assert_ne!(abi::API_OPENCL, abi::API_CUDA);
 }
 
-/// The library name stems are the contract with the dispatcher: it builds the
-/// platform file name from them, so a rename has to be a decision, not a typo.
-#[test]
-fn the_backend_library_stems_are_stable() {
-    assert_eq!(abi::NAME_DISPATCHER, "mps-gpu");
-    assert_eq!(abi::NAME_WGPU, "mps-wgpu");
-    assert_eq!(abi::NAME_CUDA, "mps-cuda");
-    assert_eq!(abi::NAME_CANN, "mps-cann");
-    assert_eq!(abi::NAME_OPENCL, "mps-opencl");
-}
-
-/// The CUDA driver's result classification (POA s208): one event, one status.
+/// The precision codes are the published ones, and the default is `f64`.
 ///
-/// The host latches a device unhealthy on a *loss* (`STATUS_DEVICE_LOST`, and
-/// `STATUS_INTERNAL` which it maps onto the same reason) and keeps it alive on a
-/// budget, so the classification is behaviour: a grow that could not reserve the
-/// bytes must answer a budget - the device is alive and a smaller step still
-/// runs - while only a device that stopped existing answers a loss. A code the
-/// table does not name therefore answers a budget too: it has no evidence behind
-/// "the device is gone", and a loss closes the device for the rest of the
-/// process. This pins the table row by row without a GPU.
-#[test]
-fn the_cuda_result_classification_separates_budget_from_loss() {
-    use mps_cuda::{RESULT_STATUS, status_of};
-
-    // Success is not a failure. An unnamed code is answered as a budget - the
-    // only class the host keeps the device for - and never as a loss.
-    assert_eq!(status_of(0), abi::STATUS_OK);
-    assert_eq!(status_of(802), abi::STATUS_BUDGET_EXCEEDED);
-    assert_ne!(status_of(802), abi::STATUS_DEVICE_LOST);
-    assert_ne!(status_of(802), abi::STATUS_INTERNAL);
-
-    // Every classified code answers exactly the status the table names.
-    for (code, status) in RESULT_STATUS {
-        assert_eq!(status_of(*code), *status, "result code {code}");
-    }
-
-    // All three answers are represented, so a later edit that maps the whole
-    // table onto one class fails here instead of latching a live device.
-    let answers: std::collections::BTreeSet<i32> =
-        RESULT_STATUS.iter().map(|(_, status)| *status).collect();
-    assert!(answers.contains(&abi::STATUS_BUDGET_EXCEEDED));
-    assert!(answers.contains(&abi::STATUS_INIT_FAILED));
-    assert!(answers.contains(&abi::STATUS_DEVICE_LOST));
-}
-
-/// The host's API-code mapping covers every code the contract publishes.
-///
-/// A report that answered "Vulkan" for a CANN or OpenCL device names the wrong
-/// accelerator stack to a user, and the two Huawei backends are exactly the codes
-/// the mapping used to miss (`API_CANN = 5`, `API_OPENCL = 6`). The fork has a
-/// variant per code, so nothing here may fall through to the portable default.
-#[test]
-fn the_host_maps_every_published_api_code_to_its_own_backend() {
-    use mps_core::rapier::gpu::device::backend_of;
-
-    // The fork names every variant itself, so the Display impl is a second,
-    // independent statement of the mapping - and the strings below are exactly
-    // what a report prints.
-    assert_eq!(backend_of(abi::API_VULKAN).to_string(), "Vulkan");
-    assert_eq!(backend_of(abi::API_DX12).to_string(), "DX12");
-    assert_eq!(backend_of(abi::API_METAL).to_string(), "Metal");
-    assert_eq!(backend_of(abi::API_GL).to_string(), "OpenGL");
-    assert_eq!(backend_of(abi::API_CUDA).to_string(), "CUDA");
-    assert_eq!(backend_of(abi::API_CANN).to_string(), "CANN");
-    assert_eq!(backend_of(abi::API_OPENCL).to_string(), "OpenCL");
-
-    // The two accelerator stacks are not the portability layer, and they are not
-    // each other: a missing arm would silently answer Vulkan for both, which is
-    // the defect this pins.
-    assert_ne!(backend_of(abi::API_CANN), backend_of(abi::API_VULKAN));
-    assert_ne!(backend_of(abi::API_OPENCL), backend_of(abi::API_VULKAN));
-    assert_ne!(backend_of(abi::API_CANN), backend_of(abi::API_CUDA));
-    assert_ne!(backend_of(abi::API_OPENCL), backend_of(abi::API_CUDA));
-    assert_ne!(backend_of(abi::API_CANN), backend_of(abi::API_OPENCL));
-}
-
-/// The precision codes are the published ones, and the default is `f32`.
-///
-/// `MpsGpuInfoV1::precision` used to be written as a bare `0` by every backend and
-/// the host compared it against a bare `1`, so "the device computes in f64" was
-/// unreachable and the word `f64` in the ABI had no constant behind it.
+/// `PRECISION_F32` stays published because the host's enum still names it, but a
+/// version-2 backend never produces it: the kernels compute in the host's `f64`,
+/// and an adapter without `shaderFloat64` is refused with
+/// `STATUS_PRECISION_MISMATCH`. The old default was `f32`, which made "the
+/// device computes in f64" unreachable even for a backend that answered `1`.
 #[test]
 fn the_precision_codes_are_the_published_precision_constants() {
     use mps_core::rapier::particle_pipeline as pp;
 
+    assert_eq!(abi::PRECISION_F32, 0);
+    assert_eq!(abi::PRECISION_F64, 1);
     assert_eq!(abi::PRECISION_F32, pp::MPS_FLUID_PRECISION_F32);
     assert_eq!(abi::PRECISION_F64, pp::MPS_FLUID_PRECISION_F64);
     assert_ne!(abi::PRECISION_F32, abi::PRECISION_F64);
 
-    // A backend that describes nothing still describes a stock `f32` device.
-    assert_eq!(abi::MpsGpuInfoV1::default().precision, abi::PRECISION_F32);
+    // A backend that describes nothing still describes the precision version 2
+    // requires; the `f32` code is documented as published-but-never-produced.
+    assert_eq!(abi::MpsGpuInfoV1::default().precision, abi::PRECISION_F64);
 }
-
-// ── Device classes ───────────────────────────────────────────────────────────
 
 /// The class codes are the published `MPS_FLUID_DEVICE_CLASS_*` numbers, and the
 /// host maps every one of them onto the matching `DeviceClass`.
 ///
-/// A code that mapped to a different variant would describe the wrong machine:
-/// CANN used to report an Ascend NPU as a display GPU and OpenCL used to report
-/// a CPU device as an integrated GPU, so the two halves are pinned together.
+/// The five classes are the ones the engine models; there is no separate "NPU" or
+/// "CPU" code. A code that mapped to a different variant would describe the wrong
+/// machine, and an unpublished code is "the API did not say", never a guess.
 #[test]
 fn the_device_classes_are_the_published_class_constants() {
-    use mps_core::rapier::gpu::device::class_of;
     use mps_core::rapier::particle_pipeline as pp;
 
     assert_eq!(
@@ -335,453 +514,68 @@ fn the_device_classes_are_the_published_class_constants() {
     }
 }
 
-/// The four kernel sources a backend compiles, read as text.
+/// The host's API-code mapping covers every code the contract publishes, and an
+/// unknown code still falls back to Vulkan.
 ///
-/// `include_str!` rather than a dependency: the test binary links at most one
-/// backend, and what has to agree here is a text fact - a field order, a stride
-/// - that no type check can see across the C ABI.
-const WGPU_FLUID_KERNEL: &str = include_str!("../../../mps-wgpu/src/fluid_kernel.rs");
-const CUDA_KERNELS: &str = include_str!("../../../mps-cuda/src/kernels.rs");
-const OPENCL_KERNELS: &str = include_str!("../../../mps-opencl/src/kernels.rs");
-const CANN_FLUID_KERNEL: &str = include_str!("../../../mps-cann/kernels/fluid.c");
-
-/// Assert one backend source states the expected contract text.
-///
-/// `expected` is the ABI value as a string so a failure reads "the file says X,
-/// `mps-gpu-abi` says Y" instead of "an assertion failed".
-fn assert_source_states(
-    file: &str,
-    backend: &str,
-    source: &str,
-    marker: &str,
-    constant: &str,
-    expected: impl core::fmt::Display,
-) {
-    let source = code_only(source);
-    assert!(
-        source.contains(marker),
-        "{backend} ({file}) no longer states `{marker}`; mps-gpu-abi::{constant} is {expected}, \
-         and a backend that disagrees describes the device wrongly in every report"
-    );
-}
-
-/// Every backend reports the class its device actually is, per device kind.
-///
-/// The three native backends hand-copy the class code, which is how CANN came to
-/// describe an Ascend NPU as a display GPU and OpenCL a CPU device as an
-/// integrated GPU. The table pins each file and each adapter kind; the wgpu row
-/// covers its whole `DeviceType` mapping, because the OpenCL CPU answer is
-/// deliberately the same code the wgpu backend uses for `DeviceType::Cpu`.
+/// A report that answered "Vulkan" for a CANN or OpenCL device names the wrong
+/// accelerator stack to a user; the fallback is only for a code a newer library
+/// may invent, which a version-2 library cannot produce.
 #[test]
-fn every_backend_reports_the_class_of_the_device_it_runs_on() {
-    // CANN: an Ascend NPU is an accelerator with its own HBM. The ABI has no NPU
-    // class, so the source names the discrete code explicitly; the doc there
-    // explains why, and the API code (`API_CANN`) still says it is not a GPU.
-    assert_source_states(
-        "crates/mps-cann/src/device.rs",
-        "cann",
-        CANN_DEVICE_SOURCE,
-        "const CLASS_NPU: u32 = abi::DEVICE_CLASS_DISCRETE;",
-        "DEVICE_CLASS_DISCRETE",
-        abi::DEVICE_CLASS_DISCRETE,
-    );
+fn the_host_maps_every_published_api_code_to_its_own_backend() {
+    assert_eq!(backend_of(abi::API_VULKAN).to_string(), "Vulkan");
+    assert_eq!(backend_of(abi::API_DX12).to_string(), "DX12");
+    assert_eq!(backend_of(abi::API_METAL).to_string(), "Metal");
+    assert_eq!(backend_of(abi::API_GL).to_string(), "OpenGL");
+    assert_eq!(backend_of(abi::API_CUDA).to_string(), "CUDA");
+    assert_eq!(backend_of(abi::API_CANN).to_string(), "CANN");
+    assert_eq!(backend_of(abi::API_OPENCL).to_string(), "OpenCL");
 
-    // OpenCL: a GPU-class device is an accelerator with its own memory, and a
-    // `CL_DEVICE_TYPE_CPU` device is the CPU doing the work - not an integrated
-    // GPU.
-    assert_source_states(
-        "crates/mps-opencl/src/device.rs",
-        "opencl (gpu)",
-        OPENCL_DEVICE_SOURCE,
-        "const CLASS_GPU: u32 = abi::DEVICE_CLASS_DISCRETE;",
-        "DEVICE_CLASS_DISCRETE",
-        abi::DEVICE_CLASS_DISCRETE,
-    );
-    assert_source_states(
-        "crates/mps-opencl/src/device.rs",
-        "opencl (cpu)",
-        OPENCL_DEVICE_SOURCE,
-        "const CLASS_CPU: u32 = abi::DEVICE_CLASS_SOFTWARE;",
-        "DEVICE_CLASS_SOFTWARE",
-        abi::DEVICE_CLASS_SOFTWARE,
-    );
+    // The two accelerator stacks are not the portability layer, and they are not
+    // each other: a missing arm would silently answer Vulkan for both.
+    assert_ne!(backend_of(abi::API_CANN), backend_of(abi::API_VULKAN));
+    assert_ne!(backend_of(abi::API_OPENCL), backend_of(abi::API_VULKAN));
+    assert_ne!(backend_of(abi::API_CANN), backend_of(abi::API_CUDA));
+    assert_ne!(backend_of(abi::API_OPENCL), backend_of(abi::API_CUDA));
+    assert_ne!(backend_of(abi::API_CANN), backend_of(abi::API_OPENCL));
 
-    // CUDA: every device this backend runs on is a discrete NVIDIA one. The file
-    // spells the code as the number (it predates the ABI constants), so the
-    // marker is built from the constant and the two cannot drift.
-    assert_source_states(
-        "crates/mps-cuda/src/device.rs",
-        "cuda",
-        CUDA_DEVICE_SOURCE,
-        &format!(
-            "const CLASS_DISCRETE: u32 = {};",
-            abi::DEVICE_CLASS_DISCRETE
-        ),
-        "DEVICE_CLASS_DISCRETE",
-        abi::DEVICE_CLASS_DISCRETE,
-    );
-
-    // wgpu: one row per `wgpu::DeviceType`, all five mapping onto the ABI's own
-    // numbering. The `Cpu` row is the one that makes "software" the correct
-    // answer for a CPU device (and therefore for the OpenCL CPU case above).
-    for (device_type, class) in [
-        ("DiscreteGpu", abi::DEVICE_CLASS_DISCRETE),
-        ("IntegratedGpu", abi::DEVICE_CLASS_INTEGRATED),
-        ("VirtualGpu", abi::DEVICE_CLASS_VIRTUAL),
-        ("Cpu", abi::DEVICE_CLASS_SOFTWARE),
-        ("Other", abi::DEVICE_CLASS_UNKNOWN),
-    ] {
-        assert_source_states(
-            "crates/mps-wgpu/src/device.rs",
-            "wgpu",
-            WGPU_DEVICE_SOURCE,
-            &format!("wgpu::DeviceType::{device_type} => {class},"),
-            "DEVICE_CLASS_*",
-            class,
+    // An unknown code is the portable API, which keeps the report printable
+    // without inventing a variant.
+    for code in [7u32, 8, 255, u32::MAX] {
+        assert_eq!(
+            backend_of(code).to_string(),
+            "Vulkan",
+            "unpublished API code {code}"
         );
     }
 }
 
-const CANN_DEVICE_SOURCE: &str = include_str!("../../../mps-cann/src/device.rs");
-const OPENCL_DEVICE_SOURCE: &str = include_str!("../../../mps-opencl/src/device.rs");
-const CUDA_DEVICE_SOURCE: &str = include_str!("../../../mps-cuda/src/device.rs");
-const WGPU_DEVICE_SOURCE: &str = include_str!("../../../mps-wgpu/src/device.rs");
+// ── The policy struct ────────────────────────────────────────────────────────
 
-// ── Kernel parameter blocks and strides ──────────────────────────────────────
-
-/// The ABI parameter block's named fields, in device order, without the padding.
-const PARAM_FIELDS: [&str; 9] = [
-    "h",
-    "h2",
-    "poly6_k",
-    "spiky_k",
-    "visc_k",
-    "gas_constant",
-    "rest_density",
-    "count",
-    "coincident_epsilon",
-];
-
-/// The three padding words follow the named fields in every kernel language.
-const PARAM_PAD_FIELDS: [&str; 3] = ["pad0", "pad1", "pad2"];
-
-/// Every `header ... }` block of a source, i.e. the body of each declared struct.
-fn struct_blocks<'a>(source: &'a str, header: &str) -> Vec<&'a str> {
-    source
-        .split(header)
-        .skip(1)
-        .map(|rest| {
-            let end = rest
-                .find('}')
-                .unwrap_or_else(|| panic!("`{header}` is never closed in the source"));
-            &rest[..end]
-        })
-        .collect()
-}
-
-/// The field names a struct body declares.
+/// `MpsGpuPolicyV1` keeps its eight `u32` words, including the two words version
+/// 2 reserves.
 ///
-/// WGSL writes `name: type`, C writes `type name`; both are reduced to the name.
-/// The order is what is compared, because the host uploads fields by position.
-fn field_names(block: &str) -> Vec<String> {
-    block
-        .lines()
-        .filter_map(|line| {
-            let line = line.trim();
-            if line.is_empty() || line.starts_with("//") || line == "{" {
-                return None;
-            }
-            let line = line.trim_end_matches([',', ';']).trim();
-            let name = match line.split_once(':') {
-                Some((name, _)) => name.trim(),
-                None => line.split_whitespace().last()?,
-            };
-            if name.is_empty() {
-                None
-            } else {
-                Some(name.to_string())
-            }
-        })
-        .collect()
-}
-
-/// The parameter block each kernel language declares is the ABI's block.
-///
-/// This is the cross-check the file used to lack: the contract test only asserted
-/// the ABI against itself, so a kernel that declared its fields in another order
-/// (or padded to 64 bytes) read another field's bytes and nothing failed until a
-/// machine with a device ran a step. Each failure names the file and the field
-/// position, not just "assertion failed".
+/// The layout is what a v1 caller and a v2 backend both read, so it may not
+/// change; `host_real_bytes` and `allow_f32_on_f64` are still in it - a field
+/// removal would be an ABI break for the caller - but a version-2 backend must
+/// ignore them, because the host's `Real` is `f64` and there is no `f32` path to
+/// accept.
 #[test]
-fn every_kernel_parameter_block_is_the_abi_parameter_block() {
-    let cann_fluid = code_only(CANN_FLUID_KERNEL);
-    // The ABI side first: the offsets the kernels must match are pinned above.
-    // A language that declares the block with the wrong number of fields would
-    // silently read the next buffer's bytes.
-    for (language, file, header, source) in [
-        (
-            "wgsl",
-            "crates/mps-wgpu/src/fluid_kernel.rs",
-            "struct Params {",
-            WGPU_FLUID_KERNEL,
-        ),
-        (
-            "cuda",
-            "crates/mps-cuda/src/kernels.rs",
-            "struct FluidParams {",
-            CUDA_KERNELS,
-        ),
-        (
-            "opencl",
-            "crates/mps-opencl/src/kernels.rs",
-            "typedef struct {",
-            OPENCL_KERNELS,
-        ),
-    ] {
-        let source = code_only(source);
-        let blocks = struct_blocks(&source, header);
-        assert!(
-            !blocks.is_empty(),
-            "{language} ({file}) no longer declares `{header}`; the ABI parameter block is \
-             {} fields in the order {PARAM_FIELDS:?} followed by {PARAM_PAD_FIELDS:?}",
-            PARAM_FIELDS.len() + PARAM_PAD_FIELDS.len(),
-        );
-        let expected: Vec<String> = PARAM_FIELDS
-            .iter()
-            .chain(PARAM_PAD_FIELDS.iter())
-            .map(|field| (*field).to_string())
-            .collect();
-        for block in blocks {
-            let names = field_names(block);
-            assert_eq!(
-                names, expected,
-                "{language} ({file}) declares the parameter block as {names:?}; the ABI block is \
-                 {expected:?}"
-            );
-        }
-    }
+fn the_policy_struct_keeps_its_layout_with_two_reserved_words() {
+    assert_eq!(size_of::<abi::MpsGpuPolicyV1>(), 32);
+    assert_eq!(offset_of!(abi::MpsGpuPolicyV1, mode), 0);
+    assert_eq!(offset_of!(abi::MpsGpuPolicyV1, backend), 4);
+    assert_eq!(offset_of!(abi::MpsGpuPolicyV1, prefer_discrete), 8);
+    assert_eq!(offset_of!(abi::MpsGpuPolicyV1, allow_software_adapters), 12);
+    assert_eq!(offset_of!(abi::MpsGpuPolicyV1, reject_virtual_adapters), 16);
+    assert_eq!(offset_of!(abi::MpsGpuPolicyV1, allow_f32_on_f64), 20);
+    assert_eq!(offset_of!(abi::MpsGpuPolicyV1, host_real_bytes), 24);
+    assert_eq!(offset_of!(abi::MpsGpuPolicyV1, reserved), 28);
 
-    // CANN passes the block as scalar arguments (there is no uniform struct in
-    // Ascend C here), so the order is the kernel signature's. Every pass takes
-    // the subset of the block it reads, in the ABI's order.
-    for (pass, expected) in [
-        (
-            "mps_fluid_gather",
-            "extern \"C\" __global__ __aicore__ void mps_fluid_gather(\n    const uint32_t count,\n    const float h2,",
-        ),
-        (
-            "mps_fluid_density",
-            "extern \"C\" __global__ __aicore__ void mps_fluid_density(\n    const uint32_t count,\n    const float h2,\n    const float poly6_k,\n    const float gas_constant,\n    const float rest_density,",
-        ),
-        (
-            "mps_fluid_force",
-            "extern \"C\" __global__ __aicore__ void mps_fluid_force(\n    const uint32_t count,\n    const float h,\n    const float h2,\n    const float spiky_k,\n    const float visc_k,\n    const float coincident_epsilon,",
-        ),
-    ] {
-        assert!(
-            cann_fluid.contains(expected),
-            "cann (crates/mps-cann/kernels/fluid.c): {pass} no longer takes the ABI parameter \
-             fields in order:\n{expected}"
-        );
-    }
-}
-
-/// The strides every kernel indexes with are the ABI's layout constants.
-///
-/// Four hand-written kernel sources used to be the only statement of these
-/// numbers; the fifth copy is `mps-gpu-abi`, and this is what makes a change on
-/// one side a test failure instead of a device-only misread.
-#[test]
-fn every_kernel_stride_is_the_abi_layout_constant() {
-    // The four fluid kernels index the cell table by `count * 28` words.
-    assert_source_states(
-        "crates/mps-wgpu/src/fluid_kernel.rs",
-        "wgsl",
-        WGPU_FLUID_KERNEL,
-        &format!("const NEIGHBOR_CELLS: u32 = {}u;", abi::NEIGHBOR_CELLS),
-        "NEIGHBOR_CELLS",
-        abi::NEIGHBOR_CELLS,
-    );
-    assert_source_states(
-        "crates/mps-wgpu/src/fluid_kernel.rs",
-        "wgsl",
-        WGPU_FLUID_KERNEL,
-        "let base = i * (NEIGHBOR_CELLS + 1u);",
-        "CELLS_STRIDE",
-        abi::CELLS_STRIDE,
-    );
-    for (file, backend, source) in [
-        ("crates/mps-cuda/src/kernels.rs", "cuda", CUDA_KERNELS),
-        ("crates/mps-opencl/src/kernels.rs", "opencl", OPENCL_KERNELS),
-    ] {
-        assert_source_states(
-            file,
-            backend,
-            source,
-            &format!("#define NEIGHBOR_CELLS {}u", abi::NEIGHBOR_CELLS),
-            "NEIGHBOR_CELLS",
-            abi::NEIGHBOR_CELLS,
-        );
-        // The per-particle cell table is the 27 neighbours plus one pad word; a
-        // kernel that multiplied by 27 alone would read the pad as a cell slot.
-        assert_source_states(
-            file,
-            backend,
-            source,
-            "base = i * (NEIGHBOR_CELLS + 1u);",
-            "CELLS_STRIDE",
-            abi::CELLS_STRIDE,
-        );
-    }
-    // CANN names both numbers itself, so both are pinned.
-    assert_source_states(
-        "crates/mps-cann/kernels/fluid.c",
-        "cann",
-        CANN_FLUID_KERNEL,
-        &format!("#define MPS_NEIGHBOR_CELLS {}u", abi::NEIGHBOR_CELLS),
-        "NEIGHBOR_CELLS",
-        abi::NEIGHBOR_CELLS,
-    );
-    assert_source_states(
-        "crates/mps-cann/kernels/fluid.c",
-        "cann",
-        CANN_FLUID_KERNEL,
-        &format!("#define MPS_CELLS_STRIDE {}u", abi::CELLS_STRIDE),
-        "CELLS_STRIDE",
-        abi::CELLS_STRIDE,
-    );
-    assert_source_states(
-        "crates/mps-cann/kernels/fluid.c",
-        "cann",
-        CANN_FLUID_KERNEL,
-        "const uint32_t base = i * MPS_CELLS_STRIDE;",
-        "CELLS_STRIDE",
-        abi::CELLS_STRIDE,
-    );
-
-    // The fluid output is three `vec4` rows per particle; `FLUID_OUT_REALS` counts
-    // reals, so the row count is that divided by four.
-    assert_eq!(abi::FLUID_OUT_REALS % 4, 0);
-    let out_rows = abi::FLUID_OUT_REALS / 4;
-    assert_source_states(
-        "crates/mps-wgpu/src/fluid_kernel.rs",
-        "wgsl",
-        WGPU_FLUID_KERNEL,
-        &format!("const OUT_STRIDE: usize = {out_rows};"),
-        "FLUID_OUT_REALS / 4",
-        out_rows,
-    );
-    for (file, backend, source) in [
-        ("crates/mps-cuda/src/kernels.rs", "cuda", CUDA_KERNELS),
-        ("crates/mps-opencl/src/kernels.rs", "opencl", OPENCL_KERNELS),
-    ] {
-        assert_source_states(
-            file,
-            backend,
-            source,
-            &format!("base = i * {out_rows}u;"),
-            "FLUID_OUT_REALS / 4",
-            out_rows,
-        );
-    }
-    assert_source_states(
-        "crates/mps-cann/kernels/fluid.c",
-        "cann",
-        CANN_FLUID_KERNEL,
-        &format!("#define MPS_OUT_ROWS {out_rows}u"),
-        "FLUID_OUT_REALS / 4",
-        out_rows,
-    );
-    assert_source_states(
-        "crates/mps-cann/kernels/fluid.c",
-        "cann",
-        CANN_FLUID_KERNEL,
-        "const uint32_t base = i * MPS_OUT_ROWS;",
-        "FLUID_OUT_REALS / 4",
-        out_rows,
-    );
-
-    // The density buffer is one `vec4` per particle, i.e. four reals.
-    let rho_reals = abi::FLUID_RHO_REALS;
-    assert_source_states(
-        "crates/mps-wgpu/src/fluid_kernel.rs",
-        "wgsl",
-        WGPU_FLUID_KERNEL,
-        "rho_pres: array<vec4<f32>>;",
-        "FLUID_RHO_REALS",
-        rho_reals,
-    );
-    for (file, backend, source, marker) in [
-        (
-            "crates/mps-cuda/src/kernels.rs",
-            "cuda",
-            CUDA_KERNELS,
-            "Vec4 *__restrict__ rho_pres",
-        ),
-        (
-            "crates/mps-opencl/src/kernels.rs",
-            "opencl",
-            OPENCL_KERNELS,
-            "__global float4 *rho_pres",
-        ),
-    ] {
-        assert_source_states(file, backend, source, marker, "FLUID_RHO_REALS", rho_reals);
-    }
-    assert_source_states(
-        "crates/mps-cann/kernels/fluid.c",
-        "cann",
-        CANN_FLUID_KERNEL,
-        &format!("density[i * {rho_reals}u]"),
-        "FLUID_RHO_REALS",
-        rho_reals,
-    );
-
-    // The soft stage stores one `vec4` row per particle.
-    let soft_reals = abi::SOFT_POSITION_REALS;
-    for (file, backend, source, marker) in [
-        (
-            "crates/mps-cuda/src/kernels.rs",
-            "cuda",
-            CUDA_KERNELS,
-            "const Vec4 *__restrict__ positions,",
-        ),
-        (
-            "crates/mps-opencl/src/kernels.rs",
-            "opencl",
-            OPENCL_KERNELS,
-            "__global float4 *positions",
-        ),
-    ] {
-        assert_source_states(
-            file,
-            backend,
-            source,
-            marker,
-            "SOFT_POSITION_REALS",
-            soft_reals,
-        );
-    }
-
-    // The rigid stage stores six `vec4` rows per body and four per contact point.
-    for (file, backend, source) in [
-        ("crates/mps-cuda/src/kernels.rs", "cuda", CUDA_KERNELS),
-        ("crates/mps-opencl/src/kernels.rs", "opencl", OPENCL_KERNELS),
-    ] {
-        assert_source_states(
-            file,
-            backend,
-            source,
-            &format!("#define BODY_STRIDE {}u", abi::RIGID_BODY_ROWS),
-            "RIGID_BODY_ROWS",
-            abi::RIGID_BODY_ROWS,
-        );
-        assert_source_states(
-            file,
-            backend,
-            source,
-            &format!("#define POINT_GEO_STRIDE {}u", abi::RIGID_POINT_ROWS),
-            "RIGID_POINT_ROWS",
-            abi::RIGID_POINT_ROWS,
-        );
-    }
+    let policy = abi::MpsGpuPolicyV1::default();
+    let _: u32 = policy.allow_f32_on_f64;
+    let _: u32 = policy.host_real_bytes;
+    // The default is all-zero: `MODE_AUTO`, portable preference, and the
+    // reserved words clear.
+    assert_eq!(policy.mode, abi::MODE_AUTO);
+    assert_eq!(policy.reserved, 0);
 }

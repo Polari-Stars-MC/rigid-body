@@ -1004,11 +1004,8 @@ pub extern "C" fn soft_pipeline_set_gpu_threshold(world: *mut WorldHandle, min_e
 ///   usually lose to the CPU SIMD path.
 /// * `reject_virtual` — never select a virtualised adapter (VDI, remote desktop). On by
 ///   default: some of those drivers hang on compute dispatch.
-/// * `allow_f32_on_f64` — in an `f64` build, accept an `f32` device instead of preferring
-///   the `f64` CPU path. Off by default, and the switch a host has to set to reach a
-///   device at all on this build: every stock kernel is `f32`, so without it the probe
-///   answers `MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_PRECISION_MISMATCH` and the projection
-///   stays on the CPU.
+/// * `allow_f32_on_f64` — accepted for source compatibility and ignored: the
+///   loadable contract is `f64` end to end, so there is no precision to trade.
 ///
 /// The policy shapes the next probe, not a device already held: a pipeline that holds one
 /// keeps it until the policy goes `OFF`, the device is lost, or the process latches GPU

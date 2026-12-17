@@ -22,14 +22,11 @@ members = [
     "crates/mps-build-common",
     "crates/mps-bindgen-macro",
     # The loadable GPU stack: one type-only contract plus the dispatcher and the
-    # device backends. None of these is a dependency of the shipped libraries;
+    # single `f64` Vulkan backend. None of these is a dependency of the shipped libraries;
     # they are built next to them and opened at run time.
     "crates/mps-gpu-abi",
     "crates/mps-gpu",
-    "crates/mps-wgpu",
-    "crates/mps-cuda",
-    "crates/mps-cann",
-    "crates/mps-opencl",
+    "crates/mps-vulkan",
     "crates/xtask"
 ]
 # The vendored `rapier/` folder is its own Cargo workspace (the user's local
@@ -60,8 +57,13 @@ wide = "1.6"
 num-bigint = "0.4.6"
 num-traits = "0.2.19"
 libloading = "0.8.9"
-wgpu = { version = "29.0", default-features = false, features = ["std", "dx12", "metal", "gles", "vulkan", "wgsl"] }
-pollster = "0.4"
+# The shader compiler of the single device backend. It turns the WGSL string
+# literals of `mps-vulkan` into SPIR-V in process, so the tree carries no
+# `.wgsl`/`.spv` file and no C/C++ shader toolchain is required.
+naga = { version = "29", default-features = false, features = ["wgsl-in", "spv-out"] }
+# The Vulkan loader bindings. `ash` is the only graphics dependency in the
+# workspace, and only `mps-vulkan` names it.
+ash = { version = "0.38", default-features = false, features = ["loaded", "std"] }
 bytemuck = { version = "1", features = ["derive"] }
 
 # Profile settings only take effect at the workspace root.

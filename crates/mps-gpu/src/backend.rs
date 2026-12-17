@@ -36,32 +36,21 @@ use mps_gpu_abi as abi;
 /// the candidates are searched in.
 pub const ENV_BACKEND_LIB: &str = "MPS_GPU_BACKEND_LIB";
 
-/// Environment variable that orders (or restricts) the candidate backends by
-/// name, comma separated, e.g. `MPS_GPU_BACKEND=wgpu`.
+/// Environment variable that orders the candidate backends by name, comma
+/// separated, e.g. `MPS_GPU_BACKEND=vulkan`.
+///
+/// It orders; it does not restrict. A name it does not know is ignored and the
+/// remaining candidates still follow, which is the documented behaviour of the
+/// dispatcher (see `candidate_order`). Use [`ENV_BACKEND_LIB`] to pin one file.
 pub const ENV_BACKEND_ORDER: &str = "MPS_GPU_BACKEND";
 
 /// The candidates in default preference order, as `(short name, library stem)`.
 ///
-/// A dedicated accelerator before the portability layer, because when a machine
-/// has the vendor stack for one of these that path is the one the user meant, and
-/// it carries the strongest precision and determinism story of the four. OpenCL is
-/// last: it is what reaches hardware nobody else does (Kirin and Maleoon GPUs, old
-/// drivers), but it promises the least about float contraction.
-///
-/// The order is only a preference; the environment variable or an explicit
-/// selection overrides it.
-pub const CANDIDATES: [(&str, &str); 4] = [
-    // A dedicated accelerator first: when a machine has the vendor stack for one of
-    // these, that path is the one the user meant.
-    ("cann", abi::NAME_CANN),
-    ("cuda", abi::NAME_CUDA),
-    // Then the portability layer, which covers every GPU the vendor stacks do not:
-    // AMD on Windows, Intel, Apple.
-    ("wgpu", abi::NAME_WGPU),
-    // OpenCL last: the legacy fallback that covers Kirin/Maleoon and old drivers,
-    // at the cost of the weakest determinism story of the four.
-    ("opencl", abi::NAME_OPENCL),
-];
+/// There is exactly one candidate: the `f64` Vulkan backend. The list stays a
+/// list because the dispatcher, the environment variable and the selection
+/// symbol are all written against one, and because a future backend only has to
+/// add an entry here.
+pub const CANDIDATES: [(&str, &str); 1] = [("vulkan", abi::NAME_VULKAN)];
 
 /// Every function pointer a backend offers, resolved up front.
 struct EntryPoints {
@@ -72,7 +61,6 @@ struct EntryPoints {
     last_error: abi::LastErrorFn,
     fluid_step: abi::FluidStepFn,
     soft_step: abi::SoftStepFn,
-    rigid_step: abi::RigidStepFn,
     backend_name: abi::BackendNameFn,
 }
 
@@ -157,8 +145,8 @@ impl Backend {
     pub unsafe fn fluid_step(
         &self,
         device: abi::DeviceHandle,
-        step: *const abi::MpsFluidStepV1,
-        out: *mut abi::MpsFluidOutV1,
+        step: *const abi::MpsFluidStepV2,
+        out: *mut abi::MpsFluidOutV2,
     ) -> i32 {
         unsafe { (self.entries.fluid_step)(device, step, out) }
     }
@@ -172,25 +160,10 @@ impl Backend {
     pub unsafe fn soft_step(
         &self,
         device: abi::DeviceHandle,
-        step: *const abi::MpsSoftStepV1,
-        out: *mut abi::MpsSoftOutV1,
+        step: *const abi::MpsSoftStepV2,
+        out: *mut abi::MpsSoftOutV2,
     ) -> i32 {
         unsafe { (self.entries.soft_step)(device, step, out) }
-    }
-
-    /// Run the rigid contact relaxation.
-    ///
-    /// # Safety
-    ///
-    /// `device` must be a live handle and both structs pointer-valid with the
-    /// buffers they describe.
-    pub unsafe fn rigid_step(
-        &self,
-        device: abi::DeviceHandle,
-        step: *const abi::MpsRigidStepV1,
-        out: *mut abi::MpsRigidOutV1,
-    ) -> i32 {
-        unsafe { (self.entries.rigid_step)(device, step, out) }
     }
 }
 
@@ -365,7 +338,6 @@ unsafe fn resolve(library: &libloading::Library) -> Result<EntryPoints, String> 
         last_error: required!(abi::LastErrorFn, abi::SYM_LAST_ERROR),
         fluid_step: required!(abi::FluidStepFn, abi::SYM_FLUID_STEP),
         soft_step: required!(abi::SoftStepFn, abi::SYM_SOFT_STEP),
-        rigid_step: required!(abi::RigidStepFn, abi::SYM_RIGID_STEP),
         backend_name: required!(abi::BackendNameFn, abi::SYM_BACKEND_NAME),
     })
 }

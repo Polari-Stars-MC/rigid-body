@@ -1,0 +1,22 @@
+[package]
+name = "mps-vulkan"
+version.workspace = true
+edition.workspace = true
+description = "Vulkan (ash) f64 compute backend for the mps particle and soft-body stages."
+
+[lib]
+# `cdylib` only: the host opens this library at run time. Building it as an
+# `rlib` as well would tempt a static link back in, which is exactly what the
+# loadable design removes.
+crate-type = ["cdylib"]
+
+[dependencies]
+mps-gpu-abi = { path = "../mps-gpu-abi" }
+ash = { workspace = true }
+# The shader compiler. The WGSL kernels stay as Rust string literals, so the
+# repository carries no `.wgsl`, `.glsl` or `.spv` file, and no C/C++ shader
+# toolchain is needed. SPIR-V is produced once, when a stage is first built.
+# `wgsl-in` parses the sources and `spv-out` writes the words the driver takes;
+# naga enables neither by default.
+naga = { workspace = true }
+bytemuck = { workspace = true }
