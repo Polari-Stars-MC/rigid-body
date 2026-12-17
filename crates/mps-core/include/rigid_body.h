@@ -12040,12 +12040,15 @@ struct Bool world_get_clear_user_torque_after_step(const struct WorldHandle *wor
 struct Bool world_double_buffer_create(struct WorldHandle *world, uint64_t ring_bytes);
 
 /**
- * Refresh the read region and return its base address, or 0 on failure.
- *
- * The returned pointer starts with the 128-byte read header; all section
- * offsets in the header are relative to this pointer.
+ * Refresh the read region with one frame of world data.
  */
-uint64_t world_read_data(struct WorldHandle *world);
+struct Bool world_double_buffer_refresh_read(struct WorldHandle *world);
+
+/**
+ * Address of the read region, or 0 when none was created. The returned
+ * pointer starts with the 128-byte read header.
+ */
+uint64_t world_double_buffer_read_address(const struct WorldHandle *world);
 
 /**
  * Address of the writable command region.

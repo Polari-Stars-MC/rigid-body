@@ -12,6 +12,11 @@ mod tests {
         unsafe { base.add(offset).cast::<u64>().read_unaligned() }
     }
 
+    fn read_data(world: *mut mps_core::rapier::ffi::WorldHandle) -> *const u8 {
+        assert_eq!(world_double_buffer_refresh_read(world), Bool::TRUE);
+        world_double_buffer_read_address(world) as *const u8
+    }
+
     #[test]
     fn integration_parameters_and_body_batch_updates_work() {
         let world = world_create(Vec3 {
@@ -457,7 +462,7 @@ mod tests {
         assert!(!world.is_null());
         assert_eq!(world_double_buffer_create(world, 4096), Bool::TRUE);
 
-        let read = world_read_data(world) as *const u8;
+        let read = read_data(world);
         assert_ne!(read as u64, 0);
         assert_eq!(u32_at(read, 0), 0x4d505352);
         assert_eq!(u32_at(read, 4), 1);
@@ -485,7 +490,7 @@ mod tests {
                 world, body,
             ));
         }
-        let read = world_read_data(world) as *const u8;
+        let read = read_data(world);
         assert_eq!(u32_at(read, 40), 32);
         assert_eq!(u64_at(read, 32), 4096);
         assert_eq!(u64_at(read, 16), 128 + 32 * 192 + 8 * 176 + 4 * 160 + 4096);
@@ -497,7 +502,7 @@ mod tests {
                 Bool::TRUE
             );
         }
-        let read = world_read_data(world) as *const u8;
+        let read = read_data(world);
         assert_eq!(u32_at(read, 40), 16);
         assert_eq!(u64_at(read, 16), 128 + 16 * 192 + 8 * 176 + 4 * 160 + 4096);
 
@@ -505,7 +510,7 @@ mod tests {
         for handle in handles.drain(..) {
             mps_core::rapier::rigid_body::world_remove_rigid_body(world, handle, Bool::TRUE);
         }
-        let read = world_read_data(world) as *const u8;
+        let read = read_data(world);
         assert_eq!(u32_at(read, 40), 8);
         assert_eq!(u64_at(read, 16), 128 + MIN_DATA + 4096);
         world_destroy(world);
@@ -531,7 +536,7 @@ mod tests {
         assert_ne!(handle, 0);
 
         world_step(world, 1.0 / 60.0);
-        let read = world_read_data(world) as *const u8;
+        let read = read_data(world);
         assert_ne!(read as u64, 0);
         // Body hot starts at region offset 0: x, y, z.
         let x = unsafe { read.cast::<f64>().read_unaligned() };
@@ -550,7 +555,7 @@ mod tests {
 
         // Nothing cold changed: the next frame must clear the update flag.
         world_step(world, 1.0 / 60.0);
-        let read = world_read_data(world) as *const u8;
+        let read = read_data(world);
         let updated = unsafe { *read.add(body_cold) };
         assert_eq!(updated, 0, "unchanged cold data must not be marked updated");
 
@@ -642,7 +647,7 @@ mod tests {
 
         world_step(world, 1.0 / 60.0);
 
-        let read = world_read_data(world) as *const u8;
+        let read = read_data(world);
         let body_hot = u64_at(read, 56) as usize;
         let collider_hot = u64_at(read, 64) as usize;
         let body_cold = u64_at(read, 72) as usize;
@@ -695,7 +700,7 @@ mod tests {
         assert_eq!(u32_at(read, collider_cold + 64) & 1, 0, "not sensor");
 
         // No world change: next refresh must clear both cold flags.
-        let read = world_read_data(world) as *const u8;
+        let read = read_data(world);
         assert_eq!(unsafe { *read.add(body_cold) }, 0);
         assert_eq!(unsafe { *read.add(collider_cold) }, 0);
 

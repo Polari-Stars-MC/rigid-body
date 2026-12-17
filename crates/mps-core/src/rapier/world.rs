@@ -2700,23 +2700,32 @@ pub extern "C" fn world_double_buffer_create(world: *mut WorldHandle, ring_bytes
     })
 }
 
-/// Refresh the read region and return its base address, or 0 on failure.
-///
-/// The returned pointer starts with the 128-byte read header; all section
-/// offsets in the header are relative to this pointer.
+/// Refresh the read region with one frame of world data.
 #[unsafe(no_mangle)]
-pub extern "C" fn world_read_data(world: *mut WorldHandle) -> u64 {
-    ffi_guard(0, || {
+pub extern "C" fn world_double_buffer_refresh_read(world: *mut WorldHandle) -> Bool {
+    ffi_guard(Bool::FALSE, || {
         let Some(world) = (unsafe { world.as_mut() }) else {
             set_error(ERR_NULL_POINTER, "world is null");
-            return 0;
+            return Bool::FALSE;
         };
         if world.inner.double_buffer.is_none() {
             set_error(ERR_INVALID_ARGUMENT, "double buffer was not created");
-            return 0;
+            return Bool::FALSE;
         }
         world.inner.refresh_double_buffer_read();
         clear_error();
+        Bool::TRUE
+    })
+}
+
+/// Address of the read region, or 0 when none was created. The returned
+/// pointer starts with the 128-byte read header.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_double_buffer_read_address(world: *const WorldHandle) -> u64 {
+    ffi_guard(0, || {
+        let Some(world) = (unsafe { world.as_ref() }) else {
+            return 0;
+        };
         world
             .inner
             .double_buffer
