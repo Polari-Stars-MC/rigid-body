@@ -480,6 +480,7 @@ mod tests {
                 world, body,
             ));
         }
+        assert_eq!(world_double_buffer_refresh_read(world), Bool::TRUE);
         assert_eq!(world_double_buffer_body_capacity(world), 32);
         assert_eq!(world_double_buffer_ring_size(world), 4096);
         assert_eq!(
@@ -494,6 +495,7 @@ mod tests {
                 Bool::TRUE
             );
         }
+        assert_eq!(world_double_buffer_refresh_read(world), Bool::TRUE);
         assert_eq!(world_double_buffer_body_capacity(world), 16);
         assert_eq!(
             world_double_buffer_size(world),
