@@ -31,6 +31,10 @@
 //!   `f64`. With no device, each test asserts that the device path did *not* run,
 //!   that the reason code names a real condition, and that the CPU fallback is
 //!   the reference, bit for bit.
+//! * `emu64`: the `f64`-on-three-`f32`-limbs arithmetic (`mps-emu64`) the Ascend
+//!   kernels transliterate, compared with `f64` itself. It needs no device, which
+//!   is the point: with no Ascend hardware in reach, the mirror of the reference
+//!   arithmetic is the evidence the CANN backend has.
 //!
 //! `mps-vulkan` is `cdylib`-only, so nothing here links it. Where a private
 //! function or a kernel source has to agree with the contract, the mirror reads
@@ -43,6 +47,9 @@ pub mod backend;
 pub mod device;
 // End to end through the dispatcher, when a backend library is present.
 pub mod device_parity;
+// Mirror of `mps-emu64/src/lib.rs`: the `f64` on three `f32` limbs the Ascend
+// kernels transliterate, compared with `f64` itself rather than with a device.
+pub mod emu64;
 pub mod loader_contract;
 
 /// Strip comments from Rust- or C-like source text, keeping string literals.

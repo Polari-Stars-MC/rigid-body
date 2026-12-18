@@ -1,0 +1,27 @@
+[package]
+name = "mps-cann"
+version.workspace = true
+edition.workspace = true
+description = "Ascend NPU (CANN / AscendCL) backend for the mps particle and soft-body stages."
+
+[lib]
+# `cdylib` only, for the same reason as `mps-wgpu` and `mps-cuda`: the host opens
+# it at run time, and nothing links it statically.
+crate-type = ["cdylib"]
+
+[dependencies]
+mps-gpu-abi = { path = "../mps-gpu-abi" }
+# The device has no `f64`, so every `f64` the ABI hands over is split into three
+# `f32` limbs before an upload and joined back after a read-back. The arithmetic
+# the kernels transliterate lives there; this crate only moves the limbs.
+mps-emu64 = { path = "../mps-emu64" }
+# The CANN runtime is opened at run time, not linked, so building this crate needs
+# no toolkit and the library stays loadable on a machine without one (it then
+# answers `STATUS_BACKEND_UNAVAILABLE`).
+libloading = { workspace = true }
+
+[lints.rust]
+# `build.rs` sets this cfg when no CANN toolchain was found, which is the state of
+# every machine without an Ascend install. Declaring it here keeps `-D warnings`
+# clean on exactly those machines.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(no_cann_toolkit)"] }

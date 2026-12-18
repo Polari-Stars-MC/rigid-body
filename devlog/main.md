@@ -16,6 +16,7 @@
 
 # Logs
 
+- [2026-12-18_12-01-02.md](logs/2026-12-18_12-01-02.md) — restore Ascend NPU acceleration on the f64 contract with three f32 limbs
 - [2026-12-16_22-05-09.md](logs/2026-12-16_22-05-09.md) — replace large retired Cosmos shells with compact handle shells and add GPU mirror guards
 - [2026-12-16_20-40-13.md](logs/2026-12-16_20-40-13.md) — complete exact domain separation, framed arena authority, velocity rebasing, handle quarantine and JNI ledger checks
 - [2026-12-16_15-20-43.md](logs/2026-12-16_15-20-43.md) — repair formula, force-queue, frame, JNI and lifecycle contracts through parallel audits and reviewed implementation
@@ -251,3 +252,4 @@ log: 2026-12-16 15:20:43 - [Repair formula, force-queue, frame, JNI and lifecycl
 log: 2026-12-16 20:40:13 - [Complete exact domain separation, framed arena authority, velocity rebasing, handle quarantine and JNI ledger checks](logs/2026-12-16_20-40-13.md).
 log: 2026-12-16 22:05:09 - [Replace large retired Cosmos shells with compact handle shells and add GPU mirror guards](logs/2026-12-16_22-05-09.md).
 log: 2026-12-18 02:55:52 - [Replace the four f32 GPU backends with one f64 Vulkan backend](logs/2026-12-18_02-55-52.md).
+log: 2026-12-18 12:01:02 - [Restore Ascend NPU acceleration on the f64 contract with three f32 limbs](logs/2026-12-18_12-01-02.md).

@@ -54,6 +54,8 @@ pub const ABI_VERSION: u32 = 2;
 pub const NAME_DISPATCHER: &str = "mps-gpu";
 /// The Vulkan backend's library name stem.
 pub const NAME_VULKAN: &str = "mps-vulkan";
+/// The Ascend NPU backend's library name stem (CANN / AscendCL).
+pub const NAME_CANN: &str = "mps-cann";
 
 // ── Status codes ────────────────────────────────────────────────────────────
 //

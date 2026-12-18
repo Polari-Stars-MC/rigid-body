@@ -46,11 +46,12 @@ pub const ENV_BACKEND_ORDER: &str = "MPS_GPU_BACKEND";
 
 /// The candidates in default preference order, as `(short name, library stem)`.
 ///
-/// There is exactly one candidate: the `f64` Vulkan backend. The list stays a
-/// list because the dispatcher, the environment variable and the selection
-/// symbol are all written against one, and because a future backend only has to
-/// add an entry here.
-pub const CANDIDATES: [(&str, &str); 1] = [("vulkan", abi::NAME_VULKAN)];
+/// CANN comes first so an Ascend machine uses the NPU by default; its `f64` is
+/// emulated by three `f32` limbs, which still runs the same workload far faster
+/// than the `f32`-only hardware it replaces. Vulkan follows as the native-`f64`
+/// path, and `MPS_GPU_BACKEND=vulkan,cann` prefers it on a machine that carries
+/// both.
+pub const CANDIDATES: [(&str, &str); 2] = [("cann", abi::NAME_CANN), ("vulkan", abi::NAME_VULKAN)];
 
 /// Every function pointer a backend offers, resolved up front.
 struct EntryPoints {

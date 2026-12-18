@@ -5,6 +5,7 @@
 //!
 //! ```text
 //! mps-core --dlopen--> mps-gpu (this library) --dlopen--> mps-vulkan
+//!                                              \---------> mps-cann
 //! ```
 //!
 //! The host knows nothing about adapters, drivers or graphics APIs. It opens
@@ -25,8 +26,8 @@
 //! 1. An explicit selection (`mps_gpu_select_backend_v1`) wins: a candidate name
 //!    or a path to one library.
 //! 2. Otherwise `MPS_GPU_BACKEND` (names, comma separated) orders the
-//!    candidates, then the default order, which holds the single `f64` Vulkan
-//!    backend.
+//!    candidates, then the default order: `cann` (Ascend NPU, `f64` emulated by
+//!    three `f32` limbs) before `vulkan` (native `f64`).
 //! 3. Each candidate is tried in turn; a library that will not load, or a probe
 //!    that reports no usable adapter, moves on to the next one.
 //!

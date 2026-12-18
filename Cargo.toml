@@ -27,6 +27,11 @@ members = [
     "crates/mps-gpu-abi",
     "crates/mps-gpu",
     "crates/mps-vulkan",
+    # The f64 emulated by three f32 limbs: the arithmetic the Ascend kernels
+    # transliterate, proven against `f64` by the mirror tests.
+    "crates/mps-emu64",
+    # The Ascend NPU backend (CANN / AscendCL), restored on the f64 contract.
+    "crates/mps-cann",
     "crates/xtask"
 ]
 # The vendored `rapier/` folder is its own Cargo workspace (the user's local

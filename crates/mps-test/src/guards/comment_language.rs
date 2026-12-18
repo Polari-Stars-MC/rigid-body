@@ -100,6 +100,11 @@ mod tests {
             data: 0,
         },
         Baseline {
+            path: "crates/mps-cann",
+            prose: 0,
+            data: 0,
+        },
+        Baseline {
             path: "crates/mps-core",
             prose: 0,
             data: 0,
@@ -110,6 +115,11 @@ mod tests {
         // archives and recording streams and must be language-neutral.
         Baseline {
             path: "crates/mps-cosmos",
+            prose: 0,
+            data: 0,
+        },
+        Baseline {
+            path: "crates/mps-emu64",
             prose: 0,
             data: 0,
         },

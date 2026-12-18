@@ -77,6 +77,23 @@ to v2. The design is recorded in `devlog/reports/2026-12-18_gpu-f64-vulkan.md`.
 - [x] G6.1 Rewrite the GPU mirror for the single backend and v2 (34 tests green, with and without a device).
 - [x] G6.2 Refresh the generated metrics (`dump-metrics`, `readme-metrics`) and the `devlog/main.md` log entry after the full test run. Full mirror: 2,808 passed / 0 failed / 22 ignored; generated `TEST_COUNT` is 2,832 and the workspace crate count is 16.
 
+### NPU availability on the f64 contract — 2026-12-18
+
+The user asked for NPU/accelerator availability after the f64 convergence. Decisions taken: Intel NPU
+(OpenVINO) is excluded outright — its plugin runs compiled graphs, not arbitrary kernels; Intel GPUs
+stay covered by `mps-vulkan` (verified: the machine's UHD 630 enumerates as a Vulkan device with
+`shaderFloat64`); the Ascend path is restored and emulates f64 with three `f32` limbs (about 72
+significant bits, so the parity tolerance stays `1e-12`). There is no Ascend hardware in this
+environment, so acceptance is compile-time and contract-level, and the emulation arithmetic is
+proven by a Rust reference that the mirror tests against `f64`.
+
+- [x] N1 Add a tested `mps-emu64` reference: `f64` <-> three `f32` limbs (split/combine) and the error-free add/mul/div/sqrt the kernels transliterate. Against an exact rational oracle the worst relative error is `2.5e-22` (about 72 bits); split/combine is bit-exact in `2^-97..2^127`.
+- [x] N2 Port the recovered `mps-cann` to ABI v2: f64 stage structs, no rigid stage, `PRECISION_F64`, driver text naming the three-limb emulation, and plane-based buffers. An input at or above `f32::MAX` is refused with `STATUS_INVALID_ARGUMENT` instead of being clamped.
+- [x] N3 Rewrite the Ascend C kernels (`fluid.c`, `soft.c`) for the three-limb type and delete the rigid kernel; `tf64.h` was cross-checked bit for bit against the Rust reference on 120 vectors x 9 operations.
+- [x] N4 Put `cann` back in the dispatcher candidate list ahead of `vulkan` (so an Ascend machine uses the NPU by default; `MPS_GPU_BACKEND=vulkan,cann` prefers the native-f64 GPU) and keep the reason mapping intact.
+- [x] N5 Restore the CANN mirror surface through the dispatcher/contract tests and add 16 emulation parity tests; the guards cover the new crate and the second candidate.
+- [x] N6 Update the READMEs, the reason tables, the design note and the generated metrics. Full mirror: 2,824 passed / 0 failed / 22 ignored; generated `TEST_COUNT` is 2,848 and the workspace crate count is 18.
+
 ### P0 — Close force-coordinate correctness gaps
 
 - [x] P0.1 **Preserve precision through force construction.** The frame-aware gravity path keeps endpoint frame tags, validates resolvability, and uses the sector-lattice separation before rounding. Mirror coverage checks both directions at `±1.25 m`, celestial and n-body terms, same-frame behavior, rotated probe basis, and the `CosmosWorld::step` wiring.

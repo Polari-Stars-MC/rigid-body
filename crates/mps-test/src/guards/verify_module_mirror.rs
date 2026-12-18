@@ -22,8 +22,8 @@
 //! gpu/     == every module of the dispatcher `mps-gpu` has a mirror file
 //!             gpu/<name>.rs whose source references mps-gpu/src/<name>.rs.
 //!             Tests with no single production module are listed as extras.
-//!             `mps-vulkan` is the only backend; its modules are private to a
-//!             `cdylib` and are covered by the contract tests inside
+//!             `mps-vulkan` and `mps-cann` are the device backends; their
+//!             modules are private to a `cdylib` and are covered by the contract tests inside
 //!             `crates/mps-test/src/gpu/` itself (see the GPU test below).
 //! ```
 //!
@@ -484,10 +484,19 @@ mod tests {
     ///   abi_contract    the version-2 `mps-gpu-abi` numbers the backend must agree on
     ///   device          the host's API/class/precision mapping over those numbers
     ///   device_parity   end-to-end host -> dispatcher -> device -> host parity
+    ///   emu64           `mps-emu64`, the f64-on-three-f32-limbs reference the
+    ///                   Ascend kernels transliterate: a sibling crate of the
+    ///                   stack, not a module of `mps-gpu`
     ///   loader_contract the host-side loader and registration entries
     #[test]
     fn gpu_submodules_mirror_the_gpu_crates() {
-        const EXTRAS: &[&str] = &["abi_contract", "device", "device_parity", "loader_contract"];
+        const EXTRAS: &[&str] = &[
+            "abi_contract",
+            "device",
+            "device_parity",
+            "emu64",
+            "loader_contract",
+        ];
         check_gpu_mirror("mps-test/src/gpu", &["mps-gpu/src"], EXTRAS);
     }
 

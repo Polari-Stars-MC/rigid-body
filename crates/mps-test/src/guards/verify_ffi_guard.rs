@@ -413,7 +413,11 @@ mod tests {
         // in `DEVICE_SYMBOLS`. `mps-gpu` is the dispatcher: it exports those same
         // eleven on behalf of the backend it selected, plus the two
         // `DISPATCHER_SYMBOLS`, so its scan finds thirteen.
-        const CRATES: &[(&str, usize)] = &[("mps-gpu/src", 13), ("mps-vulkan/src", 11)];
+        const CRATES: &[(&str, usize)] = &[
+            ("mps-gpu/src", 13),
+            ("mps-vulkan/src", 11),
+            ("mps-cann/src", 11),
+        ];
         let mut offenders = Vec::new();
         let mut checked = 0usize;
         for (subdir, expected) in CRATES {

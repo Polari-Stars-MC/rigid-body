@@ -38,13 +38,14 @@ use mps_gpu_abi as abi;
 
 // ── Version and symbols ──────────────────────────────────────────────────────
 
-/// The contract is version 2, the `f64` contract, and it is named by exactly one
-/// backend stem.
+/// The contract is version 2, the `f64` contract, and it is named by the two
+/// backend stems the dispatcher searches for.
 #[test]
-fn the_contract_is_version_two_and_names_one_backend() {
+fn the_contract_is_version_two_and_names_both_backends() {
     assert_eq!(abi::ABI_VERSION, 2);
     assert_eq!(abi::NAME_DISPATCHER, "mps-gpu");
     assert_eq!(abi::NAME_VULKAN, "mps-vulkan");
+    assert_eq!(abi::NAME_CANN, "mps-cann");
 
     // Version 2 removed the rigid contact symbol and suffixed the two remaining
     // stage entries. A stale v1 library is refused by the version check, so the

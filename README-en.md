@@ -2,7 +2,7 @@
 
 **mps** is both metres per second and Motion Physics System: a Rust workspace physics engine that runs double-precision rigid-body simulation and puts the world, bodies, collision, queries, events and the whole space domain behind a stable **C ABI**. A JVM host reaches it through the JNI cdylib (`libmps`) or through FFM; Rapier types never cross the boundary.
 
-- Version **0.1.4**, edition 2024, **16 crates**, roughly 200k lines of Rust.
+- Version **0.1.4**, edition 2024, **18 crates**, roughly 200k lines of Rust.
 - Exactly two public surfaces: the generated C headers (`rigid_body.h`, `cosmos.h`, plus the optional `mps_unsafe.h` for a host that reaches the arenas through `sun.misc.Unsafe`) and the Java class `org.polaris2023.mps.MPSNative`.
 - `rapier/` is a vendored Rapier fork with its own workspace, pulled in as a path dependency.
 
@@ -30,7 +30,7 @@ In long orbits, spaceflight and n-body work, f32 drift is not acceptable. Precis
 | `mps-bindgen-macro` | `#[java_struct]` / `#[java_enum]` markers that `gen-java` scans | Generates no runtime code |
 | `xtask` | The acceptance gate and generators (`verify` / `dump-metrics` / `readme-metrics` / `gen-java` / `web-audit`) | — |
 
-The loadable GPU stack: one type-only contract, one dispatcher and one f64 device backend. None of
+The loadable GPU stack: one type-only contract, one dispatcher and two device backends. None of
 these is a dependency of the shipped libraries — they are built next to them and opened at run time
 (`mps-core` → `mps-gpu` → a device backend), so a machine without a usable GPU still runs the whole
 engine on the CPU.
@@ -40,6 +40,7 @@ engine on the CPU.
 | `mps-gpu-abi` | The C contract of that stack: symbol names, the versioned structs, the device-symbol list | No device code, no dispatcher |
 | `mps-gpu` | The dispatcher: the one library the host opens, forwarding to whichever backend exists | Does no device work itself |
 | `mps-vulkan` | The only device backend: Vulkan through `ash`, kernels in f64, WGSL compiled to SPIR-V in process | No rapier types, no f32 path |
+| `mps-cann` | The Huawei Ascend NPU backend (CANN / AscendCL): f64 emulated by three `f32` limbs, ranked before Vulkan | No rapier types; no kernel binary without the Ascend toolchain |
 
 Dependencies are strictly one-way: `mps-formula` / `mps-mode-abi` / `mps-arena` ← `mps-core` / `mps-cosmos` ← `mps-jni` / `mps-ffm` / `mps-test` / `mps-web`. `mps-cosmos` must never depend on `mps-core`; the arena protocol belongs to neither, which is why it lives in `mps-arena`.
 
@@ -50,8 +51,8 @@ The numbers come from `cargo run -p xtask -- dump-metrics` (output: `crates/mps-
 <!-- metrics:begin -->
 | Metric | Value |
 | --- | --- |
-| Workspace crates | 16 |
-| Tests (`mps-test`, mirroring every crate) | 2832 |
+| Workspace crates | 18 |
+| Tests (`mps-test`, mirroring every crate) | 2848 |
 | `mps-formula` submodules (disciplines + scientists) / public functions | 147 / 979 |
 | `mps-core` C exports (`pub extern "C"`) | 1142 |
 | `mps-cosmos` C exports (`cosmos_*`) | 156 |
@@ -1664,10 +1665,10 @@ if (fluidGetBackend(world, fluid, backend.address())) {
 | 11 | A GPU library is loaded but this backend cannot run here (no driver, no CUDA runtime) |
 
 The GPU itself is a loadable library, not a build-time feature: `mps` links no
-graphics stack at all. `mps-gpu` is the dispatcher, and it opens the single
-backend `mps-vulkan` (Vulkan through `ash`, kernels in f64) from the directory
-next to the engine or from `MPS_GPU_LIB`. `MPS_GPU_BACKEND` only orders the
-candidates, and there is exactly one. Put the library there and a step can use
+graphics stack at all. `mps-gpu` is the dispatcher, and it tries `mps-cann`
+(Ascend NPU, f64 emulated by three f32 limbs) before `mps-vulkan` (Vulkan through
+`ash`, native f64), from the directory next to the engine or from `MPS_GPU_LIB`.
+`MPS_GPU_BACKEND` orders the candidates, so `vulkan,cann` prefers the GPU. Put the library there and a step can use
 the device; leave it out and every step stays on the CPU with `reason = 10` — the
 same binary, no rebuild. An adapter without `shaderFloat64` reports `reason = 5`,
 because contract v2 no longer accepts an f32 device. A JVM that keeps the library

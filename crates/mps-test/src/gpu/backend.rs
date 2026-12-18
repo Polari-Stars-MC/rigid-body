@@ -7,9 +7,10 @@
 //! pure decisions a caller can observe - the platform file names and the
 //! candidate order - so the behaviour is pinned without loading a library.
 //!
-//! There is one candidate in version 2: the `f64` Vulkan backend. The candidate
-//! list stays a list because the dispatcher, `MPS_GPU_BACKEND` and the selection
-//! symbol are all written against one, not because a second backend is expected.
+//! Version 2 carries two candidates: `cann`, the Ascend NPU path that emulates
+//! `f64` with three `f32` limbs, and `vulkan`, which computes `f64` natively. The
+//! NPU comes first so an Ascend machine uses it by default; naming `vulkan` in
+//! `MPS_GPU_BACKEND` moves the native path in front.
 
 use std::ffi::OsString;
 use std::sync::Mutex;
@@ -26,7 +27,7 @@ const ENV_BACKEND_LIB: &str = "MPS_GPU_BACKEND_LIB";
 const ENV_BACKEND_ORDER: &str = "MPS_GPU_BACKEND";
 
 /// The mirror of the dispatcher's own candidate table.
-const CANDIDATES: [(&str, &str); 1] = [("vulkan", abi::NAME_VULKAN)];
+const CANDIDATES: [(&str, &str); 2] = [("cann", abi::NAME_CANN), ("vulkan", abi::NAME_VULKAN)];
 
 /// Mirror of `library_file_names` from `mps-gpu/src/backend.rs`.
 ///
@@ -117,35 +118,54 @@ impl Drop for EnvGuard {
     }
 }
 
-/// The single candidate, in the dispatcher's preference order, paired with the
-/// ABI constant that names its library stem.
+/// The two candidates, in the dispatcher's preference order, paired with the ABI
+/// constants that name their library stems.
 #[test]
-fn the_dispatcher_offers_the_single_vulkan_candidate() {
+fn the_dispatcher_offers_cann_then_vulkan() {
     let source = code_only(BACKEND_SOURCE);
-    let header = "pub const CANDIDATES: [(&str, &str); 1] = [";
+    let declaration = "pub const CANDIDATES: [(&str, &str); 2]";
     let start = source
-        .find(header)
-        .expect("the dispatcher CANDIDATES table is no longer a one-entry table");
+        .find(declaration)
+        .expect("the dispatcher CANDIDATES table is no longer a two-entry table");
     let rest = &source[start..];
-    let end = rest
+    // `rustfmt` may put the array on the next line, so the search skips to the
+    // first `[` after the `=` instead of matching one exact line layout.
+    let equals = rest
+        .find('=')
+        .expect("the CANDIDATES declaration has no initialiser");
+    let after = &rest[equals + 1..];
+    let open = after
+        .find('[')
+        .expect("the CANDIDATES initialiser is not an array");
+    let body = &after[open..];
+    let end = body
         .find("];")
         .expect("the dispatcher CANDIDATES table is unclosed");
-    let table = &rest[..end];
+    let table = &body[..end];
     assert_eq!(
         table.matches("(\"").count(),
-        1,
-        "the table must hold exactly one candidate: the f64 Vulkan backend"
+        2,
+        "the table must hold exactly two candidates: Vulkan and the Ascend NPU"
     );
+    let cann = table
+        .find("(\"cann\", abi::NAME_CANN)")
+        .expect("the table must name `cann` through `abi::NAME_CANN`");
+    let vulkan = table
+        .find("(\"vulkan\", abi::NAME_VULKAN)")
+        .expect("the table must name `vulkan` through `abi::NAME_VULKAN`");
     assert!(
-        table.contains("(\"vulkan\", abi::NAME_VULKAN)"),
-        "the one candidate must be `vulkan` named by `abi::NAME_VULKAN`"
+        cann < vulkan,
+        "the Ascend NPU has to precede the GPU path so an Ascend machine uses it"
     );
-    assert_eq!(CANDIDATES, [("vulkan", abi::NAME_VULKAN)]);
+    assert_eq!(
+        CANDIDATES,
+        [("cann", abi::NAME_CANN), ("vulkan", abi::NAME_VULKAN)]
+    );
 
     // The other backend stems are gone from the ABI, so a reference here would
     // not compile; pinning the absence keeps the stale test from being pasted
     // back with a renamed constant.
-    for stale in ["NAME_WGPU", "NAME_CUDA", "NAME_CANN", "NAME_OPENCL"] {
+    for stale in ["NAME_WGPU", "NAME_CUDA", "NAME_OPENCL"] {
         assert!(
             !source.contains(stale),
             "the dispatcher still names the removed backend stem `{stale}`"
@@ -160,7 +180,6 @@ fn the_dispatcher_offers_the_single_vulkan_candidate() {
 /// library on half of the deployments.
 #[test]
 fn the_two_library_spellings_are_accepted() {
-    let [hyphenated, underscore] = library_file_names(abi::NAME_VULKAN);
     let (prefix, suffix) = if cfg!(target_os = "windows") {
         ("", ".dll")
     } else if cfg!(target_os = "macos") || cfg!(target_os = "ios") {
@@ -168,12 +187,18 @@ fn the_two_library_spellings_are_accepted() {
     } else {
         ("lib", ".so")
     };
-    assert_eq!(hyphenated, format!("{prefix}mps-vulkan{suffix}"));
-    assert_eq!(underscore, format!("{prefix}mps_vulkan{suffix}"));
-    assert_ne!(
-        hyphenated, underscore,
-        "the stem must contain a hyphen, or the two spellings would be the same file"
-    );
+    for stem in [abi::NAME_VULKAN, abi::NAME_CANN] {
+        let [hyphenated, underscore] = library_file_names(stem);
+        assert_eq!(hyphenated, format!("{prefix}{stem}{suffix}"));
+        assert_eq!(
+            underscore,
+            format!("{prefix}{}{suffix}", stem.replace('-', "_"))
+        );
+        assert_ne!(
+            hyphenated, underscore,
+            "the stem must contain a hyphen, or the two spellings would be the same file"
+        );
+    }
 
     // The dispatcher builds the second name by replacing the hyphens, and does
     // not keep a hand-written copy of either spelling.
@@ -184,26 +209,48 @@ fn the_two_library_spellings_are_accepted() {
     );
 }
 
-/// The candidate order stays a one-entry list whatever the environment says.
+/// The default order is CANN before Vulkan, and a name in the environment moves
+/// that candidate to the front without dropping or duplicating the other one.
 ///
 /// An unknown name is ignored rather than added: a deployment that names a
 /// backend this build does not know would otherwise lose the GPU entirely.
 #[test]
-fn the_candidate_order_stays_one_entry_with_the_environment_variable() {
-    let expected = vec![("vulkan".to_string(), abi::NAME_VULKAN.to_string())];
-    assert_eq!(candidate_order_with(None), expected);
+fn the_candidate_order_puts_the_named_candidate_first() {
+    let npu_first = vec![
+        ("cann".to_string(), abi::NAME_CANN.to_string()),
+        ("vulkan".to_string(), abi::NAME_VULKAN.to_string()),
+    ];
+    let gpu_first = vec![
+        ("vulkan".to_string(), abi::NAME_VULKAN.to_string()),
+        ("cann".to_string(), abi::NAME_CANN.to_string()),
+    ];
+    assert_eq!(candidate_order_with(None), npu_first);
+    for spec in [
+        "cann",
+        "CANN",
+        " cann ",
+        "cann,vulkan",
+        "cann,cann",
+        "",
+        "cuda,opencl",
+    ] {
+        assert_eq!(
+            candidate_order_with(Some(spec)),
+            npu_first,
+            "MPS_GPU_BACKEND={spec:?} must keep the NPU first"
+        );
+    }
     for spec in [
         "vulkan",
         "VULKAN",
         " vulkan ",
-        "cuda,opencl",
-        "",
+        "vulkan,cann",
         "vulkan,vulkan",
     ] {
         assert_eq!(
             candidate_order_with(Some(spec)),
-            expected,
-            "MPS_GPU_BACKEND={spec:?} must still order the one known candidate"
+            gpu_first,
+            "MPS_GPU_BACKEND={spec:?} must put the GPU first"
         );
     }
 
@@ -214,22 +261,22 @@ fn the_candidate_order_stays_one_entry_with_the_environment_variable() {
         let _guard = EnvGuard::set("vulkan");
         assert_eq!(
             candidate_order(),
-            expected,
-            "the variable must not duplicate or reorder the one candidate"
+            gpu_first,
+            "the variable must move the named backend in front"
         );
     }
     {
         let _guard = EnvGuard::set("cuda");
         assert_eq!(
             candidate_order(),
-            expected,
+            npu_first,
             "an unknown backend name is ignored, not appended"
         );
     }
     assert_eq!(
         candidate_order().len(),
-        1,
-        "the default order is the same single candidate"
+        2,
+        "the default order is CANN then Vulkan"
     );
 
     // The mirrored order is only a faithful mirror while the real loop keeps its

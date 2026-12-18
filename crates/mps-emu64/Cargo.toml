@@ -1,0 +1,15 @@
+[package]
+name = "mps-emu64"
+version.workspace = true
+edition.workspace = true
+description = "f64 emulated by three f32 limbs: split/combine and error-free arithmetic."
+
+[lib]
+# `rlib` only: the crate is a reference implementation that the mirror links
+# statically. The Ascend kernels transliterate it; no device code and no
+# `#[no_mangle]` symbol lives here, so linking it twice costs nothing.
+crate-type = ["rlib"]
+
+[dependencies]
+# Deliberately none: the crate is `#![no_std]`, allocation-free and `unsafe`-free,
+# so it can be dropped next to a kernel without dragging a runtime along.
