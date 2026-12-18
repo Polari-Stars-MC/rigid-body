@@ -1,8 +1,55 @@
 use dioxus::prelude::*;
 use dioxus_i18n::t;
 
+const FFM_CODE_1: &str = r##"// mps-ffm/src/lib.rs -- ABI probing + version negotiation
+// `ABI_VERSION` is currently 5. The breaking bumps:
+//   v3: Cosmos cosmic-domain levels 0..=7, arena slot stride 160 -> 256
+//   v4: command protocol v3, 64-byte command slot, flags bits 16..32
+//   v5: segmented arenas (1 GiB segments, capacities to 1e8, 1 TiB total,
+//       header flag bit 0)
+#[unsafe(no_mangle)]
+pub extern "C" fn abi_version() -> u32 { ABI_VERSION }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn abi_supports_ffm() -> Bool { Bool::TRUE }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn abi_supports_jni() -> Bool { Bool::FALSE }
+
+// Added in v2: whether the formula-layer error slot is readable from here.
+#[unsafe(no_mangle)]
+pub extern "C" fn abi_supports_formula_ffi() -> Bool { Bool::TRUE }
+
+// Additive: the arena compiled in, and the per-cdylib error-slot rule as text.
+#[unsafe(no_mangle)]
+pub extern "C" fn abi_supports_arena() -> Bool {
+    er::ffi_guard(Bool::FALSE, || {
+        Bool::from(mps_core::rapier::world::arena_compiled())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn abi_error_slot_note() -> *const std::os::raw::c_char {
+    er::ffi_guard(std::ptr::null(), || {
+        c"errors are thread-local per cdylib; read last_error_* from the same library".as_ptr()
+    })
+}"##;
+const FFM_CODE_2: &str = r##"// world_create takes struct Vec3 by value: the descriptor carries one struct
+// layout of three C_DOUBLE fields, not three separate double parameters.
+MemoryLayout VEC3 = MemoryLayout.structLayout(C_DOUBLE, C_DOUBLE, C_DOUBLE);
+MemorySegment gravity = arena.allocate(VEC3);
+gravity.set(C_DOUBLE, 0L, gravityX);
+gravity.set(C_DOUBLE, 8L, gravityY);
+gravity.set(C_DOUBLE, 16L, gravityZ);
+MethodHandle h = LINKER.downcallHandle(
+    lookup.find("world_create"),
+    FunctionDescriptor.of(ADDRESS, VEC3)
+);
+MemorySegment world = (MemorySegment) h.invokeExact(gravity);"##;
+
+
 /// Java FFM Bindings — Foreign Function & Memory API (JEP 454) metadata
-/// surface for Java 25+ callers via the `mpd-ffm` crate.
+/// surface for Java 25+ callers via the `mps-ffm` crate.
 pub fn Ffm() -> Element {
     rsx! {
         section { id: "sec-ffm", class: "doc-section",
@@ -29,21 +76,7 @@ pub fn Ffm() -> Element {
             p { class: "p-lead", { t!("ffm-surface-lead") } }
             div { class: "code-block",
                 pre { code {
-                    r#"// mps-ffm/src/lib.rs -- ABI probing + version negotiation
-// `ABI_VERSION` is currently 3 (v3 was breaking: the Cosmos level numbers
-// and arena slot stride changed, so a host must compare before trusting them).
-#[unsafe(no_mangle)]
-pub extern "C" fn abi_version() -> u32 {{ ABI_VERSION }}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn abi_supports_ffm() -> Bool {{ Bool::TRUE }}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn abi_supports_jni() -> Bool {{ Bool::FALSE }}
-
-// Added in v2: whether the formula-layer error slot is readable from here.
-#[unsafe(no_mangle)]
-pub extern "C" fn abi_supports_formula_ffi() -> Bool {{ Bool::TRUE }}"#
+                    { FFM_CODE_1 }
                 } }
             }
             p { class: "p-note", { t!("ffm-surface-note") } }
@@ -76,7 +109,7 @@ pub extern "C" fn abi_supports_formula_ffi() -> Bool {{ Bool::TRUE }}"#
             p { class: "p-muted", { t!("ffm-layout-desc") } }
             div { class: "code-block",
                 pre { code {
-                    "// Linker.downcallHandle(\"world_create\", FunctionDescriptor.of(\n//     JAVA_LONG,                            // returns WorldHandle*\n//     C_DOUBLE, C_DOUBLE, C_DOUBLE          // gravity x, y, z\n// ))\nMethodHandle h = LINKER.downcallHandle(\n    lookup.find(\"world_create\"),\n    FunctionDescriptor.of(JAVA_LONG, C_DOUBLE, C_DOUBLE, C_DOUBLE)\n);\nlong world = (long) h.invokeExact(gravityX, gravityY, gravityZ);"
+                    { FFM_CODE_2 }
                 } }
             }
         }

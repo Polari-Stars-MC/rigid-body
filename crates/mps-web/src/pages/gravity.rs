@@ -30,9 +30,9 @@ pub fn Gravity() -> Element {
                         tr { td { "Point-mass / Newton" } td { { t!("grav-row-newton") } } td { "O(1)" } }
                         tr { td { "Spherical harmonics" } td { { t!("grav-row-sh") } } td { "O(N²)" } }
                         tr { td { "Ellipsoid" } td { { t!("grav-row-ellipsoid") } } td { "O(1)" } }
-                        tr { td { "Zonal / sectoral J2–J6" } td { { t!("grav-row-zonal") } } td { "O(N)" } }
+                        tr { td { "Zonal J2–J6" } td { { t!("grav-row-zonal") } } td { "O(N)" } }
                         tr { td { "Quadrupole tensor" } td { { t!("grav-row-quad") } } td { "O(1)" } }
-                        tr { td { "Polyhedron (Werner–Scheeres)" } td { { t!("grav-row-poly") } } td { "O(F)" } }
+                        tr { td { "Polyhedron terrain (Werner–Scheeres)" } td { { t!("grav-row-poly") } } td { "O(F)" } }
                         tr { td { "Lunar Mascon (GRAIL)" } td { { t!("grav-row-mascon") } } td { "O(M)" } }
                     }
                 }
@@ -77,7 +77,7 @@ pub fn Gravity() -> Element {
             p { class: "p-muted", { t!("grav-api-desc") } }
             div { class: "code-block",
                 pre { code {
-                    "// C ABI — mps-core\nworld_set_point_mass_gravity(world, gm);\nworld_set_spherical_harmonics(world, &egm2008);\nworld_set_polyhedron_gravity(world, &verts, &faces);\nlunar_mascon_gravity(position);"
+                    "// C ABI — mps-core\nworld_set_gravity(world, gravity);\nworld_set_newton_gravity_law(world, law);\nworld_set_cross_validate_gravity(world, config);\nworld_register_terrain_gravity_mascon(world);"
                 } }
             }
         }

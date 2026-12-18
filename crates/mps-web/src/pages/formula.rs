@@ -1,9 +1,9 @@
 use dioxus::prelude::*;
 use dioxus_i18n::t;
 
-use crate::metrics::FORMULA_MODULE_COUNT;
+use crate::metrics::{FORMULA_FN_COUNT, FORMULA_MODULE_COUNT};
 
-/// Formula Modules — 33 pure-Rust domain modules mapped to their category headings.
+/// Formula Modules — the `mps-formula` module catalogue mapped to its category headings.
 pub fn Formula() -> Element {
     rsx! {
         section { id: "sec-formula", class: "doc-section",
@@ -12,7 +12,7 @@ pub fn Formula() -> Element {
             div {
                 div { class: "page-tag", { t!("form-tag") } }
                 h1 { class: "page-title", { t!("form-title") } }
-                p { class: "page-desc", { t!("form-desc", modules: FORMULA_MODULE_COUNT) } }
+                p { class: "page-desc", { t!("form-desc", modules: FORMULA_MODULE_COUNT, functions: FORMULA_FN_COUNT) } }
             }
             div { class: "page-index", "04" }
         }
@@ -70,7 +70,7 @@ pub fn Formula() -> Element {
                     li { code { "spe_oxygen_rate" } }
                     li { code { "sabatier_methane_rate" } }
                     li { code { "battery_equivalent_circuit" } }
-                    li { code { "co" } }
+                    li { code { "co2_mass_balance" } }
                     }
                 }
                 li { id: "form-mod-rotation",
@@ -210,10 +210,10 @@ pub fn Formula() -> Element {
         // ── Calling from Java ──────────────────────────────────────────────
         div { class: "section-divider",
             h2 { class: "section-heading", { t!("form-call-title") } }
-            p { class: "p-muted", { t!("form-call-desc") } }
+            p { class: "p-muted", { t!("form-call-desc", functions: FORMULA_FN_COUNT) } }
             div { class: "code-block",
                 pre { code {
-                    "// every formula function is exposed through the C ABI with no WorldHandle dependency\n// example: bi-ellipsoid gravitational acceleration\nVec3 a = mps_formula_ellipsoid_gravity(pos, body);\n// example: Yoshida 4th-order symplectic integrator advance\nmps_formula_yoshida4_step(&mut pos, &mut vel, gm, dt);"
+                    "// the formula C entries carry no WorldHandle dependency\n// example: ellipsoid gravitational acceleration (out-parameter + Bool status)\nlet mut a = Vec3::default();\ngravity_ellipsoid(pos, body_id, &mut a);\n// example: Leapfrog symplectic step (Yoshida 4 / Forest-Ruth 8 are Rust-only)\nintegrator_leapfrog_step(&mut pos, &mut vel, &accel_now, dt, &mut accel_next);"
                 } }
             }
         }

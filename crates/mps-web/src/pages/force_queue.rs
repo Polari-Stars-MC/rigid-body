@@ -19,13 +19,13 @@ typedef struct ForceQueueHeader {
     uint64_t head;        // producer index — Java advances
     uint64_t tail;        // read index  — Rust advances
     uint64_t generation;  // incremented when `head` wraps (ABA guard)
-    uint32_t stride;      // f64 per slot: 6 (force) or 7 (force + torque)
+    uint32_t stride;      // f64 per slot: 6 (body_id + force) or 7 (+ torque)
     uint32_t flags;       // bit 0 = paused
     // bitmap: (capacity + 63) / 64 u64 words
     // payload: capacity * stride f64 values
 } ForceQueueHeader;
 
-// Consumer — called once per frame, or directly
+// Consumer — call once per frame, before world_step
 uint32_t rigid_body_consume_force_queue(struct WorldHandle *world,
                                         struct ForceQueueHeader *queue);"#;
 
@@ -39,7 +39,7 @@ if (slot >= 0) {
     queue.commit(slot); // sets bitmap bit + releases head
 }
 
-// Once per frame: native consumes
+// Once per frame, before worldStep: native consumes
 RapierNative.rigidBodyConsumeForceQueue(worldHandle, queue.address());"#;
 
 const FFM_SAMPLE: &str = r#"// Map native queue memory as MemorySegment
@@ -63,36 +63,45 @@ MethodHandle consume = linker.downcallHandle(
 consume.invokeExact(worldAddress, segment.address());"#;
 
 const TEST_SAMPLE: &str = r#"#[test]
-fn force_queue_integration_full_cycle() {
+fn force_queue_integration_stride6_only_force() {
     // Bodies come from the builder pair, not from a `rigid_body_create_dynamic`
     // helper — no such export exists.
     let world = world_create(Vec3 { x: 0.0, y: -9.81, z: 0.0 });
     let builder = rigid_body_builder_create(BodyStatus::Dynamic as u32);
     let body = world_insert_rigid_body(world, rigid_body_builder_build(builder));
 
+    // Header + bitmap + payload in one 64-byte-aligned allocation.
     // capacity must be a power of two; stride 6 = body_id + force[3]
-    let queue = allocate_force_queue(1024, 6);
-    let hdr = queue as *mut ForceQueueHeader;
+    let capacity = 8u64;
+    let stride = 6u32;
+    let layout = Layout::from_size_align(
+        64 + 8 + capacity as usize * stride as usize * 8, 64).unwrap();
+    let hdr = unsafe { alloc(layout) } as *mut ForceQueueHeader;
+    unsafe {
+        core::ptr::write_bytes(hdr as *mut u8, 0, layout.size());
+        (*hdr).capacity = capacity;
+        (*hdr).stride = stride;
+    }
 
     // Java-style producer: write slot 0, set its bitmap bit, advance head
     unsafe {
         let payload = (*hdr).payload_mut();
         payload[0] = body as f64;
         payload[1] = 10.0; // fx
-        payload[2] = 0.0;
-        payload[3] = 0.0;
+        payload[2] = 20.0; // fy
+        payload[3] = 30.0; // fz
         (*hdr).bitmap()[0].store(1, Ordering::Release);
-        atomic_store_release(&(*hdr).head, 1);
+        let head = core::ptr::addr_of_mut!((*hdr).head) as *mut AtomicU64;
+        (*head).store(1, Ordering::Release);
     }
 
-    // Native consume — returns ERR_OK
+    // Native consume — returns ERR_OK and advances tail to 1
     assert_eq!(rigid_body_consume_force_queue(world, hdr), ERR_OK);
 
-    // Verify force applied
-    let force = rigid_body_get_force(world, body);
-    assert!((force.x - 10.0).abs() < 1e-9);
-
-    world_destroy(world);
+    unsafe {
+        world_destroy(world);
+        dealloc(hdr as *mut u8, layout);
+    }
 }"#;
 
 #[component]

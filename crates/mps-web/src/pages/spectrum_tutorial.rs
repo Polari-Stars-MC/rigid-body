@@ -69,7 +69,7 @@ fluidSetPipelineLimits(world, fluid,
 
 fluidSetGpuMode(world, fluid, 0);                         // 0 = AUTO: probe a device on the next step
 fluidSetGpuThreshold(world, fluid, 4096);                 // below 4096 particles stay on the CPU (default 512)
-fluidSetGpuAdapterPolicy(world, fluid, 0, 1, 1);          // no software adapters / reject virtual GPUs / allow f32 devices on f64 data
+fluidSetGpuAdapterPolicy(world, fluid, 0, 1, 1);          // no software adapters / reject virtual GPUs / third flag ignored (no f32 path)
 
 fluidStep(world, fluid, 1.0 / 60.0);
 
@@ -142,7 +142,7 @@ pub fn SpectrumTutorial() -> Element {
                 h1 { class: "page-title", { t!("spc-title") } }
                 p { class: "page-desc", { t!("spc-desc") } }
             }
-            div { class: "page-index", "T·3" }
+            div { class: "page-index", "T·5" }
         }
 
             div { class: "section-card",

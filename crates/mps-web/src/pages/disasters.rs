@@ -58,14 +58,14 @@ worldStep(world, dt);"#
                 h2 { class: "section-heading", { t!("dis-api-title") } }
                 div { class: "code-block",
                     code {
-                        "disaster_add_typhoon(world, center, max_wind, radius_max_wind, translation, spin, inflow, exponent, ref_height, out_id) -> u8\n"
-                        "disaster_add_tornado(world, base, max_wind, core_radius, top_height, translation, spin, updraft, out_id) -> u8\n"
+                        "disaster_add_typhoon(world, center, max_wind, radius_max_wind, translation, spin, inflow_fraction, height_exponent, reference_height, out_id) -> u8\n"
+                        "disaster_add_tornado(world, base, max_wind, core_radius, top_height, translation, spin, updraft_fraction, out_id) -> u8\n"
                         "disaster_add_hail(world, center, radius, intensity, hail_radius, out_id) -> u8\n"
                         "disaster_remove(world, id) / disaster_clear(world) -> u8\n"
                         "disaster_advance(world, dt) -> u8\n"
                         "disaster_sample_wind(world, point, out_wind) -> u8\n"
                         "disaster_sample_pressure_drop(world, point, air_density, out_drop) -> u8\n"
-                        "disaster_apply_forces(world, air_density, drag, area, dt, wake, out_bodies, out_impacts) -> u8\n"
+                        "disaster_apply_forces(world, air_density, drag_coefficient, reference_area, dt, wake_up, out_body_count, out_impact_count) -> u8\n"
                     }
                 }
                 p { class: "p-note", { t!("dis-api-note") } }
@@ -97,7 +97,7 @@ RapierNative.disasterSampleWind(world, 30_000, 10, 0, pWind);   // out: 3×f64
 RapierNative.disasterSamplePressureDrop(world, 30_000, 10, 0,
                                         1.225, pDrop);          // out: f64 (Pa)
 
-// 3) Add a hailstorm on the typhoon track: radius 500 m, 2 impacts per m^2 per second, 2 cm hail
+// 3) Add a hailstorm on the typhoon track: radius 500 m, 2 impacts per m^2 per second, 1 cm hail
 long hail = RapierNative.disasterAddHail(
         world, 5_000, 0, 0, 500.0, 2.0, 0.01, pHailId);
 

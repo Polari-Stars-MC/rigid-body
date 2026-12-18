@@ -111,6 +111,16 @@ pub fn Batch() -> Element {
                             td { { t!("batch-field-is-sensor") } }
                         }
                         tr {
+                            td { "active_events" }
+                            td { "u32" }
+                            td { { t!("batch-field-active-events") } }
+                        }
+                        tr {
+                            td { "active_hooks" }
+                            td { "u32" }
+                            td { { t!("batch-field-active-hooks") } }
+                        }
+                        tr {
                             td { "erosion_margin" }
                             td { "f64" }
                             td { { t!("batch-field-erosion-margin") } }
@@ -148,7 +158,7 @@ pub fn Batch() -> Element {
                     p { { t!("batch-preset-bouncy-desc") } }
                     div { class: "code-block",
                         pre { code {
-                            "friction=0.3  restitution=0.8\ndensity=0.8  erosion=0.005\ndamping=0.02  ccd=2  solver=8"
+                            "friction=0.2  restitution=0.7\ndensity=0.8  erosion=0.005\ndamping=0.02  ccd=2  solver=8"
                         } }
                     }
                 }

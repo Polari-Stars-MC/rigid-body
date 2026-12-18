@@ -229,7 +229,7 @@ pub fn Examples() -> Element {
                 h1 { class: "page-title", { t!("ex-title") } }
                 p { class: "page-desc", { t!("ex-desc") } }
             }
-            div { class: "page-index", "01·6" }
+            div { class: "page-index", "T·2" }
         }
 
             div { class: "section-card",

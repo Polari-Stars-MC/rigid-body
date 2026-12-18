@@ -21,7 +21,7 @@ nav-api = API
 # ---- Home page ----
 home-hero-tag = MPS · RIGID BODY PHYSICS
 home-hero-title = Motion Physics System (Meters Per Second)
-home-hero-desc = A double-precision Rust physics engine built on { $rapier }: { $ffi } C ABI functions and { $jni } JNI methods hand worlds, bodies, colliders, queries and events to the JVM. It ships { $gravity } gravity models, { $integrators } symplectic integrators, { $modules } pure formula modules and { $bodies } solar-system bodies, guarded by { $tests } integration tests.
+home-hero-desc = A double-precision Rust physics engine built on { $rapier }: { $ffi } C ABI functions and { $jni } JNI methods hand worlds, bodies, colliders, queries and events to the JVM. It ships { $gravity } gravity models, { $integrators } orbit integrators, { $modules } pure formula modules and { $bodies } solar-system bodies, guarded by { $tests } integration tests, with a separate loadable f64 GPU stack (Vulkan, Ascend NPU).
 home-cta-quickstart = Quickstart
 home-cta-api = API Reference
 
@@ -34,13 +34,13 @@ home-stat-celestial = Celestial Bodies
 home-mod-core-title = Core Engine
 home-mod-core-desc = World, rigid bodies, colliders, joints, queries, controllers
 home-mod-cosmos-title = Cosmos Rigid Body
-home-mod-cosmos-desc = CosmosWorld, Verlet orbit integration, n-body gravity, perturbations
+home-mod-cosmos-desc = CosmosWorld, selectable orbit integrators (Yoshida-4 default), n-body gravity, perturbations
 home-mod-physics-title = Physics Systems
 home-mod-physics-desc = Gravity, terrain, force registry, events, aerodynamics, fluid
 home-mod-formula-title = Domain Formulas
 home-mod-formula-desc = { $modules } pure formula modules — spaceflight, astrophysics, nuclear, relativity, quantum, and more.
 home-mod-integration-title = Integration
-home-mod-integration-desc = Arena shared memory, JNI/FFM bindings, Java ecosystem
+home-mod-integration-desc = Arena shared memory, JNI/FFM bindings, loadable f64 GPU stack
 home-mod-reference-title = Reference
 home-mod-reference-desc = API tables by prefix group, handle & record types, ABI stability contract
 
@@ -61,7 +61,7 @@ quickstart-tag = / QUICKSTART
 quickstart-title = Quickstart
 quickstart-desc = Set up the MPS physics engine development environment from scratch.
 quickstart-step1-title = Install Rust Toolchain
-quickstart-step1-desc = Install Rust 1.75+ and cargo. Recommend using rustup.
+quickstart-step1-desc = Install a current stable Rust toolchain (edition 2024) and cargo. Recommend using rustup.
 quickstart-step2-title = Clone the Repository
 quickstart-step2-desc = git clone and enter the rigid-body directory.
 quickstart-step3-title = Build the Core Library
@@ -69,7 +69,7 @@ quickstart-step3-desc = cargo build --workspace compiles all crates.
 quickstart-step4-title = Run Tests
 quickstart-step4-desc = cargo test --workspace executes { $tests } integration tests.
 quickstart-step5-title = Generate C Headers
-quickstart-step5-desc = cargo build -p mps-core triggers cbindgen to generate rigid_body.h.
+quickstart-step5-desc = cargo build -p mps-core -p mps-cosmos -p mps-unsafe triggers cbindgen to generate rigid_body.h, cosmos.h and mps_unsafe.h.
 
 # ---- Architecture page ----
 arch-tag = // MPS
@@ -78,76 +78,78 @@ arch-desc = Crate layering and per-frame data flow from Java top to Rapier botto
 arch-stack-title = Crate stack
 arch-stack-lead = Top-to-bottom: Java bindings → C ABI → mps-core → Rapier3D-f64.
 arch-stack-diagram = Java 21 JNI / Java 25 FFM
-  └─ Rust C ABI ({ $ffi } functions)
+  └─ Rust C ABI ({ $ffi } core functions, plus cosmos.h and mps_unsafe.h)
        ├─ mps-formula  — { $modules } pure formula modules
        ├─ mps-core     — physics engine + Rapier wrapper (World, bodies, colliders, queries, events)
-       ├─ mps-cosmos   — cosmos rigid body (separate world, Verlet orbit integration)
+       ├─ mps-cosmos   — cosmos rigid body (separate world, eight frame levels, orbit integrators)
+       ├─ mps-arena    — shared-memory protocol (arena v7, command v3, 1 GiB segments)
        ├─ mps-jni      — JNI bindings ({ $methods } methods, incl. cosmos batch)
-       ├─ mps-ffm      — FFM metadata
+       ├─ mps-ffm      — ABI version probe + formula error channel
        └─ mps-test     — integration tests (incl. cosmos)
+       GPU backends are loaded at run time: mps-gpu dispatches mps-cann / mps-vulkan through the mps-gpu-abi v2 f64 contract.
 arch-layers-title = Layer responsibilities
 arch-layer-formula-title = mps-formula
 arch-layer-formula-desc = { $modules } pure formula modules (spaceflight / astrophysics / nuclear etc.). No WorldHandle dependency; callable from anywhere.
 arch-layer-core-title = mps-core
 arch-layer-core-desc = Rapier3D-f64 wrapper + shared Arena + C-ABI. World, bodies, colliders, joints, queries, force registry, event system.
 arch-layer-cosmos-title = mps-cosmos
-arch-layer-cosmos-desc = CosmosWorld: separate physics domain. Verlet orbit integration + n-body mutual gravity. Does not share World with mps-core.
+arch-layer-cosmos-desc = CosmosWorld: separate physics domain with an eight-level frame hierarchy. Selectable orbit integrators (Yoshida-4 default) + n-body mutual gravity. Does not share World with mps-core.
 arch-layer-jni-title = mps-jni
-arch-layer-jni-desc = Java 21 JNI full bindings, { $methods } methods (including cosmos batch API).
+arch-layer-jni-desc = Java 21 JNI full bindings on org.polaris2023.mps.MPSNative, { $methods } methods (including cosmos batch API).
 arch-layer-test-title = mps-test
 arch-layer-test-desc = { $tests } integration tests, also serves as the module-mirror crate verifying source structure.
 arch-layer-ffm-title = mps-ffm
-arch-layer-ffm-desc = Java 25 Foreign Function & Memory API metadata; gradually replacing JNI.
+arch-layer-ffm-desc = The ABI version probe a JVM loads first (abi_version / abi_supports_ffm / abi_supports_jni), plus the formula error channel for hosts that call mps-formula directly.
 arch-flow-title = Per-frame data flow
 arch-flow-lead = Java frame-renderer side, 5-step MPS loop:
-arch-flow-step-1 = Java reads Arena data in the DirectByteBuffer, updates body target positions / forces.
+arch-flow-step-1 = Java writes body commands (pose, velocity, forces) into the arena's 64-byte command slots after declaring command protocol v3 in the header flags, and reads the published body slots — all through mapped memory.
 arch-flow-step-2 = Exactly one world_step(world, dt) FFI call — the only sync point across the boundary.
 arch-flow-step-3 = mps-core dispatches internally: ForceRegistry aggregates forces → Rapier collision solver → joint solver → event dispatch.
-arch-flow-step-4 = Arena layout: position / velocity / force-accumulator SoA writes go directly back into the DirectByteBuffer.
+arch-flow-step-4 = Arena layout v7: the engine writes each body's 144-byte hot slot (pose, velocity, quaternion, flags) and each collider's 96-byte slot straight into the mapped segments; the header is 176 bytes.
 arch-flow-step-5 = Java side reads Arena zero-copy, renders / extracts physics. Events drained from ring buffer.
 arch-tenets-title = Design tenets
 arch-tenet-zero-copy = Zero-copy: Java and Rust swap body state via shared memory Arena; no per-object JNI read/write.
 arch-tenet-formula-pure = Pure formula layer: mps-formula doesn't depend on WorldHandle or Rapier; pure-function callable in any context.
-arch-tenet-ffi-stable = Stable C ABI: cbindgen generates rigid_body.h; every breaking change must bump the banner version.
+arch-tenet-ffi-stable = Stable C ABI: cbindgen generates the headers; every breaking change must bump the top-level ABI version in mps-ffm (abi_version).
 arch-build-title = Build pipeline
-arch-build-cbindgen = mps-core's build.rs triggers cbindgen at build time, emitting pub C-ABI types/functions into rigid_body.h.
+arch-build-cbindgen = mps-core, mps-cosmos and mps-unsafe each run cbindgen at build time through mps-build-common, emitting rigid_body.h, cosmos.h and mps_unsafe.h.
 arch-build-xtask = xtask auto-counts TEST_COUNT / JNI_METHOD_COUNT / CORE_FFI_COUNT and refreshes mps-web/src/metrics.rs.
 
 # ---- Gravity page ----
 grav-tag = // mps-core
 grav-title = Gravity Models
-grav-desc = The gravity stack in mps-core is a pluggable ForceLaw: every model is registered through world_set_*_gravity and seeds the same Newtonian baseline, so you can swap fidelity without touching the solver.
+grav-desc = Gravity in mps-core is a pluggable ForceLaw: Newton and cross-validated gravity share the ForceLawType::NewtonianGravity slot, MOND registers in its own slot, and world_register_terrain_gravity_* installs one terrain source at a time.
 grav-models-title = Model catalogue
-grav-models-lead = Seven field models span the full fidelity range — from a two-body point mass to GRAIL-grade lunar Mascons. Pick by orbital regime; the engine can also auto-select.
+grav-models-lead = Field models span the fidelity range — from a point mass to GRAIL-derived lunar mascons. mps-core exposes four selectable laws through world_set_*_gravity; mps-cosmos picks an ellipsoid, spherical-harmonic or zonal line from the distance to the primary.
 grav-col-name = Model
 grav-col-use = Best for
 grav-col-cost = Cost
 grav-row-newton = Deep-space cruise and two-body propagation where analytical gravity is enough.
-grav-row-sh = Low-Earth-orbit precision; EGM2008 spherical-harmonic expansion (8×8 by default).
-grav-row-ellipsoid = Fast first-order Earth oblateness for region-scale sims that don't need full SH.
-grav-row-zonal = Sectoral / zonal terms from J2 up to J6; mid-altitude satellite dynamics.
+grav-row-sh = 2R–10R regime; the EGM2008 expansion is shipped to degree 8 for Earth.
+grav-row-ellipsoid = Closed-form oblate-ellipsoid potential (Carlson elliptic integrals) for flattened bodies, with no harmonic truncation.
+grav-row-zonal = Zonal terms J2 through J6 about the spin axis; mid-altitude satellite dynamics in the 10R–100R regime.
 grav-row-quad = Arbitrary quadrupole tensor for elongated or irregular primaries.
 grav-row-poly = Asteroid and irregular-body surfaces via the Werner–Scheeres polyhedron method.
-grav-row-mascon = Low lunar orbit using 12 GRAIL mass-anomaly tiles; prevents low-pass orbit decay.
+grav-row-mascon = Low lunar orbit using the 12 built-in GRAIL-derived mascons, modelled as Plummer-softened point masses.
 grav-bodies-title = Built-in bodies
 grav-body-earth-title = Earth (EGM2008)
-grav-body-earth-desc = 8×8 spherical-harmonic truncation at Jason / CHAMP / GRACE orbit-simulation grade.
+grav-body-earth-desc = EGM2008 coefficients shipped to degree 8 (max_degree = 8).
 grav-body-moon-title = Moon (LP165 + Mascon)
-grav-body-moon-desc = LP165 spherical harmonics plus 12 GRAIL Mascon tiles; keeps low lunar orbit from crashing into terrain.
+grav-body-moon-desc = LP165P harmonics (shipped to degree 4) plus the 12 built-in GRAIL-derived mascons for low lunar orbit.
 grav-body-mars-title = Mars (Mars50c)
-grav-body-mars-desc = 50th-order harmonic truncation, with polar oblateness and a seasonal CO₂-cap approximation.
+grav-body-mars-desc = Mars50c coefficients shipped to degree 3, with polar flattening 1/169.77.
 grav-body-sun-title = Sun (point source)
-grav-body-sun-desc = JPL DE441 solar GM = 1.32712440018e20 m³/s² — the origin of every planetary perturbation.
+grav-body-sun-desc = JPL DE441 solar GM = 1.3271244004193938e20 m³/s² — the origin of every planetary perturbation.
 grav-auto-title = Auto model selection
-grav-auto-lead = When enabled, the engine switches the active field model from the body's current altitude and reference radius.
-grav-auto-note = Below ~200 km it uses spherical harmonics + Mascon; mid orbit falls back to J2–J6; high / deep-space uses the point mass. The cross-validation path (world_set_cross_validate_gravity) diffs two models per step for regression checks.
+grav-auto-lead = mps-cosmos re-selects the field model on every evaluation from the probe's distance to the primary, measured in equatorial radii.
+grav-auto-note = Below 2R it uses the ellipsoid model when the body has flattening; 2R–10R uses spherical harmonics when coefficients and degree 2 or higher are available; 10R–100R uses zonal J2–J6; beyond 100R it is point mass plus J2. Inside 1 m the point mass is Plummer-softened.
 grav-api-title = C ABI
-grav-api-desc = All gravity models register through the mps-core C-ABI and share one ForceLawType::NewtonianGravity slot, so only one law is active at a time:
+grav-api-desc = Newton and cross-validated gravity share one ForceLawType::NewtonianGravity slot, so registering either replaces the other; MOND has its own ForceLawType::MonDGravity slot, and the uniform world gravity always applies:
 
 # ---- Integrators page ----
-int-tag = // mps-core
+int-tag = // mps-formula
 int-title = Symplectic Integrators
-int-desc = Leapfrog, Yoshida-4 and Forest–Ruth 8th-order symplectic steppers, plus Kahan-compensated variants and post-Newtonian corrections — all in mps-formula::integrators.
+int-desc = mps-formula::integrators provides leapfrog, Yoshida-4 and 15-stage Forest–Ruth 8 symplectic steppers with Kahan-compensated variants and post-Newtonian corrections; mps-cosmos selects among six OrbitIntegration modes — RapierForce, Verlet, Yoshida4, Yoshida4Kahan, ForestRuth8, ForestRuth8Kahan — with Yoshida4 as the default.
 int-why-title = Why symplectic
 int-why-lead = Classical RK4 bleeds energy on long-duration orbital arcs and the orbit slowly spirals.
 int-why-body = Symplectic steppers preserve the Hamiltonian structure: the energy error stays bounded and oscillates instead of growing, so 10⁴-year propagations stay closed. Every stepper ships a _kahan variant that lifts f64 precision from ~15 to ~30 significant digits.
@@ -157,18 +159,18 @@ int-col-order = Order
 int-col-notes = Notes
 int-row-leapfrog = Kick-Drift-Kick; 2nd-order, time-reversible; the everyday orbit workhorse.
 int-row-yoshida4 = 4th-order symmetric split (3 substeps); energy error ~O(dt⁴).
-int-row-forest-ruth = 8th-order Forest–Ruth class; deep-space high-precision planet approximation.
+int-row-forest-ruth = 8th-order palindromic composition of 15 leapfrog sub-steps (Yoshida 1990 coefficients); deep-space high-precision work.
 int-kahan-title = Kahan error compensation
 int-kahan-lead = Every symplectic stepper has a _kahan variant; the Kahan summation compensates f64 truncation.
 int-kahan-li-1 = Standard form stays stable to ~15 significant digits.
 int-kahan-li-2 = The Kahan variant raises that to ~30 significant digits.
-int-kahan-li-3 = Use only when long-double-equivalent precision is required — about 2× slower.
-int-kahan-note = Kahan keeps a running compensation term c = (sum - t) - y for every addition.
+int-kahan-li-3 = Use only when long-arc closure needs more than plain f64; the compensated update costs extra additions per step.
+int-kahan-note = Kahan keeps a running compensation term c = (t - sum) - y, where y = value - c and t = sum + y.
 int-pn-title = Post-Newtonian corrections
 int-pn-lead = Near a large-GM body the relativistic term is no longer negligible.
 int-pn-li-1pn = post_newtonian_1pn — first-order post-Newtonian (Mercury perihelion advance).
-int-pn-li-2pn = post_newtonian_2pn — second-order post-Newtonian (Lense–Thirring on high-eccentricity orbits).
-int-pn-li-full = post_newtonian_full — all PN terms combined.
+int-pn-li-2pn = post_newtonian_2pn — O(1/c⁴) radial correction; precision better than ~1 m in Earth orbit over years.
+int-pn-li-full = post_newtonian_full — complete test-particle 1PN acceleration including the 4(r̂·v)v term; the 2PN term is a separate entry point.
 int-adaptive-title = Adaptive step control
 int-adaptive-desc = adaptive_step_size + step_accepted let the stepper grow or shrink dt from a local error estimate:
 int-diag-title = Numerical diagnostics
@@ -179,73 +181,73 @@ int-diag-kepler = keplerian_elements() converts to six elements to monitor semi-
 # ---- Formula page ----
 form-tag = // mps-formula
 form-title = Formula Modules
-form-desc = A standalone pure-Rust crate: { $modules } formula modules spanning spaceflight to quantum physics, with zero Rapier or WorldHandle dependency.
+form-desc = A standalone pure-Rust crate: { $functions } pub fns across { $modules } formula modules spanning spaceflight to quantum physics, with zero Rapier or WorldHandle dependency.
 form-intro-pure = All formulas live in the standalone crate mps-formula — pure Rust, no Rapier or WorldHandle dependency.
-form-mod-kepler = kepler.rs — Kepler equation iterative solver / element conversion
-form-mod-dynamics = dynamics.rs — orbit dynamics / two-centre approximation
-form-mod-perturbation = perturbation.rs — third-body perturbation / drag / solar pressure
-form-mod-propulsion = propulsion.rs — Tsiolkovsky / propellant budget
+form-mod-kepler = kepler.rs — orbital period / transfer delta-v / element conversion
+form-mod-dynamics = dynamics.rs — relative motion / Clohessy-Wiltshire / docking guidance
+form-mod-perturbation = perturbation.rs — J2/J3/J4 / atmospheric drag / solar radiation pressure
+form-mod-propulsion = propulsion.rs — thruster performance / solar power / life-support chemistry
 form-mod-rotation = rotation.rs — rigid-body attitude dynamics / quaternions
-form-mod-thermal = thermal.rs — thermal balance / solar irradiance
-form-mod-debris = debris.rs — debris cloud evolution / collision probability
+form-mod-thermal = thermal.rs — heat balance / heat pipe / radiator / reentry heating
+form-mod-debris = debris.rs — collision probability / Whipple shield / atomic oxygen
 form-mod-gnss = gnss.rs — GNSS pseudorange / multi-frequency
-form-mod-trajectory = trajectory.rs — Lambert problem / transfer orbit
-form-mod-astrophysics = astrophysics.rs — stellar structure / luminosity function
-form-mod-stellar = stellar.rs — main sequence / H-R diagram / evolution
-form-mod-galactic = galactic_dynamics.rs — rotation curves / density-wave theory
+form-mod-trajectory = trajectory.rs — ballistic / drag and lift / gliding trajectory
+form-mod-astrophysics = astrophysics.rs — stellar structure / initial mass function / blackbody
+form-mod-stellar = stellar.rs — polytropic models / Cepheid period-luminosity / supernova light curves
+form-mod-galactic = galactic_dynamics.rs — rotation curves / interstellar medium
 form-mod-cosmology = cosmology.rs — FLRW metric / Hubble flow
 form-mod-helio = heliophysics.rs — solar wind / corona parameters
-form-mod-high-energy = high_energy_astro.rs — blackbody / synchrotron / inverse Compton
+form-mod-high-energy = high_energy_astro.rs — pulsars / Eddington luminosity / GRB afterglow
 form-mod-celestial = celestial_data.rs — JPL DE441 10-body precision parameters
 form-mod-planetary = planetary_science.rs — planetary interiors / tides
 form-mod-mechanics = material_mechanics.rs — stress / strain / yield
-form-mod-material = material_mechanics (subset) — elasticity tensor / anisotropy
+form-mod-material = material_mechanics.rs (subset) — elasticity / plasticity / fracture / fatigue
 form-mod-biomech = biomechanics.rs — joint torque / muscle models
 form-mod-control = control_theory.rs — PID / LQR / state-space
-form-mod-chaos = chaos.rs — Lorenz / Rössler attractors
-form-mod-topology = topology.rs — homotopy / topological invariants
+form-mod-chaos = chaos.rs — Lorenz attractor / Lyapunov exponents / logistic map
+form-mod-topology = topology.rs — SIMP topology optimization / compliance sensitivity / density filter
 form-mod-softbody = softbody.rs — soft body / spring-mass
 form-mod-relativity = relativity.rs — Lorentz transform / time dilation
-form-mod-transmission = transmission.rs — signal transmission / link budget
+form-mod-transmission = transmission.rs — gear / screw / cycloidal cam mechanical transmission
 form-mod-quantum = quantum.rs — Schrödinger equation / Hamiltonian / spin
 form-mod-em = electromagnetism.rs — Maxwell equations / Poynting vector
 form-mod-nuclear = nuclear.rs — decay / half-life / cross section
 form-mod-fluid = fluid.rs — Navier–Stokes / Euler / Bernoulli
 form-mod-plasma = plasma.rs — plasma frequency / MHD
-form-mod-superfluidity = superfluidity.rs — superfluid helium / two-fluid model
+form-mod-superfluidity = superfluidity.rs — superfluid helium / quantum vortices / Gross-Pitaevskii
 form-mod-continuum = continuum.rs — continuum mechanics
 form-mod-physchem-title = Physics + Chemistry
-form-mod-physchem = physchem.rs — reaction kinetics / equilibrium constant
+form-mod-physchem = physchem.rs — reaction kinetics / Gray-Scott / reaction-diffusion
 form-mod-thermo = thermodynamics.rs — entropy / enthalpy / engine efficiency
-form-mod-molecular = molecular.rs — ideal gas / molecular dynamics
+form-mod-molecular = molecular.rs — Lennard-Jones / Coulomb / pairwise interactions
 form-mod-wave-optics = wave_optics.rs — interference / diffraction / polarization
 form-mod-acoustics = acoustics.rs — acoustics / Doppler
-form-mod-aero = aerodynamics.rs — lift / drag / airfoils
+form-mod-aero = rotor/ — rotor aerodynamics: momentum theory / blade element / airfoil polars
 form-support-title = Supporting modules
 form-support-intro = A few shared primitives inside mps-formula that all { $modules } modules reuse:
 form-call-title = Calling from Java
-form-call-desc = All formula functions are exposed via C ABI with no WorldHandle dependency:
+form-call-desc = Only the formula entries that carry an extern C wrapper are published through the mps-ffm cdylib, out of { $functions } pub fns; the families include chaos_ / em_ / wo_ / rel_ / sf_ / pl_.
 
 # ---- Voxel page ----
 vox-tag = // mps-core
 vox-title = Voxel System
 vox-desc = Dense voxel grid → collider build → polyhedron-gravity bridge, all inside mps-core.
 vox-overview-title = Overview
-vox-overview-lead = VoxelGrid + build_voxel_collider is the end-to-end pipeline from voxel map to simulation.
+vox-overview-lead = collider_builder_create_voxels + collider_builder_build + world_insert_collider is the end-to-end pipeline from a byte occupancy grid to an inserted collider.
 vox-overview-body = Good for lunar-lander surface representation, irregular-terrain elevation maps, and proximity fly-by sims that need fast near-field collision.
 vox-grid-title = VoxelGrid data model
-vox-grid-desc = rapier::voxel::VoxelGrid<'a> borrows cells / dims / origin / scale:
-vox-grid-li-1 = cells: 8- or 16-bit occupancy (0 = empty, non-0 = solid)
-vox-grid-li-2 = dims + origin + scale: world-frame dimensions / origin / metres-per-voxel
-vox-grid-li-3 = Borrow semantics: grid doesn't own cells; can come directly from mmap or Java ByteBuffer
-vox-build-title = build_voxel_collider
-vox-build-lead = The entry function turns the grid into a Rapier collider and inserts it into the World.
-vox-build-note = Internally MarchingCubes + convex decomposition: roughly 1 m³ → 1 convex hull; complexity O(N log N).
+vox-grid-desc = VoxelGrid<'a> borrows a flat u8 voxel array plus size_x/y/z, per-axis voxel_size_x/y/z and an origin:
+vox-grid-li-1 = voxels: a flat u8 array where 0 = empty and any non-zero value = solid; the C ABI reads exactly size_x*size_y*size_z bytes
+vox-grid-li-2 = size_x/y/z, voxel_size_x/y/z and origin place the grid in world coordinates (metres per cell on each axis)
+vox-grid-li-3 = Borrowed: the grid never owns the bytes; the C ABI takes a caller pointer and the JNI entry copies a byte[] whose length must equal size_x*size_y*size_z
+vox-build-title = collider_builder_create_voxels
+vox-build-lead = collider_builder_create_voxels returns a ColliderBuilderHandle; collider_builder_build turns it into a ColliderMemHandle for world_insert_collider.
+vox-build-note = Four modes — Cuboids, GreedyCuboids, SurfaceMesh and Auto. Auto picks Cuboids up to small_voxel_limit solid cells; dynamic bodies and static grids below mesh_voxel_limit use GreedyCuboids; static grids at or above mesh_voxel_limit use SurfaceMesh; compound parts are capped at 1,000,000.
 vox-terrain-title = Terrain-gravity bridge
-vox-terrain-desc = Voxel grids can be fed directly into rapier::terrain_gravity polyhedron gravity:
-vox-terrain-li-direct = terrain_gravity_direct — brute O(N²) vertex sum; baseline / validation.
-vox-terrain-li-fft = terrain_gravity_fft — frequency-domain convolution O(N log N); preferred for large grids.
-vox-terrain-li-poly = polyhedron_gravity — Werner–Scheeres raw API.
+vox-terrain-desc = Irregular and planetary terrain gravity lives in rapier::terrain_gravity and is exposed as separate C ABI probes:
+vox-terrain-li-direct = terrain_gravity_dem — direct sum over every DEM cell, the baseline the registered DEM law uses.
+vox-terrain-li-fft = terrain_gravity_dem_fft — for grids above 100×100 it uses a far-field point mass from the DEM's total mass and centre of mass; smaller grids fall back to direct summation.
+vox-terrain-li-poly = terrain_polyhedron_gravity — Werner–Scheeres constant-density polyhedron gravity.
 vox-cases-title = Typical use cases
 vox-case-lunar-title = Lunar surface landing
 vox-case-lunar-desc = 100 m lunar grid + 12 Mascon blocks; simulate lander gravity-gradient disturbance on descent.
@@ -257,25 +259,25 @@ vox-case-proximity-desc = Because convex decomposition yields a bounded collider
 # ---- Events page ----
 evt-tag = // mps-core
 evt-title = Event System
-evt-desc = Collision and contact-force events with three dispatch modes and a C callback ABI — built on a lockless SPSC ring buffer.
+evt-desc = Collision and contact-force events with three dispatch modes and a C callback ABI — a legacy Vec queue by default, plus optional lockless SPSC event rings.
 evt-types-title = Event types
-evt-types-lead = Two physics event records are emitted by world_step and drained through the event rings.
+evt-types-lead = Two physics event records are emitted by world_step and read from the legacy Vec queue or the optional event rings.
 evt-col-type = Type
 evt-col-fields = Fields
 evt-row-collision = started, collider1, collider2, sensor, removed
-evt-row-contact = collider1, collider2, total_force, max_force_direction, max_force_magnitude
+evt-row-contact = collider1, collider2, total_force, total_force_magnitude, max_force_direction, max_force_magnitude
 evt-modes-title = Dispatch modes
 evt-mode-poll-title = Poll
-evt-mode-poll-desc = Events are pushed to a background Vec; the application drains them on demand between frames.
+evt-mode-poll-desc = Events are appended to the legacy Vec queue (the default mode); the application reads them between frames and clears the queue with world_clear_events.
 evt-mode-callback-title = Callback
 evt-mode-callback-desc = A direct unsafe extern "C" callback fires in real time; keep the callback free of heavy Rust work.
 evt-mode-both-title = Both
-evt-mode-both-desc = Events are both queued and dispatched to the callback — used for tests and hot replay.
+evt-mode-both-desc = Events are pushed to the event ring and dispatched to the registered callback in the same step.
 evt-ring-title = Ring buffer
 evt-ring-desc = The high-frequency path uses an SPSC EventRing<T>, lockless single-producer / single-consumer.
-evt-ring-li-1 = MAX_EVENT_RECORDS = 16 384 — capacity of one ring.
-evt-ring-li-2 = Producer: the Rapier callback thread inside world_step.
-evt-ring-li-3 = Consumer: the Java render-frame thread; drain() returns the latest N.
+evt-ring-li-1 = MAX_EVENT_RECORDS = 16 384 caps the legacy Vec queue; ring capacity is chosen at init (clamped to 1 000 000 records).
+evt-ring-li-2 = Producer: the physics thread, inside the Rapier event handler during world_step.
+evt-ring-li-3 = Consumer: the Java drain thread; world_drain_collision_event_ring returns at most the caller's buffer capacity.
 evt-forces-title = ForceLaw dispatch
 evt-forces-lead = rapier::forces::ForceRegistry takes typed registrations; every step aggregates a ForceReport.
 evt-force-coulomb = CoulombFrictionLaw — static / dynamic friction with a velocity threshold.
@@ -291,22 +293,22 @@ arena-tag = // mps-core
 arena-title = Shared Memory Arena
 arena-desc = A DirectByteBuffer zero-copy bridge between Java and the Rust rigid-body state — one world_step call per frame, no per-object JNI.
 arena-why-title = Why an Arena
-arena-why-lead = Classic JNI per-object get/setField costs 10 ms+ per frame at 1000 bodies.
-arena-why-body = The shared Arena lays out rigid-body SoA data in one direct byte buffer; Java reads and writes without crossing the Rust boundary. Only one world_step FFI call happens per frame.
+arena-why-lead = Classic JNI costs one native call per read and one per write: 200+ calls and about 20 microseconds of overhead per frame at 100 bodies.
+arena-why-body = The shared arena lays rigid-body state out in one native buffer that Java maps directly — a single 1 GiB mapping, or up to 1024 segments once the arena outgrows it — so reads and writes never cross the Rust boundary. Only one worldStep JNI call happens per frame.
 arena-layout-title = Memory layout
-arena-layout-desc = rapier::shared_arena header + SoA slot array + recycle ring.
+arena-layout-desc = The mps-arena wire format (MPS_ARENA_VERSION 7): a 176-byte frame header that publishes every region offset, 144-byte body slots, 96-byte collider slots, 64-byte body cold records, 128-byte joint records, the command ring (64-byte slots) and the event ring (64-byte slots), mapped as 1 GiB segments, up to 1024. A slot's flags bit0 means differs from the frame before the one you are reading.
 arena-mods-title = Sub-modules
-arena-mod-header = header.rs — magic / version / capacity validation.
-arena-mod-layout = layout.rs — BodySlot field offset constants.
-arena-mod-ring = ring.rs — SPSC event ring reuse.
-arena-mod-holes = holes.rs — O(1) recycling of freed slots.
+arena-mod-header = mps-arena header.rs — magic, version, flags (including the command-protocol handshake) and every region offset.
+arena-mod-layout = mps-arena layout.rs — the 64-byte command wire format and the per-arena parameter block.
+arena-mod-ring = mps-arena ring.rs — the lock-free SPSC command ring and event ring.
+arena-mod-holes = mps-arena holes.rs — the body, collider, joint and body-cold record writers, the handle map and the force report.
 arena-flow-title = Per-frame protocol
-arena-flow-step-1 = Java side: arena_write_* sets this frame's target positions / forces / torques.
-arena-flow-step-2 = A single world_step(world, dt) FFI call triggers the simulation.
-arena-flow-step-3 = arena_read_* reads updated positions / velocities straight from the DirectByteBuffer.
-arena-flow-note = No GetFieldID / CallObjectMethod anywhere; the JNI reference table stays empty, so there is no GC risk.
+arena-flow-step-1 = Java side: write one 64-byte command slot per change into the command ring (cmd_type at 0, body_index at 4, a0..a6 at 8..64) and bump cmd_write.
+arena-flow-step-2 = A single worldStep(world, dt) JNI call drains the ring, rejects malformed commands (counted in cmd_rejected), steps physics and publishes every slot.
+arena-flow-step-3 = Java side: read body and collider slots straight from the mapped buffer, bracketed by frame_generation; a command names its target by arena body index, and the handle map is the only bridge to a crate handle.
+arena-flow-note = No GetFieldID / CallObjectMethod anywhere, so the JNI reference table stays empty. The host declares command protocol 3 in header flags bits 16..32 once after mapping; a missing or different declaration makes the drain reject every command in the batch.
 arena-java-title = Java side example
-arena-java-desc = DirectByteBuffer + JNI is the standard Java 21 idiom:
+arena-java-desc = worldGetArenaDirectByteBuffer wraps the native arena in a java.nio.ByteBuffer; a segmented arena must be mapped segment by segment:
 
 # ---- Cosmos page ----
 cosmos-tag = // mps-cosmos
@@ -314,7 +316,7 @@ cosmos-title = Cosmos Rigid Body
 cosmos-desc = CosmosWorld — a separate orbital-scale physics domain, independent of mps-core's Rapier World.
 cosmos-what-title = What Cosmos is
 cosmos-what-lead = mps-cosmos provides an orbital physics domain that does not share a World with mps-core.
-cosmos-what-body = Unlike mps-core's Rapier stepping, CosmosWorld uses Verlet integration (verlet_step) and pairwise n-body mutual gravity (n_body_acceleration_reduce), with an SIMD far-field monopole path (far_field_monopole_simd) for the high-count case. It is built for long-duration orbital evolution without rigid-body contact solving.
+cosmos-what-body = Unlike mps-core's Rapier stepping, CosmosWorld advances bodies with an explicitly selected orbital integrator (RapierForce, Verlet, Yoshida4, ForestRuth8, or a Kahan-compensated variant), adaptive celestial gravity, pairwise n-body mutual attraction (n_body_acceleration_reduce), and a SIMD far-field monopole path (far_field_monopole_simd) for the high-count case. It is built for long-duration orbital evolution without rigid-body contact solving.
 cosmos-mods-title = Sub-modules
 cosmos-mod-kepler-title = kepler.rs
 cosmos-mod-kepler-desc = Kepler equation iteration / six-element ↔ Cartesian conversion.
@@ -333,16 +335,16 @@ cosmos-mod-debris-desc = Debris cloud evolution / Kessler syndrome model.
 cosmos-mod-gnss-title = gnss.rs
 cosmos-mod-gnss-desc = L1 / L5 pseudorange / multi-frequency ionosphere-free solution.
 cosmos-nbody-title = n-body mutual gravity
-cosmos-nbody-lead = Every CosmosWorld frame computes GM · m / r² pairwise across all bodies, O(N²).
+cosmos-nbody-lead = Every CosmosWorld frame computes GM · m / r² pairwise across all registered n-body sources, O(N²).
 cosmos-nbody-note = For N ≤ 20 the direct pairwise is faster than a BH tree; this is exactly the scale of a solar-system-level simulation.
 cosmos-bodies-title = Body catalogue ({ $count })
-cosmos-bodies-desc = JPL DE441 provides the GM, orbital elements, and phase of 10 primary bodies; injected into CosmosWorld at init.
+cosmos-bodies-desc = JPL DE441 supplies the GM, shape and harmonic data of the 10 primary bodies (Sun to Neptune) and 30 moons; they are registered as gravity sources on demand through cosmos_world_add_celestial / cosmos_world_add_moon, so a new CosmosWorld starts with none.
 cosmos-class-world-title = World & Bodies
-cosmos-class-world-desc = world.rs / bodies.rs — CosmosWorld, central body + sun, the 10-body DE441 catalogue, and batch insertion (cosmos_world_add_n_body).
+cosmos-class-world-desc = world.rs / bodies.rs — CosmosWorld, central body + sun, the 10-body DE441 catalogue (registered on demand through cosmos_world_add_celestial / cosmos_world_add_moon), and n-body source registration (cosmos_world_add_n_body).
 cosmos-class-gravity-title = Gravity
-cosmos-class-gravity-desc = gravity.rs — Newtonian point-mass and pairwise n-body mutual gravity (n_body_acceleration_reduce) with a SIMD far-field monopole path (far_field_monopole_simd).
+cosmos-class-gravity-desc = gravity.rs + integrator.rs — adaptive celestial gravity (ellipsoid, spherical harmonics, J2-J6 zonals, point mass) and pairwise n-body mutual gravity (n_body_acceleration_reduce) with a SIMD far-field monopole path (far_field_monopole_simd), plus the central body's 1PN/2PN relativistic terms.
 cosmos-class-integrator-title = Integrators
-cosmos-class-integrator-desc = integrator.rs — verlet_step, n-body acceleration reduce, and high-order + Kahan-compensated steppers (advance_highorder_kahan) for long arcs.
+cosmos-class-integrator-desc = integrator.rs — six selectable modes: RapierForce, Verlet, Yoshida4 (the Rust default), ForestRuth8, and Yoshida4Kahan / ForestRuth8Kahan, built on verlet_step, explicit_highorder_step and advance_highorder_kahan.
 cosmos-class-orbit-title = Orbit & Diagnostics
 cosmos-class-orbit-desc = orbit.rs / orbit_diagnostics.rs — six-element conversion, Hill radius (cosmos_hill_radius_for), and state snapshots for monitoring drift.
 cosmos-class-flight-title = Flight & Perturbation
@@ -391,7 +393,7 @@ batch-preset-sticky-desc = No bounce, high friction. Good for ground/walls and s
 batch-preset-bouncy-title = Bouncy
 batch-preset-bouncy-desc = Low friction, high restitution, more CCD substeps. Good for bouncing/stacking demos.
 batch-merge-title = Merge strategy
-batch-merge-lead = The manager groups by material, collision groups, sensor flag, and parent body; same-group static shapes merge into a compound.
+batch-merge-lead = The manager groups by material, collision and solver groups, sensor flag, event/hook masks, erosion margin, and parent body; same-group static shapes merge into a compound.
 batch-merge-same-material = Same material + same collision groups + static
 batch-merge-compound = Merged into a single compound collider (one insert)
 batch-merge-diff-material = Different material or different collision groups
@@ -418,22 +420,22 @@ batch-example-lead = Build a ColliderRequest array, pass to batch_add_colliders;
 # ---- JNI page ----
 jni-tag = // mps-jni
 jni-title = Java JNI Bindings
-jni-desc = mps-jni exports { $methods } methods to org.polaris2023.mps.rapier.RapierNative via the jni! / jni_e_c! macros.
+jni-desc = mps-jni exports { $methods } methods to org.polaris2023.mps.MPSNative via the jni! / jni_e_c! / jni_space! macros.
 jni-codegen-title = Macro code generation
 jni-codegen-lead = Three declarative macros wrap a Rust closure into an export_named JNI symbol; type tables live in @ty / @default arms.
-jni-codegen-body = jni! handles plain methods that don't need JNIEnv; jni_e_c! adds the env / class types for callback-install methods; jni_space! is the cosmos entry with jni!'s exact shape. The extra type tables stay in lockstep with jni!'s.
+jni-codegen-body = jni! handles plain methods that don't need JNIEnv; jni_e_c! declares env / class explicitly for entries that need the JNIEnv or jclass (cosmos load/save, strings, byte arrays); jni_space! is the cosmos entry with jni!'s exact shape. The extra type tables stay in lockstep with jni!'s.
 jni-codegen-note = The macro body wraps the closure in catch_unwind(AssertUnwindSafe); on failure it falls back to @default instead of aborting the JVM process.
 jni-panic-title = Panic isolation
-jni-panic-lead = Any Rust panic is mapped by catch_unwind to ERR_INTERNAL and a zero value of the declared return type.
+jni-panic-lead = Any Rust panic is mapped by catch_unwind to ERR_INTERNAL and the failure value of the declared return type (-1 for handles and indices, false for booleans, null for references).
 jni-panic-body = A JVM abort is almost unrecoverable, so each export fn has a panic net; the side effect is dirty state — callers should bracket suspect calls between world_step and check last_error_code().
 jni-mangle-title = Symbol mangling
 jni-mangle-desc = The export_name must match the Java class FQN exactly: '.' becomes underscore, and '_' inside an identifier becomes '_1'.
 jni-col-class = Java class
 jni-col-symbol = Exported symbol prefix
-jni-mangle-note = Forgetting _1 makes System.load succeed but dlsym fail → UnsatisfiedLinkError; the library name is mps (mps-jni's [lib] name), so no _1 is needed anywhere — underscore mangling only applies to class-FQN packages like cn_1grass_1block.
+jni-mangle-note = Forgetting _1 makes System.load succeed but dlsym fail → UnsatisfiedLinkError; the library name is mps (mps-jni's [lib] name), so it needs no _1 itself — underscore mangling applies only to '_' inside the class-FQN identifiers.
 jni-groups-title = API surface groups ({ $ffi } extern C entries)
 jni-group-abi-title = ABI / version
-jni-group-abi-desc = abiVersion / abiSupportsFfm / abiSupportsJni / last_error_code / last_error_message / clear.
+jni-group-abi-desc = abiVersion / abiSupportsFfm / abiSupportsJni / abiLastErrorCode / abiLastErrorMessage / abiClearLastError / tyndallSourceAbiVersion. The error slot is thread-local per cdylib, so read it from the library that reported the error.
 jni-group-world-title = world_*
 jni-group-world-desc = create / step / destroy / gravity / force-law install / event registration. { $count } FFI entries.
 jni-group-rb-title = rigid_body_*
@@ -449,7 +451,7 @@ jni-group-forces-desc = solar-wind dynamic pressure / Eddington radiation pressu
 jni-group-aero-title = Aerodynamics / fluid
 jni-group-aero-desc = aero_apply_surfaces / aero_apply_voxel_grid / fluid AABB drag and buoyancy.
 jni-group-arena-title = Arena zero-copy bridge
-jni-group-arena-desc = arenaAsDirectByteBuffer / arena_read_double / arena_write_double — read/write physics state without JNI round-trips.
+jni-group-arena-desc = worldGetArenaDirectByteBuffer / cosmosWorldGetArenaDirectByteBuffer wrap the shared arena as a java.nio.ByteBuffer; a segmented arena has no single buffer and is mapped through its per-segment address / size accessors.
 jni-group-cosmos-title = cosmos_*
 jni-group-cosmos-desc = CosmosWorld create / celestial registration / n-body mutual gravity / Verlet advance / step_n batch.
 jni-group-spaceflight-title = spaceflight_*
@@ -459,14 +461,14 @@ jni-group-disaster-desc = disaster_add_typhoon / disaster_add_tornado / disaster
 jni-group-volcano-title = volcano_*
 jni-group-volcano-desc = volcano_add / volcano_apply: eruptive plume flow, lava-bomb ejecta and progressive rigid-body melting.
 jni-handle-title = Handle packing
-jni-handle-lead = RigidBodyHandle folds into a single jlong: high 32 bits store the index, low 32 bits the generation, matching Rapier's into_raw_parts() order.
+jni-handle-lead = RigidBodyHandle folds into one nonzero jlong: mps-core packs the generation in the high 32 bits and the index in the low 32, plus one; the cosmos world packs the index high and the generation low, plus one. The +1 keeps the first handle distinct from the Java-side failure sentinel 0.
 jni-handle-note = Not splitting into two jints keeps ABI alignment with RigidBodyHandleRaw (a single u64) and avoids a generation race between two JNI reads.
 jni-arena-title = Zero-copy Arena bridge
-jni-arena-lead = arenaAsDirectByteBuffer uses NewDirectByteBuffer (a standard JNI API since Java 1.4) to expose the native Arena memory directly as a java.nio.ByteBuffer.
-jni-arena-body = The Java side reads/writes purely through DoubleBuffer with no JNI upcalls; the per-frame native→jdoubleArray copy disappears, and the hot path barely sees JNI scheduling.
+jni-arena-lead = worldGetArenaDirectByteBuffer uses NewDirectByteBuffer (a standard JNI API since Java 1.4) to expose the native arena memory directly as a java.nio.ByteBuffer; a segmented arena is rejected and must be mapped segment by segment.
+jni-arena-body = The Java side reads/writes purely through DoubleBuffer with no JNI upcalls; the per-frame native→jdoubleArray copy disappears, and the hot path barely sees JNI scheduling. A segmented arena has no single buffer: map every segment through worldGetArenaSegmentAddress / Size.
 jni-deploy-title = Deployment
 jni-deploy-lib = The cargo build --release -p mps-jni product mps.dll goes into src/main/resources/natives/.
-jni-deploy-load = On the Java side, System.load("mps") per architecture; on failure UnsatisfiedLinkError will carry the offending symbol name.
+jni-deploy-load = On the Java side, System.loadLibrary("mps") per architecture; on failure UnsatisfiedLinkError carries the offending symbol name.
 jni-deploy-version = ABI is negotiated via abiVersion(); mps-web self-reports v{ $version }, any runtime mismatch should cause the caller to abort.
 # ---- Debug replay page ----
 nav-debug-replay = Debug Replay
@@ -483,28 +485,28 @@ replay-col-value = Value
 replay-col-meaning = Meaning
 replay-row-frame-count = Number of retained frames.
 replay-row-dropped = Oldest frames evicted by the ring (0 unless the ring overflowed).
-replay-row-magic = Frame header. The magic slot carries 0x4d50534452303131 ("MPSDR01") as f64 bits — verify before decoding.
-replay-row-body-count = Number of bodies in this frame (fixed + dynamic, the full snapshot).
+replay-row-magic = Frame header. The magic slot carries the ASCII tag MPSDR01..MPSDR05 as f64 bits; the version decides which tail sections follow: 01 none, 02 events, 03 scopes and attaches, 04 adds sector metadata, 05 adds domains.
+replay-row-body-count = Number of enabled bodies captured for this frame.
 replay-row-dt = Frame delta time in seconds — the step dt at capture time.
-replay-row-handle = Packed RigidBodyHandleRaw u64 (same packing as worldBodySnapshot: high 32 = index, low 32 = generation).
+replay-row-handle = Packed RigidBodyHandleRaw u64, the same packing as worldBodySnapshot: high 32 = generation, low 32 = arena index, plus one so that 0 means invalid.
 replay-row-lanes = 13 f64 per body: offset 0 = x, 1 = y, 2 = z, 3..7 = quaternion (i,j,k,w), 7..10 = linear velocity, 10..13 = angular velocity — the same 13-lane layout as worldBodySnapshot; see rigid_body.h `BodySnapshot` for the authoritative lane table.
-replay-blob-note = The blob is little-endian native order; read it through a DoubleBuffer with ByteOrder.nativeOrder(). Frame reads during recording are also available via debugRecordingFrame (layout without the leading frame_count/dropped slots).
+replay-blob-note = The blob is written in native byte order; read it through a DoubleBuffer with ByteOrder.nativeOrder(). Frame reads during recording are also available via debugRecordingFrame (layout without the leading frame_count/dropped slots).
 replay-java-title = Minimal Java replay loop
-replay-java-lead = No new dependency: Unsafe.allocateMemory for the blob, DoubleBuffer for decoding, and any Canvas/BufferedImage renderer doing a fixed-axis orthographic projection.
-replay-java-note = The example keeps only poses for rendering; keep the velocity lanes when you need motion vectors or trail rendering. Handles are stable across frames, so entity colors/labels survive the whole recording.
+replay-java-lead = No new dependency: java.lang.foreign (Arena + MemorySegment) for the blob, plus any Canvas/BufferedImage renderer doing a fixed-axis orthographic projection.
+replay-java-note = The example keeps only poses for rendering; keep the velocity lanes when you need motion vectors or trail rendering. Every tail section is skipped by its count, so the pose loop is the same for v1 to v5. Handles are stable across frames, so entity colors/labels survive the whole recording.
 replay-recenter-title = Floating origin interaction
 replay-recenter-lead = A long-haul flight recentering shifts every body by the same offset; recorded frame coordinates jump by that offset exactly once.
-replay-recenter-note = Render relative-to-pivot instead of absolute coordinates and the jump disappears from the picture. cosmosWorldRecenter must be called between steps, never mid-step.
+replay-recenter-note = Render relative-to-pivot instead of absolute coordinates and the jump disappears from the picture. cosmosWorldRecenter must be called between steps, never mid-step, and writes the applied translation (-pivot); a world whose frame graph is not empty refuses and reports a zero offset.
 replay-viz-title = Trajectory viewer
 replay-viz-lead = The frame below is a built-in two-frame sample decoded at render time into per-body XZ trajectories (top-down orthographic, one polyline per handle, dot = start, ring = end).
 replay-viz-hint = The Rust decoder accepts both MPSDR01 (v1) and MPSDR02 (v2, with event sections) frames; the built-in sample ends with one collision-started event, which the plot reports as a badge.
 replay-viz-note = This static plot comes from the built-in sample. Paste a real export into the browser decoder below to inspect its frames without a server.
-replay-events-title = v2 event section
-replay-events-lead = Collision start/stop and contact-force events can be recorded into the frame tail. Enable with debugRecordingEnableEvents after start; frames then carry the MPSDR02 magic and an event section.
-replay-events-note = Backward-compatible by design: the magic slot identifies the version, so v1 viewers stop at the body table and v2 viewers skip the event section on MPSDR01 frames. kind: 1 = collision-start, 2 = collision-stop, 3 = contact-force (5 f64 slots per event).
+replay-events-title = Frame tail sections (v2 to v5)
+replay-events-lead = Enable with debugRecordingEnableEvents after start: frames then carry the MPSDR02 magic and an event section. Pushing a frame scope or an attachment raises a frame to MPSDR03, star-sector metadata to MPSDR04, and a universe-domain entry to MPSDR05.
+replay-events-note = Each version only appends sections, and every section starts with a count slot, so an older viewer can skip what it does not know. Event kinds: 1 = collision-start, 2 = collision-stop, 3 = contact-force, 4 = cross-frame reparent (handleB carries the new frame id + 1); five f64 slots per event.
 replay-auto-title = Auto recenter
 replay-auto-lead = Instead of deciding when to recenter on the Java side, call cosmosWorldAutoRecenter after each step: it recenters onto the pivot body only when the distance from the origin exceeds the threshold.
-replay-auto-note = Returns 1 when the world actually moved (offset written), 0 when untouched. Invalid thresholds (<= 0, NaN) are rejected with ERR_INVALID_ARGUMENT; a missing pivot is a silent no-op.
+replay-auto-note = Returns 1 when the world actually moved (offset written), 0 when it did not: a threshold of 0 or less, a non-finite threshold, an unknown pivot or a non-finite pivot position all return 0 without moving anything. A world whose frame graph is not empty also refuses, with a zero offset.
 replay-decoder-title = Decode a blob in the browser
 replay-decoder-lead = Paste the Base64 encoding of an exported blob and this page decodes it locally with atob + DataView. Nothing is uploaded: the site is a static export with no backend.
 replay-input-label = Base64 blob (whitespace and line breaks are ignored)
@@ -512,7 +514,7 @@ replay-input-placeholder = Paste Base64 here, then press Decode (Ctrl+Enter).
 replay-decode-action = Decode
 replay-decode-idle = Waiting for a blob.
 replay-decode-ok = Decoded.
-replay-decoder-note = The magic, frame_count, body_count, dt and every 13-lane body row are validated before rendering; an invalid blob reports the first failure instead of partial data. The slot layout is the same one the Java sample above reads.
+replay-decoder-note = The magic, frame_count, body_count, dt and every 13-lane body row are validated before rendering; an invalid blob reports the first failure instead of partial data. The decoder accepts the v1 and v2 frame layouts only and reports MPSDR03 to MPSDR05 as an unsupported version; the Java sample above skips their tail sections by count.
 replay-field-frames = frames
 replay-field-dropped = dropped
 replay-field-events = events
@@ -537,16 +539,16 @@ ffm-tag = // MPS
 ffm-title = Java FFM Bindings
 ffm-desc = ABI probing and version negotiation entrypoint for the Foreign Function & Memory API (JEP 454), targeting Java 25+ callers.
 ffm-what-title = FFM's role here
-ffm-what-lead = mps-ffm is a three-function lightweight crate: it only exposes the ABI version and per-end capability bits for runtime negotiation.
-ffm-what-body = The actual rigid_body.h entries are still down-called by the Java side directly through Linker.downcallHandle; crates/mps-ffm does NOT replicate any method signature. Its job is to let Java get abi_version() the moment the .dll/.so is loaded, and decide whether to take the FFM or JNI path.
+ffm-what-lead = mps-ffm is a small probe cdylib: the ABI version, capability bits, the per-cdylib error-slot note and three smoke probes.
+ffm-what-body = The actual rigid_body.h entries are still down-called by the Java side directly through Linker.downcallHandle; crates/mps-ffm replicates no method signature. Its job is to let Java get abi_version() the moment the .dll/.so is loaded, decide whether to take the FFM or JNI path, and read the formula-layer error slot through last_error_*.
 ffm-surface-title = ABI surface
-ffm-surface-lead = Three #[unsafe(no_mangle)] extern C functions with #[repr(C)] Bool return values.
-ffm-surface-note = Pure ABI probing with no world access; Java Linker down-calls these first, then switches into world_create / world_step etc.
+ffm-surface-lead = One u32 version entry, four #[repr(C)] Bool capability bits, a static per-cdylib error-slot note and three u32 smoke probes.
+ffm-surface-note = No world handle crosses this boundary: the recording probe creates and destroys its own world. Java calls these first, then switches into world_create / world_step.
 ffm-vs-title = JNI vs FFM comparison
 ffm-col-feature = Feature
 ffm-row-min-java = Minimum Java
 ffm-row-binding = Binding style
-ffm-row-jni-bind = Java native methods + javah header generation
+ffm-row-jni-bind = Java native methods + explicit export_name symbols
 ffm-row-ffm-bind = Linker.downcallHandle + FunctionDescriptor
 ffm-row-overhead = Call overhead
 ffm-row-jni-over = High (Env per call)
@@ -561,15 +563,15 @@ ffm-layout-title = Linker downcall layout
 ffm-layout-desc = The Java side writes a FunctionDescriptor from the C ABI describing args and return types; the Linker produces a method handle invoked via invokeExact.
 ffm-header-title = C ABI input
 ffm-header-lead = Java treats rigid_body.h as the contract and mirrors #[repr(C)] structs via memory layouts.
-ffm-header-cbindgen = The cbindgen-generated rigid_body.h (~5400 lines) is the single source of truth.
+ffm-header-cbindgen = The cbindgen-generated rigid_body.h (about 17,000 lines) is the single source of truth.
 ffm-header-structs = Vec3 / Quat / ShapeDesc / event records are all #[repr(C)] flat; Java MemoryLayout computes offsets.
-ffm-header-load = Linker + SymbolLookup.loaderLookup() loads mps with no JNIEnv dependency.
+ffm-header-load = Linker + SymbolLookup.loaderLookup() loads the mps-ffm probe, with no JNIEnv dependency.
 ffm-header-note = Any cbindgen field change forces a Java layout update; abi_version() is the version gatekeeper.
 ffm-alloc-title = Allocation strategy
 ffm-alloc-segment-title = MemorySegment
 ffm-alloc-segment-desc = Each call allocates a temporary segment; the arena allocator closes them together with a clear lifetime.
 ffm-alloc-arena-title = Shared Arena
-ffm-alloc-arena-desc = Bulk state read/write goes through the mps-core Arena; Java gets a DirectByteBuffer wrapper, zero-copy.
+ffm-alloc-arena-desc = Bulk state read/write goes through the mps-core Arena; Java wraps the native address directly (ByteBuffer or MemorySegment), zero-copy, one segment at a time.
 ffm-alloc-shared-title = Foundation
 ffm-alloc-shared-desc = JNI and FFM both share the mps-core Arena state — different routes, same destination.
 ffm-status-title = Current status
@@ -592,16 +594,16 @@ api-row-collider = shapes / friction / collision groups / sensors
 api-row-query = ray cast / shape cast / point projection / sweeps
 api-row-disaster = Typhoon / tornado / hailstorm field sources (world side).
 api-row-volcano = Volcanic eruption: plume / lava bombs / melting (world side).
-api-prefix-note = The sum matches CORE_FFI_COUNT; unlisted prefixes (aero_ / fluid_ / trajectory_ / anvilkit_ / cosmos_ / molecular_ / events / force law) live in their domain sections.
+api-prefix-note = The six groups above are a subset of CORE_FFI_COUNT; the remaining prefixes (soft_body_ / space_ / fluid_ / character_ / tyndall_ / anvilkit_ / events / force law) live in their domain sections.
 api-handles-title = Common handle types
 api-col-type = Type
 api-col-scope = Scope
 api-handle-world = Physics world; lifecycle from world_create to world_destroy.
 api-handle-rigid = Rigid body index+generation, packed as u64, reused across calls.
 api-handle-collider = Collider index+generation; may be detached from its parent rigid body.
-api-handle-rb-build = Builder chain; ownership transfers on insert_with_parent.
-api-handle-col-build = Collider builder; ownership transfers to world on build_insert.
-api-handle-joint = Joint builder; voided after world_add_impulse_joint succeeds.
+api-handle-rb-build = Builder chain; rigid_body_builder_build consumes it and returns a RigidBodyMemHandle that world_insert_rigid_body consumes.
+api-handle-col-build = Collider builder; collider_builder_build returns a ColliderMemHandle that world_insert_collider or world_insert_collider_with_parent consumes.
+api-handle-joint = Joint builder; world_insert_impulse_joint consumes it even when the insert fails, so never destroy it afterwards (only a null pointer is left alone).
 api-handle-rtree = Broad-phase R-tree for collider/query culling.
 api-handle-crbtree = C-side red-black tree for joints / collision pairs, O(log n) queries.
 api-handle-cc = Character controller handle wrapping capsule scan + contact solve.
@@ -609,7 +611,7 @@ api-records-title = Flat record types
 api-records-lead = All #[repr(C)] flat, written cleanly by Java / JNI / FFM ends alike.
 api-record-vec3 = Vec3 — three f64 axes in x/y/z order.
 api-record-quat = Quat — (i, j, k, w) quaternion; builders convert to axis-angle.
-api-record-aabb = AabbDesc — min/max + user tag for query ranges.
+api-record-aabb = AabbDesc — min/max bounds for query ranges.
 api-record-shape = ShapeDesc — shape_type + a/b/c/d params, covering sphere / cuboid / capsule / cone etc.
 api-record-event = CollisionEventRecord / ContactForceEventRecord — event ring buffer payloads.
 api-record-filter = QueryFilterDesc / InteractionGroupsDesc — query filter bitmasks.
@@ -620,8 +622,8 @@ api-lifecycle-title = World lifecycle call sample
 api-stability-title = ABI stability contract
 api-stability-cbindgen = rigid_body.h is cbindgen-generated; skipping hand-edits is a hard error.
 api-stability-repr = All public structs are #[repr(C)] with fixed field order, alignment, and padding.
-api-stability-version = abi_version() is the mandatory negotiation entry; callers must abort on runtime mismatch.
-api-stability-redline = Formula modules may only expose crate-internal pub fn; only pub extern C fn enter rigid_body.h. The C ABI red line is guarded by cargo build -p mps-core + a header git diff.
+api-stability-version = Version negotiation goes through the mps-ffm probe's abi_version(); callers must abort when the runtime value differs from the one they were built against.
+api-stability-redline = Formula modules publish their own extern C entries through the mps-ffm cdylib; only mps-core pub extern C fn enter rigid_body.h. The C ABI red line is guarded by cargo build -p mps-core + a header git diff.
 # ---- Footer ----
 footer-text = MPS Motion Physics System v{ $version }
 nav-group-overview = Overview
@@ -653,38 +655,38 @@ soft-desc = XPBD / MassSpring deformable bodies — cloth, tetrahedral volume me
 
 soft-overview-title = Overview
 soft-overview-lead = A soft body is a collection of particles connected by distance constraints (XPBD) and/or springs (MassSpring), optionally wrapped in a triangle shell or a tetrahedral volume mesh.
-soft-overview-body = Every soft body owns an independent gravity field, a sleep/wake state, and a set of XPBD distance constraints plus MassSpring springs. The solver is selected per body via soft_body_configure_solver — XPBD for stiff structural cloth/flesh, MassSpring for bouncy rope/jelly. All state is exposed read-write through the Arena, so Java reads particles/tetrahedra/triangles/edges with zero per-object JNI.
+soft-overview-body = Every soft body owns an independent gravity vector, a sleep flag, and a set of XPBD distance constraints plus MassSpring springs. The solver is selected per body via soft_body_configure_solver — XPBD for stiff structural cloth/flesh, MassSpring for bouncy rope/jelly. State is read back through the soft_body_read_* bulk calls; the shared Arena carries only rigid bodies and colliders.
 
 soft-solver-title = Solver
-soft-solver-desc = Two solvers share the same particle buffer; switch with soft_body_configure_solver(world, id, solver, iterations, dt).
+soft-solver-desc = Two solvers share the same particle buffer; a new body starts in MassSpring, and soft_body_configure_solver(world, id, solver_mode, iterations, compliance) switches it (XPBD is required for distance and tetra constraints).
 soft-solver-li-1 = XPBD — rigid-compliance distance constraints with per-constraint compliance and compression; pairs with tetrahedral volume conservation for incompressible flesh.
 soft-solver-li-2 = MassSpring — Hookean springs (soft_body_add_spring) with per-spring stiffness; cheap and stable for ropes, cloth, and gelatin.
-soft-solver-li-3 = Per-constraint anisotropic compliance (soft_body_set_distance_constraint_compliance) lets an edge resist stretch differently along its axis for directional stiffness.
+soft-solver-li-3 = Per-constraint stretch and compression compliance (soft_body_set_distance_constraint_compliance / soft_body_set_distance_constraint_compression) plus body-level orthotropic axes (soft_body_set_anisotropy) give directional stiffness.
 
 soft-data-title = Data Model
-soft-data-desc = A soft body is four parallel arrays plus two constraint sets; all are Arena-readable.
-soft-data-li-1 = Particles — soft_body_add_particle(pos, inv_mass, pinned); read via soft_body_read_particles.
+soft-data-desc = A soft body is four parallel arrays plus two constraint sets, all read back through the soft_body_read_* FFI calls.
+soft-data-li-1 = Particles — soft_body_add_particle(x, y, z, mass, pinned); mass is ignored when pinned, which sets inv_mass = 0; read via soft_body_read_particles.
 soft-data-li-2 = Tetrahedra — soft_body_add_tetrahedron(a,b,c,d) for volume meshes; rest volume cached for conservation; read via soft_body_read_tetrahedra.
 soft-data-li-3 = Triangles — soft_body_add_triangle(a,b,c) build the shell; read via soft_body_read_triangles.
 soft-data-li-4 = Edges — springs and distance constraints; read via soft_body_read_edges.
 
 soft-cap-title = Capability Matrix (Phases 0–21)
-soft-cap-lead = Each card maps to a real soft_body_* FFI delivered in the workspace. Phases 22–25 add a zero-fork FFI safety line (see below).
+soft-cap-lead = Each card maps to a real soft_body_* FFI delivered in the workspace. Phases 22–25 add a zero-fork FFI safety line; the wider 96-entry surface also ships stress and rest-length read/write, rope and grid builders, Phase 27–34 material models, and soft_body_voxel_build / soft_body_voxel_dig with granular_link_voxel_dig.
 
 soft-cap-01-title = Base Body & Particles
 soft-cap-01-desc = soft_body_create + soft_body_add_particle; free or pinned particles with independent inv_mass. The foundation every later feature builds on.
 soft-cap-02-title = Triangle Shell
 soft-cap-02-desc = soft_body_add_triangle registers the 3 structural edges as distance constraints; the shell drives cloth and surface contact.
 soft-cap-03-title = Tetrahedral Volume Mesh
-soft-cap-03-desc = soft_body_add_tetrahedron + soft_body_build_tetra_mesh build an incompressible volumetric body; rest volumes are cached for volume conservation.
+soft-cap-03-desc = soft_body_add_tetrahedron + soft_body_build_tetra_mesh build a volumetric body; resting signed volumes are cached, and soft_body_set_volume_conservation makes the mesh incompressible.
 soft-cap-04-title = Springs (MassSpring)
 soft-cap-04-desc = soft_body_add_spring + soft_body_set_spring_stiffness — Hookean links for ropes, cloth, and jelly with tunable stiffness.
 soft-cap-05-title = Distance Constraints
 soft-cap-05-desc = soft_body_add_distance_constraint with per-constraint compliance and compression; the XPBD structural backbone.
 soft-cap-06-title = Cloth & Bending
-soft-cap-06-desc = soft_body_add_bending adds angular bending resistance on top of the triangle shell for stiff fabric and fol-do-not-collapse surfaces.
+soft-cap-06-desc = soft_body_add_bending adds a cross-diagonal distance constraint for bending resistance, reusing the XPBD distance solver with no new mechanics.
 soft-cap-07-title = Wind Field
-soft-cap-07-desc = soft_body_apply_wind + soft_body_clear_wind — aerodynamic drag on the shell using triangle normals; flags via soft_body_apply_wind_flag.
+soft-cap-07-desc = soft_body_apply_wind + soft_body_clear_wind — every free particle feels a constant wind acceleration plus linear drag (F = m·accel − m·drag·v); there is no flag variant.
 soft-cap-08-title = Sleep Diagnostics
 soft-cap-08-desc = soft_body_is_sleeping / soft_body_sleep / soft_body_wake — persistent-island sleep states keep a settled body off the solver.
 soft-cap-09-title = Rigid Anchoring
@@ -694,32 +696,32 @@ soft-cap-10-desc = soft_body_set_tear_strain — a distance constraint breaks wh
 soft-cap-11-title = Plasticity
 soft-cap-11-desc = soft_body_set_plasticity — constraints retain a fraction of deformation as permanent offset, so soft bodies dent and stay dented.
 soft-cap-12-title = Pressurization
-soft-cap-12-desc = soft_body_set_pressure — an internal pressure force inflates the tetrahedral mesh (balloons, airbags, bladders).
+soft-cap-12-desc = soft_body_set_pressure — an outward pressure · area force along the face normal of every free particle of a closed triangle shell (balloons, airbags, bladders).
 soft-cap-13-title = Self-Collision
-soft-cap-13-desc = soft_body_set_self_collision — particles repel each other within a radius; keeps a folded body from passing through itself.
+soft-cap-13-desc = soft_body_set_self_collision — free particles closer than 2·radius are pushed apart; direct structural neighbours are excluded.
 soft-cap-14-title = Soft–Soft Collision
-soft-cap-14-desc = soft_body_set_cross_collision — two soft bodies resolve contact against each other (piling, stacking, squishing).
+soft-cap-14-desc = soft_body_set_cross_collision — when both bodies enable it, free particles closer than 2·min(radius_a, radius_b) are pushed apart (piling, stacking, squishing).
 soft-cap-15-title = Independent Gravity
 soft-cap-15-desc = soft_body_set_gravity — each body carries its own gravity vector, decoupled from the world gravity used by rigid bodies.
 soft-cap-16-title = Volume Conservation
 soft-cap-16-desc = soft_body_set_volume_conservation + soft_body_total_volume — an XPBD constraint holds total tetrahedral volume (incompressible flesh, water balloons).
 soft-cap-17-title = Cohesion
-soft-cap-17-desc = soft_body_set_cohesion — nearby particles inside a capture radius are pulled together (surface tension, sticky droplets, wet sand).
+soft-cap-17-desc = soft_body_set_cohesion — free particles of two separate soft bodies within radius stick at that radius, and the bond tears beyond break_distance.
 soft-cap-18-title = Structural Damping
 soft-cap-18-desc = soft_body_set_damping — velocity-proportional damping suppresses jitter and rings the body to rest.
 soft-cap-19-title = Anisotropic Compliance
-soft-cap-19-desc = soft_body_set_distance_constraint_compliance — per-edge directional compliance for stiff-warp / soft-weft cloth and directional flesh.
+soft-cap-19-desc = soft_body_set_anisotropy — orthotropic stiffness axes divide each edge's compliance by nᵀ·diag(x,y,z)·n, so edges along a stiffer axis resist stretch more.
 soft-cap-20-title = Soft–Soft Friction
 soft-cap-20-desc = soft_body_set_self_collision_friction + soft_body_set_cross_collision_friction — Coulomb tangential damping on self and cross contacts (μ ∈ [0,1]).
 soft-cap-21-title = Adaptive Tetrahedral Subdivision
 soft-cap-21-desc = soft_body_subdivide_tetrahedra — barycentric 1→4 split of tets whose longest edge exceeds a threshold; sub-volumes sum to the parent so volume stays conserved.
 soft-cap-22-title = Read/Write API
-soft-cap-22-desc = soft_body_read_particles / _read_tetrahedra / _read_triangles / _read_edges + soft_body_get_particle — the full body state flows through the zero-copy Arena.
+soft-cap-22-desc = soft_body_read_particles / _read_tetrahedra / _read_triangles / _read_edges + soft_body_get_particle — the full body state is read back through bulk FFI calls, not the shared Arena.
 
 soft-p25-title = FFI Safety Line (Phases 22–25)
 soft-p25-lead = Six pure mps-core additions — each walks the SoftBody public fields directly, none touches the rapier3d fork. They expose state read-back, clone, binary (de)serialization, and direct velocity write for save/restore, replay, and networked soft-body snapshots.
 soft-p25-1-title = Contact-Force Readback
-soft-p25-1-desc = soft_body_read_contact_force — per-particle total contact impulse from the collision proxy, split by which collider it hit. Read-only diagnostics for grasp/squish force.
+soft-p25-1-desc = soft_body_read_contact_force — net contact force per free particle, summed over every active contact pair touching its proxy collider. Read-only diagnostics for grasp/squish force.
 soft-p25-2-title = Per-Particle Impulse
 soft-p25-2-desc = soft_body_apply_particle_impulse — p.vel += J·inv_mass; pinned (inv_mass==0) is a no-op. Kick a single node without rebuilding the body.
 soft-p25-3-title = AABB / Centroid Readback
@@ -732,15 +734,15 @@ soft-p25-6-title = Per-Particle Velocity Write
 soft-p25-6-desc = soft_body_set_particle_velocity — overwrite particle.vel; pinned / out-of-range / unknown id return FALSE. The write counterpart to soft_body_get_particle.
 
 soft-p25-map-title = Phase 25 FFI <-> JNI  (zero-fork, mps-core only)
-soft-p25-map-note = Each C FFI maps 1:1 to a Java JNI method. All eight walk the SoftBody public fields directly and never touch the rapier3d fork. Return + guard column shows the success type and the failure path.
+soft-p25-map-note = Each C FFI maps 1:1 to a Java JNI method. All eight are pure mps-core additions that never touch the rapier3d fork. Return + guard column shows the success type and the failure path.
 soft-p25-map-body = FFI                                      JNI                               ret / guard
   soft_body_read_contact_force        softBodyReadContactForce        u32 count / bad id -> 0
   soft_body_apply_particle_impulse     softBodyApplyParticleImpulse     bool / pinned skip, bad id -> false
   soft_body_read_aabb                  softBodyReadAabb                 bool / null out ptr ok
   soft_body_clone                      softBodyClone                    u32 new id / fail -> u32::MAX
   soft_body_state_size                 softBodyStateSize                u32 bytes / fail -> u32::MAX
-  soft_body_save_state                 softBodySaveState                u32 written / small buf -> u32::MAX
-  soft_body_restore_state              softBodyRestoreState             u32 new id / bad magic -> u32::MAX
+  soft_body_save_state                 softBodySaveState                bool / small buf -> false
+  soft_body_restore_state              softBodyRestoreState             bool / bad magic -> false
   soft_body_set_particle_velocity      softBodySetParticleVelocity      bool / pinned|oob|bad id -> false
 
 soft-api-title = FFI Surface
@@ -763,90 +765,90 @@ cw-tag = // mps-cosmos
 cw-title = World & Bodies
 cw-desc = CosmosWorld — an independent orbital-scale world, separate from mps-core's Rapier World.
 cw-overview-title = Overview
-cw-overview-lead = A CosmosWorld owns its own integration domain: a central body, the Sun, and a catalogue of celestial bodies.
+cw-overview-lead = A CosmosWorld owns its own integration domain: an optional central body, the Sun position, and whatever celestial bodies you register.
 cw-overview-body = Unlike mps-core, there is no rigid-body contact solver — CosmosWorld advances bodies purely through gravity + integrator. Bodies are inserted individually (cosmos_world_insert_body) or as gravity sources (cosmos_world_insert_body_as_gravity_source), and the Sun / central body are configured via cosmos_world_set_sun_position / cosmos_world_set_central_body.
 cw-bodies-title = Celestial catalogue
-cw-bodies-desc = cosmos_world_add_celestial injects a body from the JPL DE441 dataset (GM, elements, phase). The 10 primary bodies are registered at init; user bodies are added on top.
-cw-batch-title = Batch insertion
-cw-batch-desc = cosmos_world_add_n_body submits many spacecraft states in one call rather than per-body, matching the cosmosWorldDynamicBodySnapshot bulk read-back pattern for tracking-queue workloads.
+cw-bodies-desc = cosmos_world_add_celestial registers a DE441 body as a gravity source by id (0=Sun..9=Neptune), and cosmos_world_add_moon does the same for the 30 natural satellites; a new CosmosWorld has no celestial sources, so nothing is preloaded at init.
+cw-batch-title = n-body source registration
+cw-batch-desc = cosmos_world_add_n_body registers one already-inserted body (handle plus mass in kg) as an n-body mutual-attraction point source; it is not a bulk insert. Bulk read-back is cosmosWorldDynamicBodySnapshot over the Arena.
 cw-ffi-title = C FFI surface
 cw-ffi-desc = The world layer exposes the create / build / insert / step lifecycle.
 cw-ffi-1 = cosmos_world_create / cosmos_world_destroy — own the orbital world.
 cw-ffi-2 = cosmos_satellite_builder / cosmos_fixed_body_builder — satellite or fixed (celestial) body.
-cw-ffi-3 = cosmos_builder_set_gravity_scale / _set_linear_damping / _set_angular_damping / _lock_translations — body parameters.
+cw-ffi-3 = cosmos_builder_set_gravity_scale / cosmos_builder_set_linear_damping / cosmos_builder_set_angular_damping / cosmos_builder_lock_translations — body parameters.
 cw-ffi-4 = cosmos_world_insert_body / cosmos_world_insert_body_as_gravity_source — add to the world.
 cw-ffi-5 = cosmos_world_set_central_body / cosmos_world_set_sun_position / cosmos_world_set_perturbation — domain config.
 cw-ffi-6 = cosmos_world_step / cosmos_world_step_n — advance one or N frames.
 cg-tag = // mps-cosmos
 cg-title = Gravity & n-body
-cg-desc = Newtonian point-mass gravity, pairwise n-body mutual gravity, and an SIMD far-field monopole path.
+cg-desc = Adaptive celestial gravity (ellipsoid, spherical harmonics, J2-J6 zonals, point mass), pairwise n-body mutual gravity, and an SIMD far-field monopole path.
 cg-overview-title = Overview
-cg-overview-lead = Every frame computes GM·m/r² across all bodies — the signature trait of CosmosWorld.
-cg-overview-body = gravity.rs models three regimes: a single point-mass acceleration (point_mass_acceleration), the full pairwise mutual sum (n_body_acceleration / n_body_acceleration_reduce, O(N²)), and a SIMD far-field monopole approximation (far_field_monopole_simd) for the high-count case. The near/far split is governed by near_field_threshold, monopole, and irregular.
+cg-overview-lead = Every frame computes GM·m/r² across all registered n-body sources — the signature trait of CosmosWorld.
+cg-overview-body = celestial_acceleration picks the model by r/R: ellipsoid below 2R when flattening is non-zero, spherical harmonics from 2R to 10R when degree 2 or higher, J2-J6 zonal harmonics from 10R to 100R, and point mass plus J2 beyond 100R. gravity.rs also provides point_mass_acceleration, the pairwise n_body_acceleration sum with the monopole / irregular near-field rule (NEAR_FIELD_FACTOR times bounding radius), and gm_from_mass; n_body_acceleration_reduce and far_field_monopole_simd live in integrator.rs, together with the central body's 1PN/2PN terms in total_acceleration.
 cg-fn-title = Functions
-cg-fn-desc = Pure helpers in gravity.rs; bodies call them during step.
+cg-fn-desc = Pure helpers; celestial and n-body gravity live in gravity.rs, while the parallel reduce and SIMD far field live in integrator.rs.
 cg-fn-1 = point_mass_acceleration / celestial_acceleration — acceleration from one source.
-cg-fn-2 = n_body_acceleration / n_body_acceleration_reduce — pairwise mutual gravity over all bodies.
-cg-fn-3 = far_field_monopole_simd — SIMD monopole sum for the far field.
+cg-fn-2 = n_body_acceleration (gravity.rs) / n_body_acceleration_reduce (integrator.rs) — pairwise mutual gravity over all sources.
+cg-fn-3 = far_field_monopole_simd (integrator.rs) — SIMD monopole sum for the far field.
 cg-fn-4 = gm_from_mass — GM from mass via the gravitational constant.
-cg-fn-5 = monopole / irregular / near_field_threshold — toggle near-field vs far-field treatment.
+cg-fn-5 = NBodySource::monopole / irregular / near_field_threshold — build a pure point source or an extended mass distribution, and report the near-field radius.
 cg-ffi-title = Gravity source FFI
-cg-ffi-desc = cosmos_world_insert_body_as_gravity_source lets a body attract others without being integrated; cosmos_hill_radius_for (orbit page) sizes the sphere of influence.
+cg-ffi-desc = cosmos_world_insert_body_as_gravity_source inserts a builder and registers its mass as an n-body source so it attracts other bodies; the plain cosmos_world_insert_body inserts without registering gravity. cosmos_hill_radius_for (orbit page) sizes the sphere of influence.
 ci-tag = // mps-cosmos
 ci-title = Integrators
-ci-desc = Verlet stepping plus high-order and Kahan-compensated steppers for long arcs.
+ci-desc = Six selectable integration modes: RapierForce, velocity-Verlet, Yoshida4 (fourth order, the Rust default), ForestRuth8 (eighth order), and Yoshida4Kahan / ForestRuth8Kahan.
 ci-overview-title = Overview
-ci-overview-lead = CosmosWorld integrates with velocity-Verlet by default, with higher-order options for precision.
-ci-overview-body = integrator.rs provides verlet_step as the baseline, and explicit_highorder_step / advance_highorder for higher-order accuracy. advance_highorder_kahan / explicit_highorder_kahan_step add Kahan summation compensation so long-duration arcs (years of simulation) do not drift from floating-point round-off. total_acceleration folds gravity + perturbation into one vector; snapshot_source_positions caches source positions for the far field.
+ci-overview-lead = CosmosWorld exposes six OrbitIntegration modes; the Rust CosmosWorldConfig defaults to Yoshida4 (fourth-order symplectic), while the C entry cosmos_world_create selects one explicitly with orbit_integration (0 = RapierForce, 1 = Verlet, 2 = Yoshida4, 3 = Yoshida4Kahan, 4 = ForestRuth8, 5 = ForestRuth8Kahan).
+ci-overview-body = integrator.rs provides verlet_step as the Verlet baseline; explicit_highorder_step / advance_highorder run Yoshida4 (three stages, fourth order) and ForestRuth8 (15 McLachlan stages, eighth order); explicit_highorder_kahan_step / advance_highorder_kahan add Kahan-compensated position/velocity accumulation for long arcs. total_acceleration folds celestial gravity, n-body and perturbation into one vector and applies the central body's 1PN/2PN correction; snapshot_source_positions caches source positions.
 ci-fn-title = Functions
 ci-fn-desc = The stepper family in integrator.rs.
 ci-fn-1 = verlet_step — baseline velocity-Verlet advance.
-ci-fn-2 = explicit_highorder_step / advance_highorder — higher-order integration.
-ci-fn-3 = explicit_highorder_kahan_step / advance_highorder_kahan — Kahan-compensated, low drift over long arcs.
-ci-fn-4 = total_acceleration — gravity + perturbation summed.
+ci-fn-2 = explicit_highorder_step / advance_highorder — Yoshida4 (4th order) and ForestRuth8 (8th order) symplectic steps.
+ci-fn-3 = explicit_highorder_kahan_step / advance_highorder_kahan — either higher order plus Kahan-compensated accumulation, low drift over long arcs.
+ci-fn-4 = total_acceleration — celestial gravity, n-body and perturbation summed, with the central body's 1PN/2PN correction.
 ci-fn-5 = snapshot_source_positions — cache source positions for the far field.
 ci-toggle-title = Parallel & SIMD toggles
-ci-toggle-desc = nb_parallel_enabled switches the pairwise sum to a rayon parallel path; ff_simd_enabled turns on the SIMD far-field monopole. Both default on for the solar-system scale.
+ci-toggle-desc = nb_parallel_for_workload turns on the inner parallel pairwise reduction only when there are at least 8 sources and at most 64 bodies, with COSMOS_NB_PARALLEL=1/0 forcing it on/off; ff_simd_enabled selects the SIMD far-field monopole and is on unless COSMOS_FARFIELD_SIMD=0. Both routes are bit-identical to the serial path.
 co-tag = // mps-cosmos
 co-title = Orbit & Diagnostics
 co-desc = Six-element conversion, Hill radius, mean motion, eccentricity vector, Kozai period, and state snapshots.
 co-overview-title = Overview
-co-overview-lead = orbit.rs / orbit_diagnostics.rs turn state vectors into classical elements and back, and expose diagnostics for monitoring drift.
-co-overview-body = The six Keplerian elements convert to/from Cartesian via orbit.rs. orbit_diagnostics.rs adds mean_motion, mean_motion_ratio, eccentricity_vector, and kozai_period (the Kozai–Lidov cycle period). cosmos_hill_radius_for sizes the Hill sphere of influence for a body. State snapshots (cosmos_world_dynamic_body_snapshot / _count) let Java read every body's position/velocity without per-body JNI.
+co-overview-lead = orbit.rs turns a state vector into classical elements; the reverse conversion is elements_to_state in mps_formula::spaceflight::kepler. orbit_diagnostics.rs exposes the diagnostics used to monitor drift.
+co-overview-body = orbit.rs's elements_of turns a state vector into Keplerian elements. orbit_diagnostics.rs adds mean_motion, mean_motion_ratio, eccentricity_vector, and kozai_period (the Kozai–Lidov cycle period), each with its own C ABI (cosmos_mean_motion and friends). cosmos_hill_radius_for sizes the Hill sphere of influence for a body. State snapshots (cosmos_world_dynamic_body_snapshot / _count) write every dynamic body's handle and pose in one call, without per-body JNI.
 co-fn-title = Functions
 co-fn-desc = Element and diagnostic helpers.
-co-fn-1 = Six-element ↔ Cartesian conversion (orbit.rs).
+co-fn-1 = State vector → six elements (elements_of in orbit.rs); the reverse is elements_to_state in mps_formula::spaceflight::kepler.
 co-fn-2 = cosmos_hill_radius_for — Hill sphere radius for a body.
 co-fn-3 = mean_motion / mean_motion_ratio — orbital rate and resonance ratio.
 co-fn-4 = eccentricity_vector — orbit shape / orientation.
 co-fn-5 = kozai_period — Kozai–Lidov oscillation period.
 co-snap-title = State snapshots
-co-snap-desc = cosmos_world_dynamic_body_snapshot_count + cosmos_world_dynamic_body_snapshot bulk-export every dynamic body's state through the Arena for drift monitoring and plotting.
+co-snap-desc = cosmos_world_dynamic_body_snapshot_count + cosmos_world_dynamic_body_snapshot write every dynamic body's handle and pose (pos3 + quat4, 7 f64 per body) into caller buffers in one call, without the Arena, for drift monitoring and plotting.
 cf-tag = // mps-cosmos
 cf-title = Flight & Perturbation
-cf-desc = Two-centre dynamics, trim, longitudinal stability, and environmental perturbations.
+cf-desc = Rotorcraft 6-DOF dynamics, a stateful flight controller, trim, longitudinal stability, finite burns and propellant, and environmental perturbations.
 cf-dyn-title = Flight dynamics
-cf-dyn-lead = flight/dynamics.rs — two-centre approximation, third-body and drag forces.
-cf-dyn-desc = total_forces_and_moments and simulate_one_step integrate an aircraft/scraft state; from_body / linvel_body convert frames; flat_plate_area / default_airfoil size the lifting surface. Validates input via valid.
+cf-dyn-lead = flight/dynamics.rs — 6-DOF force/moment synthesis from rotor, atmosphere and gravity, advanced by one semi-implicit Euler step.
+cf-dyn-desc = total_forces_and_moments and simulate_one_step advance a rotorcraft rigid body; RigidBodyState::from_body reads the body and linvel_body gives the body-frame velocity; flat_plate_area gives the equivalent flat-plate area and default_airfoil the rotor's linear airfoil; FlightControls::valid validates input; rocket_burn_step and apply_burn_to_state compute propellant use and the velocity increment.
 cf-trim-title = Trim
-cf-trim-desc = flight/trim.rs — hover_target / level_flight_target define the desired equilibrium; trim solves control surfaces for it.
+cf-trim-desc = flight/trim.rs — hover_target / level_flight_target define the target equilibrium; Trimmer solves it with Newton–Raphson and a central-difference Jacobian, for collective + lateral cyclic (hover) or collective + longitudinal cyclic + throttle (level flight).
 cf-stab-title = Stability
 cf-stab-desc = flight/stability.rs — linearize builds the state matrix; longitudinal_modes / longitudinal_submatrix expose the short/phugoid modes; power_iteration finds the dominant eigenvalue.
 cf-pert-title = Perturbation
-cf-pert-desc = perturbation/* — atmospheric drag and solar radiation pressure as forces (reuses mps_formula::spaceflight), injected before each step.
+cf-pert-desc = perturbation/* — atmospheric drag, solar radiation pressure, solar-wind dynamic pressure, tidal torque and dynamical friction (reusing mps_formula::spaceflight and heliophysics), injected during the step; the density entry point selects US76 or a planet model from the central body and can add space weather.
 ca-tag = // mps-cosmos
 ca-title = Arena & JNI
 ca-desc = Cosmos ships its own SharedArena (COSMAREN) — the orbital-scale twin of mps-core's shared_arena.
 ca-overview-title = Overview
 ca-overview-lead = Java reads/writes body state through a DirectByteBuffer with no per-body JNI call.
-ca-overview-body = arena.rs holds a seqlock-guarded body slot; ffi.rs exposes the address and size so Java maps it as a DirectByteBuffer. This mirrors mps-core's arena bridge but is sized for orbital bodies. cosmos_world_get_shared_arena_address / _size parallel worldGetArenaDirectByteBuffer.
+ca-overview-body = arena.rs holds a seqlock-guarded body slot; ffi.rs exposes the address and size so Java maps it as a DirectByteBuffer. This mirrors mps-core's arena bridge but is sized for orbital bodies. COSMAREN layout version 5 (COSMOS_ARENA_VERSION): 128-byte header and 256-byte body slot; frame_generation at header offset 112, the slot flags word at offset 152 (bit 0 = changed); 64-byte command slots with cmd_write at header offset 44. Above 1 GiB the arena is mapped in segments. cosmos_world_get_shared_arena_address / _size parallel worldGetArenaDirectByteBuffer.
 ca-ffi-title = Arena FFI
 ca-ffi-desc = Create / destroy / query the shared arena.
 ca-ffi-1 = cosmos_world_create_shared_arena / cosmos_world_destroy_shared_arena — own the Arena.
 ca-ffi-2 = cosmos_world_get_shared_arena_address / cosmos_world_get_shared_arena_size — map into Java.
-ca-ffi-3 = cosmos_world_dynamic_body_snapshot(_count) — bulk body state through the Arena.
+ca-ffi-3 = cosmos_world_dynamic_body_snapshot(_count) — one call copies the dynamic bodies' handles and poses (7 f64 per body), not through the Arena.
 ca-jni-title = JNI batch API
-ca-jni-desc = mps-jni exposes cosmosWorld* methods; bulk state read-back goes through cosmosWorldDynamicBodySnapshot / cosmosWorldDynamicBodySnapshotCount over the Arena (no per-body JNI).
+ca-jni-desc = mps-jni exposes cosmosWorld* methods; bulk state read-back goes through cosmosWorldDynamicBodySnapshot / cosmosWorldDynamicBodySnapshotCount in one call into native direct-memory pointers allocated on the Java side (7 f64 per body), with no per-body JNI and no Arena.
 
 # ---- Cosmos sub-page FFI<->JNI maps ----
 cw-map-title = FFI <-> JNI  (src: implementation module)
@@ -885,31 +887,53 @@ ci-map-body = FFI                          JNI                 src
   #   live in integrator.rs, chosen by orbit_integration + verlet_substeps
   # no standalone JNI.
 co-map-title = FFI <-> JNI  (src: implementation module)
-co-map-note = Hill radius is FFI-only (internal diagnostics, in world.rs -> orbit_diagnostics.rs); snapshots are the JNI bulk path (ffi.rs + arena.rs layout).
+co-map-note = Hill radius is implemented by world.rs's hill_radius_for and has both cosmos_hill_radius_for and cosmosHillRadiusFor; the four diagnostics also have FFI and JNI exits (with an out address). Snapshots are a bulk copy in ffi.rs and do not go through the Arena.
 co-map-body = FFI                                                   JNI  src
-  cosmos_hill_radius_for  (FFI only)  world.rs -> orbit_diagnostics.rs
-  cosmos_world_dynamic_body_snapshot        cosmosWorldDynamicBodySnapshot       ffi.rs + arena.rs
-  cosmos_world_dynamic_body_snapshot_count  cosmosWorldDynamicBodySnapshotCount  ffi.rs + arena.rs
-  # mean_motion / eccentricity_vector / kozai_period are pure fns in
-  # orbit.rs / orbit_diagnostics.rs, read back via the snapshot / Arena.
+  cosmos_hill_radius_for                    cosmosHillRadiusFor                    ffi.rs -> world.rs
+  cosmos_mean_motion                        cosmosMeanMotion                       ffi.rs -> orbit_diagnostics.rs
+  cosmos_mean_motion_ratio                  cosmosMeanMotionRatio                  ffi.rs -> orbit_diagnostics.rs
+  cosmos_eccentricity_vector                cosmosEccentricityVector               ffi.rs -> orbit_diagnostics.rs
+  cosmos_kozai_period                       cosmosKozaiPeriod                      ffi.rs -> orbit_diagnostics.rs
+  cosmos_hohmann_departure_velocity         (FFI only)                             ffi.rs -> orbit.rs
+  cosmos_world_dynamic_body_snapshot        cosmosWorldDynamicBodySnapshot         ffi.rs
+  cosmos_world_dynamic_body_snapshot_count  cosmosWorldDynamicBodySnapshotCount    ffi.rs
+  # elements_of is Rust-only; the snapshot writes caller buffers and never the Arena.
 cf-map-title = FFI <-> JNI  (src: implementation module)
-cf-map-note = flight/* and perturbation/* are compute-only; they run before cosmosWorldStep and have no standalone FFI/JNI. The src column names where they live.
-cf-map-body = module                         functions                              src
-  flight/dynamics   total_forces_and_moments / simulate_one_step  flight/dynamics.rs
-  flight/trim      trim (hover_target / level_flight_target)      flight/trim.rs
-  flight/stability linearize / longitudinal_modes / power_iteration flight/stability.rs
-  perturbation     atmospheric_drag_force / solar pressure        perturbation/
-  # all injected before cosmosWorldStep; results read back via
-  # cosmosWorldDynamicBodySnapshot through the Arena (arena.rs).
+cf-map-note = The flight controller has its own C ABI (cosmos_flight_*), with JNI for its lifecycle and principal inertia while evaluate / step / trim are FFI only; perturbation/* has no standalone FFI/JNI and its forces are injected inside cosmosWorldStep. The src column names where they live.
+cf-map-body = FFI                                        JNI  src
+  cosmos_flight_controller_create          cosmosFlightControllerCreate        world.rs -> flight/controller.rs
+  cosmos_flight_controller_destroy         cosmosFlightControllerDestroy       world.rs -> flight/controller.rs
+  cosmos_flight_controller_exists          cosmosFlightControllerExists        world.rs -> flight/controller.rs
+  cosmos_flight_set_principal_inertia      cosmosFlightSetPrincipalInertia     world.rs -> flight/controller.rs
+  cosmos_flight_clear_principal_inertia    cosmosFlightClearPrincipalInertia   world.rs -> flight/controller.rs
+  cosmos_flight_principal_inertia_out      cosmosFlightPrincipalInertiaOut     world.rs -> flight/controller.rs
+  cosmos_flight_set_controls               (FFI only)                          world.rs -> flight/controller.rs
+  cosmos_flight_controls_out               (FFI only)                          world.rs -> flight/controller.rs
+  cosmos_flight_evaluate                   (FFI only)                          world.rs -> flight/controller.rs
+  cosmos_flight_step                       (FFI only)                          world.rs -> flight/controller.rs
+  cosmos_flight_trim_hover                 (FFI only)                          world.rs -> flight/trim.rs
+  cosmos_flight_trim_level                 (FFI only)                          world.rs -> flight/trim.rs
+  cosmos_rocket_burn_step                  (FFI only)                          ffi.rs -> flight/dynamics.rs
+  cosmos_apply_body_burn                   (FFI only)                          world.rs -> flight/dynamics.rs
+  # perturbation/* has no standalone FFI/JNI; its forces are injected inside cosmosWorldStep.
 ca-map-title = FFI <-> JNI  (src: implementation module)
-ca-map-note = The arena exposes its address/size to Java as a DirectByteBuffer; snapshots are the bulk read-back path (arena.rs).
+ca-map-note = The arena exposes its address/size (plus the segment accessors) to Java as a DirectByteBuffer; snapshots are a separate bulk-copy path that does not use the Arena.
 ca-map-body = FFI                                              JNI                              src
   cosmos_world_create_shared_arena     cosmosWorldCreateSharedArena     world.rs -> arena.rs
   cosmos_world_destroy_shared_arena    cosmosWorldDestroySharedArena    world.rs -> arena.rs
   cosmos_world_get_shared_arena_address cosmosWorldGetSharedArenaAddress arena.rs
   cosmos_world_get_shared_arena_size     cosmosWorldGetSharedArenaSize     arena.rs
-  cosmos_world_dynamic_body_snapshot        cosmosWorldDynamicBodySnapshot       ffi.rs + arena.rs
-  cosmos_world_dynamic_body_snapshot_count  cosmosWorldDynamicBodySnapshotCount  ffi.rs + arena.rs
+  cosmos_world_get_shared_arena_rejected_commands  (FFI only)               arena.rs
+  cosmos_world_get_shared_arena_segment_count        cosmosWorldGetSharedArenaSegmentCount        arena.rs -> mps_arena::segments
+  cosmos_world_get_shared_arena_segment_address      cosmosWorldGetSharedArenaSegmentAddress      arena.rs -> mps_arena::segments
+  cosmos_world_get_shared_arena_segment_size         cosmosWorldGetSharedArenaSegmentSize         arena.rs -> mps_arena::segments
+  cosmos_world_get_shared_arena_segment_logical_start cosmosWorldGetSharedArenaSegmentLogicalStart arena.rs -> mps_arena::segments
+  cosmos_world_get_shared_arena_segment_body_base    cosmosWorldGetSharedArenaSegmentBodyBase    arena.rs -> mps_arena::segments
+  cosmos_world_get_shared_arena_segment_body_capacity cosmosWorldGetSharedArenaSegmentBodyCapacity arena.rs -> mps_arena::segments
+  cosmos_world_get_shared_arena_segment_handle_base  cosmosWorldGetSharedArenaSegmentHandleBase  arena.rs -> mps_arena::segments
+  cosmos_world_get_shared_arena_segment_handle_capacity cosmosWorldGetSharedArenaSegmentHandleCapacity arena.rs -> mps_arena::segments
+  cosmos_world_dynamic_body_snapshot        cosmosWorldDynamicBodySnapshot       ffi.rs
+  cosmos_world_dynamic_body_snapshot_count  cosmosWorldDynamicBodySnapshotCount  ffi.rs
 
 moons-title = Natural Satellites (Moons)
 moons-desc = Precision data for { $count } regular moons of the major planets, preloaded in `mps_formula::celestial_data::MOONS` (NASA Planetary Fact Sheet / JPL).
@@ -936,7 +960,7 @@ char-overview-title = Overview
 char-overview-lead = The character body wraps rapier's KinematicCharacterController and a kinematic rigid body.
 char-overview-body = You create a character with a shape plus translation, then each step call character_body_move with the desired translation. The controller shape-casts against the world to resolve collisions, slopes and steps, and the result is written back to the kinematic body.
 char-api-title = C ABI
-char-api-desc = Four entry points cover creation, stepping, position read-back and teardown.
+char-api-desc = Twenty entry points cover creation, stepping, tuning, position read-back and teardown.
 char-cap-title = Capabilities
 char-cap-lead = What the character body gives you out of the box.
 char-cap-01-title = Collision-safe movement
@@ -944,12 +968,12 @@ char-cap-01-desc = shape_cast based resolve means the character never tunnels th
 char-cap-02-title = Grounded detection
 char-cap-02-desc = character_body_move returns an EffectiveCharacterMovement with the resolved translation and a grounded flag.
 char-cap-03-title = No self-collision
-char-cap-03-desc = the character's own collider is intentionally omitted so its shape-cast does not catch itself.
+char-cap-03-desc = The character's own collider is excluded from its shape-cast by a query filter, so it never catches itself.
 char-cap-04-title = Toggleable push
 char-cap-04-desc = set_apply_impulses_to_dynamic_bodies lets you disable the momentum transfer, so the character ghosts through dynamic bodies without shoving them.
 char-col-title = Collision readback & terrain gravity
 char-col-lead = Inspect what the character hit and add slope/terrain-aware free-fall.
-char-col-body = character_body_move captures every contact into a ring buffer. Read it back with collision_count + get_collision (each entry names the collider handle, the hit normal and the remaining translation). move_with_terrain adds the world's registered terrain-gravity acceleration to the desired motion, so avatars slide down hills the way they do on a Minecraft terrain collider.
+char-col-body = character_body_move stores the contacts of the latest move in a per-move list. Read it back with collision_count + get_collision (each entry names the collider handle, the hit normals and the remaining translation). move_with_terrain adds the world's registered terrain-gravity acceleration to the desired motion, so avatars slide down hills the way they do on a Minecraft terrain collider.
 char-col-01-title = Collision enumeration
 char-col-01-desc = collision_count returns the number of contacts captured by the last move; get_collision(index) reads one without copying the whole buffer.
 char-col-02-title = Terrain-aware move
@@ -962,9 +986,9 @@ sensor-title = Sensor Trigger Zone
 sensor-desc = A sensor collider polled for overlaps - no physical response, just trigger events. The fourth body type.
 sensor-overview-title = Overview
 sensor-overview-lead = The sensor zone is a sensor collider plus an overlap cache.
-sensor-overview-body = After each step, call sensor_zone_poll to intersect the zone shape against all world colliders via the broad-phase query pipeline. Overlapping colliders are written into a sticky current set and the zone is marked triggered.
+sensor-overview-body = After each step, call sensor_zone_poll to intersect the zone shape against all world colliders via the broad-phase query pipeline. The overlapping colliders become the zone's live current set (recomputed by every poll) and the zone is marked ever-triggered.
 sensor-api-title = C ABI
-sensor-api-desc = Nine entry points cover creation, polling, contact enumeration, transform control and teardown.
+sensor-api-desc = Thirteen entry points cover creation, polling, contact enumeration, transform control and teardown.
 sensor-cap-title = Capabilities
 sensor-cap-lead = What the sensor zone gives you.
 sensor-cap-01-title = Overlap detection
@@ -976,7 +1000,6 @@ sensor-cap-03-desc = set_translation moves the zone, set_enabled toggles it with
 sensor-cap-04-title = Rising-edge trigger
 sensor-cap-04-desc = set_edge switches is_triggered to edge mode: it fires only on the poll where an overlap first appears, then stays false until the zone is emptied and re-entered.
 sensor-cap-05-title = Consume and clear
-sensor-cap-04-desc = set_edge switches is_triggered to edge mode: it fires only on the poll where an overlap first appears, then stays false until the zone is emptied and re-entered.
 sensor-cap-05-desc = sensor_zone_consume read-and-clears the one-shot edge latch (TRUE exactly once per entry); sensor_zone_clear re-arms the zone. No fork changes.
 nav-vehicle-controller = Vehicle Controller
 nav-force-queue = Force Queue
@@ -985,9 +1008,9 @@ veh-title = Ray-Cast Vehicle Controller
 veh-desc = A dynamic chassis body driven by rapier's ray-cast vehicle controller - suspension, wheels, engine force and steering. The fifth body type.
 veh-overview-title = Overview
 veh-overview-lead = The vehicle controller owns a dynamic chassis rigid body plus rapier's DynamicRayCastVehicleController.
-veh-overview-body = You create a chassis with a shape plus translation, add wheels, then each step call vehicle_controller_update with dt. The controller ray-casts the wheels against the world and applies suspension and traction forces to the chassis.
+veh-overview-body = You create a chassis with a shape plus translation, add wheels, then call vehicle_controller_update with dt after each world_step. The controller ray-casts the wheels against the world and applies suspension and traction forces to the chassis; call it after the step, because it queries the broad-phase pipeline that step just rebuilt.
 veh-api-title = C ABI
-veh-api-desc = Eleven entry points cover creation, wheel setup, force or steer or brake, stepping, read-back and teardown.
+veh-api-desc = Twelve entry points cover creation, wheel setup, force or steer or brake, stepping, read-back and teardown.
 veh-cap-title = Capabilities
 veh-cap-lead = What the vehicle controller gives you.
 veh-cap-01-title = Ray-cast suspension
@@ -1001,14 +1024,14 @@ veh-cap-03-desc = wheel_on_ground and wheel_contact_normal report per-wheel cont
 char-mc-title = Minecraft-style tuning
 char-mc-lead = Every knob a Minecraft-style mod packs into its character controller is exposed as a one-line setter, mirror-compatible with Mojang's KinematicCharacterController.
 char-mc-01-title = Up axis and offset
-char-mc-01-desc = set_up rotates the controller for non-Y-up worlds; set_offset_absolute / set_offset_relative shift the capsule against its rigid-body frame.
+char-mc-01-desc = set_up rotates the controller for non-Y-up worlds; set_offset_absolute sets the controller skin in metres and set_offset_relative as a fraction of the shape's dimensions.
 char-mc-02-title = Auto-step
 char-mc-02-desc = set_autostep toggles stair/step climbing with max height, min width and an include-dynamic flag that lets the character mount moving platforms.
 char-mc-03-title = Snap to ground
 char-mc-03-desc = set_snap_to_ground keeps the controller glued to slopes and stairs within a configurable distance, so it never floats on vertical seams.
 char-mc-04-title = Slope limits and slide
 char-mc-04-desc = set_slope_angles clamps the max climb and min slide angles; set_slide lets the controller slide down otherwise-unclimbable slopes. is_grounded / is_on_ground / is_sliding_down_slope read the last move.
-char-mc-note = is_on_ground is the hybrid Minecraft jump-gate: grounded OR resting on a slope (translation.y >= 0). is_grounded tracks rapier's raw grounded flag; read both when you build a jump system.
+char-mc-note = is_on_ground is the hybrid Minecraft jump-gate: grounded OR sliding down a slope, and not already rising (translation.y > 0.05). is_grounded tracks rapier's raw grounded flag; read both when you build a jump system.
 
 nav-changelog = Changelog
 changelog-tag = ROADMAP
@@ -1025,7 +1048,7 @@ changelog-c3-desc = autostep / snap-to-ground / slope clamps / slide, plus the h
 changelog-c4-title = Sensor edge-trigger
 changelog-c4-desc = rising-edge latch with consume / clear so a trigger fires once and re-arms cleanly — no more double events.
 changelog-c5-title = World-handle JNI parity
-changelog-c5-desc = a full FFI<->JNI audit closed the gap: 149 world-handle FFI now have matching JNI, including the geometric-intersection family (capsule / ssv / ellipsoid / prism / cylinder / spherical-shell / neural-bounds).
+changelog-c5-desc = a full FFI<->JNI audit closed the gap: the world-handle FFI family gained matching JNI, including the geometric-intersection family (capsule / ssv / ellipsoid / prism / cylinder / spherical-shell / neural-bounds).
 changelog-c6-title = Query surface
 changelog-c6-desc = sphere / obb / aabb / voxel / ray / point casts plus the new geometric shape sweeps, all filterable and array-friendly.
 changelog-c7-title = Natural disasters & volcano
@@ -1039,11 +1062,11 @@ changelog-stat-tests = integration tests
 # ---- Force Queue page ----
 force-queue-tag = // MPS
 force-queue-title = Zero-Copy Force Queue
-force-queue-desc = Shared-memory lock-free queue for Java-to-Rust force application — single producer (Java), single consumer (Rust in world_step). No JNI overhead on the hot path; forces flow through a DirectByteBuffer-backed ring buffer.
+force-queue-desc = Shared-memory lock-free queue for Java-to-Rust force application — single producer (Java), single consumer (the native rigid_body_consume_force_queue call, which the host runs before world_step). No JNI overhead on the hot path; forces flow through a DirectByteBuffer-backed ring buffer.
 
 force-queue-overview-title = Overview
 force-queue-overview-lead = The force queue eliminates per-force JNI calls by batching all forces into a single shared-memory ring buffer that Java writes and Rust consumes once per frame.
-force-queue-overview-body = Java allocates the queue via ForceQueue (JNI) or ForceQueueFFM (FFM), writes body_id + force[3] (+ torque[3] optional) into slots, sets the bitmap bit, and advances head. The native world_step calls rigid_body_consume_force_queue once, which drains [tail, head), applies forces to Rapier bodies, clears bits, and advances tail. Zero JNI on the hot path.
+force-queue-overview-body = Java allocates the queue on the JNI side or the FFM side, writes body_id + force[3] (+ torque[3] optional) into slots, sets the bitmap bit, and advances head. The host calls rigid_body_consume_force_queue once per frame before world_step; it drains [tail, head), applies forces to Rapier bodies, clears the bits, and advances tail. Zero JNI on the hot path.
 
 force-queue-layout-title = Memory Layout
 force-queue-layout-desc = The queue is a single contiguous allocation with three regions:
@@ -1080,16 +1103,16 @@ force-queue-ffi-title = C FFI Surface
 force-queue-ffi-desc = One entry point exposed in rigid_body.h:
 
 force-queue-jni-title = Java Producer (JNI)
-force-queue-jni-desc = ForceQueue.java wraps a DirectByteBuffer and uses VarHandle for atomic head/bitmap access:
+force-queue-jni-desc = The Java producer wraps a direct ByteBuffer over the queue allocation and uses VarHandle for the atomic head / bitmap accesses:
 
 force-queue-ffm-title = Java Producer (FFM / Java 25+)
-force-queue-ffm-desc = ForceQueueFFM.java uses MemorySegment + VarHandle for the same protocol without JNIEnv:
+force-queue-ffm-desc = The FFM producer maps the same allocation as a MemorySegment and uses VarHandle for the same protocol, without JNIEnv:
 
 force-queue-test-title = Integration Tests
 force-queue-test-desc = mps-test/src/rapier/force_queue_integration.rs covers the full cycle:
 
 force-queue-perf-title = Performance Notes
-force-queue-perf-li-1 = Single world_step call per frame — zero JNI on force hot path
+force-queue-perf-li-1 = One rigid_body_consume_force_queue call per frame — zero JNI on the force hot path
 force-queue-perf-li-2 = Batch N forces → 1 FFI call; amortizes FFI overhead over thousands of bodies
 force-queue-perf-li-3 = Cache-line aligned header + bitmap; false-sharing minimized
 force-queue-perf-li-4 = Capacity power-of-2 → fast modulo via bitmask (no division)
@@ -1098,13 +1121,13 @@ force-queue-perf-li-4 = Capacity power-of-2 → fast modulo via bitmask (no divi
 nav-disasters = Disasters
 dis-tag = Physics extension
 dis-title = Natural Disaster Simulation
-dis-desc = Typhoon / tornado / hailstorm sources attached to a WorldHandle: Rankine-vortex wind fields, hail impacts and cycrostrophic pressure drops, driving every dynamic rigid body per frame.
+dis-desc = Typhoon / tornado / hailstorm sources attached to a WorldHandle: Rankine-vortex wind fields, hail impacts and cyclostrophic pressure drops, driving every dynamic rigid body per frame.
 dis-model-title = Three disaster models
 dis-model-lead = Pure field math lives in mps_formula::disasters (no Rapier state); the world-side disaster_* C ABI turns fields into forces.
 dis-model-typhoon-title = Typhoon / hurricane (tropical cyclone)
 dis-model-typhoon-desc = Rankine-like vortex: linear growth inside the radius of maximum wind, (Rm/r)^0.6 decay outside; radial inflow + storm translation + power-law boundary-layer height profile. spin = ±1 selects the hemisphere.
 dis-model-tornado-title = Tornado
-dis-model-tornado-desc = Rankine combined vortex on a vertical axis with a sinusoidal core-concentrated updraft, linear fade above the funnel top; cycrostrophic pressure drop Δp = ½ρv² is sampleable.
+dis-model-tornado-desc = Rankine combined vortex on a vertical axis with a sinusoidal core-concentrated updraft, linear fade above the funnel top; cyclostrophic pressure drop Δp = ½ρv² is sampleable.
 dis-model-hail-title = Hailstorm
 dis-model-hail-desc = A horizontal disc fallout zone: hailstones falling at quadratic-drag terminal velocity apply deterministic capture impulses to dynamic bodies inside; intensity controls expected impacts per m² per second.
 dis-model-note = Typhoon and hurricane are the same model under regional names — the NW Pacific calls it a typhoon, the Atlantic a hurricane; the spin sign selects the hemisphere.
@@ -1168,7 +1191,7 @@ recipes-changed-lead = flags bit0 (BODY_SLOT_FLAG_CHANGED = 1) says whether the 
 recipes-changed-why = It costs no extra memory: the arena is one region, and the bytes already in the slot are the payload the previous frame published. The writer reads the old payload into a small stack buffer, compares it with the payload it is about to write, then enters the seqlock. The bit and the payload it describes always publish inside the same generation window.
 recipes-changed-use = The semantics must be stated because the natural reading is wrong: it means "differs from the frame before the one I am reading" — not "moved", and not "changed at some point". A renderer, a physics debug view or a GPU uploader can skip every body whose bit is 0, because the bytes it already holds are the bytes in the slot.
 recipes-notes-title = 4. Field notes (the things that bite)
-recipes-note-1 = world_step has no return value: a rejected step only shows in the error slot. mps-core requires 0 < dt <= 1 s and mps-cosmos 0 < dt <= 10 s; cosmosWorldStep returns milliseconds on success (not 0) and a negative number only on failure.
+recipes-note-1 = world_step has no return value: a rejected step only shows in the error slot. mps-core requires 0 < dt <= 1 s and mps-cosmos 0 < dt <= 10 s; cosmosWorldStep returns milliseconds on success (not 0) and a negative number when the step was skipped or split into substeps.
 recipes-note-2 = The cosmos central body is assumed at the world origin: drag, solar radiation pressure and the post-Newtonian terms build on that; the sun direction is supplied separately through cosmos_world_set_sun_position.
 recipes-note-3 = Handles do not cross worlds: a handle carries a liveness check, so one minted by another world is refused instead of read as freed memory; the arena addresses bodies by index, not by handle.
 recipes-note-4 = Two id families: rigid bodies and colliders use handles (u64); characters, vehicles, sensor zones, fracture pieces, soft bodies and fluids use dense ids (int). Passing a handle where an id is expected returns ERR_NOT_FOUND.
@@ -1264,7 +1287,7 @@ sol-s3-ol2-1 = Change the central body: cosmosWorldSetCentralBody(world, 3) puts
 sol-s3-ol2-2 = Several gravity sources: cosmosWorldAddMoon(world, 0) registers the Moon as a source too; the index is the position in the built-in moon table (0 = the Moon) and an out-of-range index returns -1 instead of being clamped.
 sol-s3-ol2-3 = The Hill radius: cosmosHillRadiusFor(world, body, a, e) evaluates r_H = a(1-e)*(m/3M)^(1/3) — how far a satellite can hold its own gravity. It returns NaN with no central body or an unknown body handle, and clamps the eccentricity to 0..=1.
 sol-s3-ol2-4 = Same day, orbits many orders of magnitude apart: the Moon (3.844e8 m) sweeps 13.2 deg a day, a GEO satellite (4.2164e7 m) goes round more than once.
-sol-s3-p4 = Compare against theory: the Moon's phase advances about 13.2 deg a day (360/27.3 d); its Hill radius is ~6.2e7 m — roughly a sixth of its orbital radius, which is why it stays bound — while a 1 t GEO satellite has a Hill radius of only ~1.6 m: satellites are held by station keeping, not by their own gravity. Earth's own Hill sphere around the Sun is the familiar ~1.5e9 m, and the two differ by exactly the cube root of the mass ratio.
+sol-s3-p4 = Compare against theory: the Moon's phase advances about 13.2 deg a day (360/27.3 d); its Hill radius is ~5.8e7 m — roughly a sixth of its orbital radius, which is why it stays bound — while a 1 t GEO satellite has a Hill radius of only ~1.6 m: satellites are held by station keeping, not by their own gravity. Earth's own Hill sphere around the Sun is the familiar ~1.5e9 m.
 sol-s3-p5 = Turn it into an experiment: swap the Moon for Mars' Phobos (a = 9.376e6 m, v = 2138 m/s, m = 1.06e16 kg) and recompute the Hill radius to see why it is falling onto Mars, or change cosmosWorldAddMoon(world, 0) to (world, 1) (a different moon) and compare the source index.
 sol-s4-title = Demo three: a binary system (circumbinary planet + slingshot)
 sol-s4-p1 = Five things this lesson teaches:
@@ -1314,9 +1337,9 @@ sol-s9-p2 = The myth: ten suns rose at once, scorching the crops and the forests
 sol-s9-p3 = Six things this lesson teaches:
 sol-s9-ol4-1 = How to place ten suns: one at the barycentre, nine on a 0.05 AU ring. The ring speed is not a guess — it is the centre's pull plus the neighbours': v = sqrt(G*M/R + G*m/(4R) * sum csc(pi k/9)), about 277 km/s here.
 sol-s9-ol4-2 = The planet, relative to the suns: at 0.3 AU with the circular speed for ten solar masses, v = sqrt(G*10M/r) = 172 km/s, a period of 2*pi*r/v around 19 days.
-sol-s9-ol4-3 = "Shooting" is a world rebuild in the ABI: mps-cosmos has no "remove body" and no "set velocity" entry (the published C ABI is additive and frozen). So the nine arrows are written as: read the planet's state, destroy the world, rebuild it with one sun, carry the state across unchanged. The state is continuous, the world is not — which is exactly the break the myth describes.
+sol-s9-ol4-3 = Shooting is a world rebuild in the demo: cosmos_world_remove_body exists since ABI v5, but the nine arrows are written as: read the planet's state, destroy the world, rebuild it with one sun, carry the state across unchanged. The state is continuous, the world is not — which is exactly the break the myth describes.
 sol-s9-ol4-4 = Right after the arrows the planet stops obeying: same position, same speed, but the escape speed is only sqrt(2GM/r) = 77 km/s while it carries 172 km/s — 2.24 times escape. After 5e4 s its radius grows from 4.488e10 m to 4.557e10 m.
-sol-s9-ol4-5 = The planet re-evolves: scale the speed down to the new circular value sqrt(GM/r) = 54 km/s (that is 69% of the kinetic energy gone, i.e. the disc or the second arrow), and at the same radius the orbit now holds to 1% with a period of 61 days — exactly sqrt(10) times the old one (19 x sqrt(10) ~ 60).
+sol-s9-ol4-5 = The planet re-evolves: scale the speed down to the new circular value sqrt(GM/r) = 54 km/s (the speed drops to 31%, so about 90% of the kinetic energy goes — that is the disc or the second arrow), and at the same radius the orbit now holds to 1% with a period of 61 days — exactly sqrt(10) times the old one (19 x sqrt(10) ~ 60).
 sol-s9-ol4-6 = Temperature goes with it: irradiance scales as (number of suns)/r^2, so ten suns put ten units on the planet and one sun puts one — a tenfold drop at the same radius. That is the quantitative version of "the world calmed down".
 sol-s9-p6 = readState(world, body) is just cosmosBodyTranslationOut plus cosmosBodyLinvelOut, read into six doubles — the same helper the earlier lessons use.
 sol-s9-p7 = The test in this repository pins all three phases: phase one drifts 0.14%, phase two leaves at 2.24 times escape speed with a growing radius, and phase three holds its radius to 1% with a period on the Kepler value for 0.3 AU.
@@ -1359,7 +1382,7 @@ sol-title = Eight solar-system simulations
 sol-desc = Eight mps-cosmos teaching demos: heliocentric, Earth-Moon, binary, triple star, asteroid belt, chained slingshot, N-star ring, and Hou Yi shooting the suns.
 
 # ---- A three-stage rocket reaches orbit ----
-rkt-s1-p1 = This is the one demo that is a practical test rather than a lesson. A Saturn-V-class three-stage launcher lifts off from the equator, follows a fixed pitch program, separates twice, and has to insert a bounded low Earth orbit after about 868 s. The ascent is integrated by the real engine — mps-cosmos supplies Earth's zonal field, the exponential atmosphere and the shared-memory command ring — and every number below is asserted on every run by crates/mps-test/src/cosmos/rocket.rs, mirrored through the JNI surface by crates/mps-test/src/jni/jni_rocket.rs.
+rkt-s1-p1 = This is the one demo that is a practical test rather than a lesson. A Saturn-V-class three-stage launcher lifts off from the equator, follows a fixed pitch program, separates twice, and has to insert a bounded low Earth orbit after about 868 s. The ascent is integrated by the real engine — mps-cosmos supplies Earth's zonal field, the US Standard Atmosphere 1976 and the shared-memory command ring — and every number below is asserted on every run by crates/mps-test/src/cosmos/rocket.rs, mirrored through the JNI surface by crates/mps-test/src/jni/jni_rocket.rs.
 rkt-s2-title = The vehicle (real-order, Saturn-V class)
 rkt-s2-t1-h1 = stage
 rkt-s2-t1-h2 = dry mass
@@ -1403,9 +1426,9 @@ rkt-s2-t1-r4c7 = —
 rkt-s2-t1-r4c8 = —
 rkt-s2-p2 = Liftoff mass 2 987 000 kg, stage-1 thrust-to-weight 1.1778, total ideal Δv 10 189.800 m/s. Stacked mass at each ignition is the mass of everything above that stage plus the stage itself, which is what makes the three Tsiolkovsky terms add up.
 rkt-s3-title = Three ABI facts that shape the design
-rkt-s3-ol1-1 = Mass is build-time only. rigid_body_builder_set_additional_mass is the only writer, so a body cannot lose propellant while it burns. The workaround is not to pretend: the stage keeps its ignition mass m0 and the *thrust force* is scaled by m0/m(t), so the acceleration the body actually feels is T/m(t) — exactly the variable-mass answer. The one term that stays wrong is drag, which the engine divides by the constant m0; that under-estimates the drag loss by at most 3.6x (at S-IC cutoff 837/2987 = 0.28), about 48 m/s of ledger uncertainty — small enough to be inside the tolerance, and stated rather than hidden.
-rkt-s3-ol1-2 = There is no "remove body" entry, so a staging event is *read the state, destroy the world, build the next stage's world, carry the state across* — the same trick the Hou Yi demo uses for its arrows. Three stages means three worlds, and the third one survives to fly the coast.
-rkt-s3-ol1-3 = There is no "add force" C entry either. Thrust goes through the shared-memory arena (CommandType 0 = AddForce), one command per step, so the loop looks like the arena example: write a force, commit, step, read the state back.
+rkt-s3-ol1-1 = Mass is build-time only. rigid_body_builder_set_additional_mass is the only writer, so a body cannot lose propellant while it burns. The workaround is not to pretend: the stage keeps its ignition mass m0 and the thrust force is scaled by m0/m(t), so the acceleration the body actually feels is T/m(t) — exactly the variable-mass answer. The one term that stays wrong is drag, which the engine divides by the constant m0; that under-estimates the drag loss by at most 3.6x (at S-IC cutoff 837/2987 = 0.28), about 55 m/s of ledger uncertainty — small enough to be inside the tolerance, and stated rather than hidden.
+rkt-s3-ol1-2 = cosmos_world_remove_body exists since ABI v5, but a staging event in this demo is still a world rebuild: read the state, destroy the world, build the next stage's world, carry the state across — the same trick the Hou Yi demo uses for its arrows. Three stages means three worlds, and the third one survives to fly the coast.
+rkt-s3-ol1-3 = There is no add-force C entry on the cosmos side either. Thrust goes through the shared-memory arena (CommandType 0 = AddForce), one command per step, so the loop looks like the arena example: write a force, commit, step, read the state back.
 rkt-s4-title = The program
 rkt-s4-p2 = The full program (world creation, the arena header at offsets 44/56/96/124, the pose seqlock, the two separations and the closed-loop stage-3 cutoff) is crates/mps-test/src/cosmos/rocket.rs; the Java side is the same sequence of calls, and crates/mps-test/src/jni/jni_rocket.rs proves the wiring from the JNI surface.
 rkt-s5-title = What one run produces
@@ -1435,11 +1458,11 @@ rkt-s5-t1-r3c5 = 0.0004 m/s
 rkt-s5-t1-r3c6 = 173.961 km
 rkt-s5-p2 = Cutoff at t = 868.304 s: altitude 173.961 km, speed 7 836.479 m/s against a local circular speed of 7 799.715 m/s (+0.471 %). The osculating orbit is 171.678 x 301.249 km, e = 0.009794, a = 6 614.600 km, and it holds for one full revolution: 5 353.852 s, 10 708 steps, specific angular momentum drifting by 5.025e-7 relative, specific energy -3.0130379e7 J/kg (negative — bound).
 rkt-s5-p3 = The Δv ledger, which is the point of the test:
-rkt-s5-p5 = ideal >= delivered >= required is asserted, and so is the residual: 1 118.836 m/s of steering gap is what this guidance table costs, which is the honest way to say "a real vehicle spends its margin on steering, not on reaching the number".
+rkt-s5-p5 = ideal >= delivered >= required is asserted, and so is the residual: 1 130.353 m/s of steering gap is what this guidance table costs, which is the honest way to say a real vehicle spends its margin on steering, not on reaching the number.
 rkt-s6-title = Space weather is a switch, and it is off by default
-rkt-s6-p1 = The atmosphere is static unless you say otherwise: a quiet day and a solar maximum give the same density. cosmosWorldSetSpaceWeather(world, f107, f107Ref, alpha) turns on the F10.7 proxy (density *= exp(alpha * (f10.7 - f10.7Ref)); a host that wants the primitive alone can call space_solar_activity_density_correction). With alpha = 0.018 per sfu a 70 → 200 sfu swing multiplies the density by 10.38, so a 400 km satellite's decay changes by an order of magnitude — and the same switch moves the 50 km drag acceleration by the same factor. Two limits worth knowing: one alpha is height-independent (the real thermosphere responds far more at 400 km than at 120 km), and the setting is a scenario parameter rather than archived state — cosmosWorldSpaceWeatherOut reads it back, restore clears it, and a saved world comes back with it off. The default path is bit-identical to the previous release: the launch test's numbers above are unchanged with the switch unturned.
+rkt-s6-p1 = The atmosphere is static unless you say otherwise: a quiet day and a solar maximum give the same density. cosmosWorldSetSpaceWeather(world, f107, f107Ref, alpha) turns on the F10.7 proxy (density *= exp(alpha * (f10.7 - f10.7Ref)); a host that wants the primitive alone can call space_solar_activity_density_correction). With alpha = 0.018 per sfu a 70 → 200 sfu swing multiplies the density by 10.38, so a 400 km satellite's decay changes by an order of magnitude — and the same switch moves the 50 km drag acceleration by the same factor. Two limits worth knowing: one alpha is height-independent (the real thermosphere responds far more at 400 km than at 120 km), and the setting is a scenario parameter rather than archived state — the C entry cosmos_world_space_weather_out reads it back, restore clears it, and a saved world comes back with it off. The default path is bit-identical to the previous release: the launch test's numbers above are unchanged with the switch unturned.
 rkt-s7-title = Six things this lesson teaches
-rkt-s7-ol1-1 = Staging is a world rebuild, because the published ABI is additive and has no removal entry. The state is continuous across the seam; the world is not.
+rkt-s7-ol1-1 = Staging is a world rebuild: the state is transferred across a new world, so the state is continuous across the seam while the world is not.
 rkt-s7-ol1-2 = A constant-mass body plus scaled thrust reproduces variable-mass Δv exactly — 3 281.189 delivered against 3 281.195 ideal, a relative error of 2e-6 — and it is worth knowing exactly which term the trick does *not* fix (drag) instead of pretending the whole model is exact.
 rkt-s7-ol1-3 = Sample the force at the step midpoint. The engine treats one AddForce as constant over the step, so sampling at the step start loses about 0.45 % of the delivered Δv (a left-endpoint quadrature bias, not a physics error). Midpoint sampling brings the first two stages within 2e-6.
 rkt-s7-ol1-4 = A single pitch angle cannot fly this vehicle. Holding 85–90° from vertical for stages 2–3 puts stage 2 at a thrust-to-weight of 0.72 with almost no vertical thrust, which loses to an 8.4 m/s² gravity field; the trajectory re-enters within one burn. The four-point table above closes the nominal orbit. The mirror pins measured apsis limits instead of claiming a parameter sweep for untested pitch variants.
@@ -1452,7 +1475,7 @@ rkt-title = A three-stage rocket reaches orbit
 rkt-desc = A Saturn-V-class three-stage vehicle, built from real mass, thrust and specific impulse, flies to a 200 km orbit on the engine's own integrator and drag.
 
 # ---- A dust-cloud spectrum bench ----
-spc-s1-p1 = Everything above glued into something that runs: one JVM program (DustLab.java) drives an SPH dust cloud for 600 steps under ~100k forces per step, turns the GPU pipeline on, and integrates a scattering spectrum along one line of sight every 20 frames. All three pieces go through JNI — the particle pipeline and the Tyndall spectral entries are exactly the JNI mirror added in this round (fluid* / particlePipeline* / tyndall*, 48 entries, guarded by crates/mps-test/src/jni/jni_pipeline_surface.rs).
+spc-s1-p1 = Everything above glued into something that runs: one JVM program (DustLab.java) drives an SPH dust cloud for 600 steps under ~100k forces per step, turns the GPU pipeline on, and integrates a scattering spectrum along one line of sight every 20 frames. All three pieces go through JNI — the particle pipeline and the Tyndall spectral entries are exactly the JNI mirror (fluid* / particlePipeline* / tyndall*, 71 entries, guarded by crates/mps-test/src/jni/jni_pipeline_surface.rs).
 spc-s2-title = 1. Scene: one world + one SPH pool + four force fields
 spc-s2-p2 = Each fluidForceFieldAdd* returns a long field id (-1 on failure), managed later with fluidForceFieldSetMask / fluidForceFieldRemove / fluidForceFieldCount; a persistent = 0 field lives one step.
 spc-s3-title = 2. Huge force volume: the force queue (host-side shared memory)
@@ -1486,12 +1509,12 @@ spc-s4-t3-r10c2 = Per-step budget exceeded (max_pairs / max_particles)
 spc-s4-t3-r11c1 = 10
 spc-s4-t3-r11c2 = No GPU library loaded (missing, unloadable, or an ABI version mismatch)
 spc-s4-t3-r12c1 = 11
-spc-s4-t3-r12c2 = A GPU library is loaded but this backend cannot run here (no driver, no CUDA runtime)
-spc-s4-p4 = The GPU itself is a loadable library, not a build-time feature: mps links no graphics stack at all. mps-gpu is the dispatcher, and it tries mps-cann (Ascend NPU, f64 emulated by three f32 limbs) before mps-vulkan (Vulkan through ash, native f64), from the directory next to the engine or from MPS_GPU_LIB. MPS_GPU_BACKEND orders the candidates, so vulkan,cann prefers the GPU. Put the library there and a step can use the device; leave it out and every step stays on the CPU with reason = 10 — the same binary, no rebuild. An adapter without shaderFloat64 reports reason = 5, because contract v2 no longer accepts an f32 device. A JVM that keeps the library somewhere else registers them with gpuRegisterLibrary(path) (or gpuRegisterLibraryBytes(bytes, name)), and gpuCopyBackendName says which one won. The reasons above are the whole point of the design: "not compiled in" is no longer an answer, so a missing library has to name itself.
+spc-s4-t3-r12c2 = A GPU library is loaded but this backend cannot run here (no driver, no runtime, an unsupported device)
+spc-s4-p4 = The GPU itself is a loadable library, not a build-time feature: mps links no graphics stack at all. The host finds the mps-gpu dispatcher in the directory of the running executable or through MPS_GPU_LIB; the dispatcher searches the path or directory named by MPS_GPU_BACKEND_LIB first, then the executable directory and the working directory, and tries mps-cann (Ascend NPU, f64 emulated by three f32 limbs) before mps-vulkan (Vulkan through ash, native f64). MPS_GPU_BACKEND only orders the candidates, so vulkan,cann prefers Vulkan; put the library there and a step can use the device, leave it out and every step stays on the CPU with reason = 10 — the same binary, no rebuild. An adapter without shaderFloat64 reports reason = 5, because contract v2 no longer accepts an f32 device. A JVM that keeps the libraries somewhere else registers them with gpuRegisterLibrary(path) (or gpuRegisterLibraryBytes(bytes, name)), and gpuCopyBackendName says which backend won. The reasons above are the whole point of the design: the old answer that it was not compiled in no longer exists, so a missing library has to name itself.
 spc-s4-p5 = The latches are one-way: once fluidDisableGpu (one pool), worldDisableFluidGpu (one world), particlePipelineDisableGpuGlobally (process) or the RAPIER_GPU=off environment variable fires, asking for fluidSetGpuMode(world, fluid, 0) again is refused with ERR_UNSUPPORTED. The soft-body pipeline has the same semantics: softPipelineSetGpuMode / softPipelineSetGpuThreshold, environment variable RAPIER_SOFT_GPU.
 spc-s4-p6 = The Linux CI runner has no adapter, so --all-features only covers the "no device" branch there: reason = 3 (or 10 when no library is shipped with the test binary) is the expected conclusion, not a regression.
 spc-s5-title = 4. Main loop: forces + stepping + spectrum
-spc-s5-p2 = Order matters: fluidStep first, then scatter, or you integrate last frame's cloud. tyndallSourceAbiVersion() is currently 2 — read it before trusting the parameter list. For single scattering only, tyndallSpectralFromWorld is the same call with orders = 1; the scalar form is tyndallInscatterFromWorld (the accelerated variant tyndallInscatterFromWorldAccelerated is bit-identical).
+spc-s5-p2 = Order matters: fluidStep first, then scatter, or you integrate last frame's cloud. tyndallSourceAbiVersion() is currently 2 — read it before trusting the parameter list. For single scattering, tyndallSpectralFromWorld takes the three-channel sigma pair and no orders argument, and tyndallInscatterFromWorld is the scalar form; tyndallSpectralFullFromWorld is the one that adds orders and the geometric factor. The accelerated variant tyndallInscatterFromWorldAccelerated is bit-identical to the scalar call.
 spc-s6-title = 5. A real spectrum curve (Rust side)
 spc-s6-p1 = The JNI Tyndall entries give three channels plus multiple scattering; for a "wavelength -> cross-section" curve, use the formula layer:
 spc-s6-p3 = That curve is also why step 4 weights sigma_sca towards blue: sigma ~ lambda^-n, so short wavelengths scatter harder — thick media go blue, backlit ones go red. For a stronger "thick media redden" effect raise orders from 3 to 5-8; the cost grows linearly.
@@ -1510,3 +1533,17 @@ nav-group-tutorials = Tutorials
 nav-tutorial-solar = Eight solar systems
 nav-tutorial-rocket = Three-stage rocket
 nav-tutorial-spectrum = Spectrum bench
+
+# ---- Added by the 2026-12-18 site refresh ----
+co-fn-6 = cosmos_hohmann_departure_velocity — in-frame velocity after the Hohmann departure burn (not written to any body, no periapsis trigger).
+cf-ctl-title = Flight controller
+cf-ctl-desc = flight/controller.rs — FlightConfig fixes the rotor and tail-rotor parameters, rotor_omega, flat_plate_area, tail_boom, dt, stations, air_density and gravity; FlightController stores the pilot controls, an optional principal-inertia override and the step count. cosmos_flight_controller_create attaches and validates the configuration with throttle 0 (a stopped rotor, so evaluate / step refuse until set_controls is called); cosmos_flight_evaluate only evaluates, and cosmos_flight_step advances n steps and reports the last one.
+ca-ffi-4 = cosmos_world_get_shared_arena_segment_* — segmented mapping above 1 GiB (count / address / size / logical start / body base / body capacity / handle base / handle capacity); cosmos_world_get_shared_arena_rejected_commands reads the cumulative rejected-command count.
+batch-field-active-events = Bitmask of ActiveEvents to enable on the collider
+batch-field-active-hooks = Bitmask of ActiveHooks to enable on the collider
+replay-row-events = v2+ frame tail: event_count, then five slots per event (kind, colliderA, colliderB, force, maxForce).
+replay-row-scopes = Frame-scope section: scope_count, then 16 slots per scope (id, parent, parent-relative origin, quaternion, angular velocity, sector metadata).
+replay-row-attaches = Framed-body section: attach_count, then eight slots per body (handle, frame id, the authoritative in-frame position and velocity).
+replay-row-domains = Universe-domain section (v5 only): domain_count, then 27 slots per domain (frame id, edge exponent, has-index flag, the 96-byte index as 24 half-limbs).
+changelog-c8-title = Loadable GPU stack (f64)
+changelog-c8-desc = One f64 contract (mps-gpu-abi v2) over run-time-loaded backends: Vulkan compiles WGSL to SPIR-V in-process, the Ascend NPU runs through CANN with f64 emulated by three f32 limbs, and mps-gpu dispatches to whichever answers. An adapter without shaderFloat64 is refused, never run in f32.

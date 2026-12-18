@@ -1,6 +1,10 @@
 use dioxus::prelude::*;
 use dioxus_i18n::t;
 
+const INTEGRATORS_CODE_1: &str = r##"let dt = adaptive_step_size(dt, err, tol, order);
+    if step_accepted(err, tol) { commit_step(); }"##;
+
+
 /// Symplectic Integrators -- Leapfrog, Yoshida 4, Forest-Ruth 8, Kahan compensation, post-Newtonian corrections.
 pub fn Integrators() -> Element {
     rsx! {
@@ -69,8 +73,7 @@ pub fn Integrators() -> Element {
             p { class: "p-muted", { t!("int-adaptive-desc") } }
             div { class: "code-block",
                 pre { code {
-                    r#"let dt = adaptive_step_size(dt, err, tol, order);
-    if step_accepted(err, tol) {{ commit_step(); }}"#
+                    { INTEGRATORS_CODE_1 }
                 } }
             }
         }

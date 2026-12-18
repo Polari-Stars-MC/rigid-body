@@ -2,8 +2,32 @@ use dioxus::prelude::*;
 use dioxus_i18n::t;
 
 use crate::metrics::{
+
+
     CORE_FFI_COUNT, FFI_COLLIDER, FFI_QUERY, FFI_RIGID_BODY, FFI_WORLD, JNI_METHOD_COUNT, VERSION,
 };
+
+const JNI_CODE_1: &str = r##"// mps-jni/src/rapier/lifecycle/world.rs
+jni!(long worldCreate(double gravityX, double gravityY, double gravityZ) {
+    to_jlong(wo::world_create(v3(gravityX, gravityY, gravityZ)))
+});
+
+// jni_e_c! declares env / class explicitly for entries that need them
+jni_e_c!(int cosmosWorldLoad(env _env, class _class, long world, byte_array path) {
+    // ...
+});"##;
+const JNI_CODE_2: &str = r##"// RigidBodyHandle -> jlong: mps-core packs the generation high and the index low;
+// the cosmos world packs the index high and the generation low. Both add 1 so the
+// first handle (0, 0) never collides with the Java-side failure sentinel 0.
+long builder = rigidBodyBuilderCreate(0);   // 0 = dynamic
+long body    = worldInsertRigidBody(world, rigidBodyBuilderBuild(builder));"##;
+const JNI_CODE_3: &str = r##"// worldGetArenaDirectByteBuffer wraps the native Arena with NewDirectByteBuffer
+// into a java.nio.ByteBuffer, so Java-side reads and writes take zero JNI round trips
+ByteBuffer buf = MPSNative.worldGetArenaDirectByteBuffer(world);
+DoubleBuffer db = buf.asDoubleBuffer();
+db.position(OFFSET_BODY_0_LINVEL);
+db.put(linvelX); db.put(linvelY); db.put(linvelZ);"##;
+
 
 /// Java JNI Bindings — the `org.polaris2023.mps.MPSNative` surface exported by
 /// `mps-jni` via `jni!` / `jni_e_c!` macros.
@@ -27,15 +51,7 @@ pub fn Jni() -> Element {
             p { class: "p-muted", { t!("jni-codegen-body") } }
             div { class: "code-block",
                 pre { code {
-                    r#"// mps-jni/src/rapier/lifecycle/soft_body.rs
-jni!(long worldCreate(double gravityX, double gravityY, double gravityZ) {{
-    to_jlong(wo::world_create(v3(gravityX, gravityY, gravityZ)))
-}});
-
-// jni_e_c! adds JNIEnv / jclass for callbacks needing VM access
-jni_e_c!(void collisionEventInstall(long world, long callbackPtr) {{
-    // ...
-}});"#
+                    { JNI_CODE_1 }
                 } }
             }
             p { class: "p-note", { t!("jni-codegen-note") } }
@@ -66,8 +82,8 @@ jni_e_c!(void collisionEventInstall(long world, long callbackPtr) {{
                             td { "Java_org_polaris2023_mps_MPSNative_<m>" }
                         }
                         tr {
-                            td { "org.cn_grass_block.kelvin.physical.SpaceNative" }
-                            td { "Java_org_cn_1grass_1block_kelvin_physical_SpaceNative_<m>" }
+                            td { "org.polaris2023.mps.collision.rapier.RapierConnect" }
+                            td { "Java_org_polaris2023_mps_collision_rapier_RapierConnect_<m>" }
                         }
                     }
                 }
@@ -140,7 +156,7 @@ jni_e_c!(void collisionEventInstall(long world, long callbackPtr) {{
             p { class: "p-lead", { t!("jni-handle-lead") } }
             div { class: "code-block",
                 pre { code {
-                    "// RigidBodyHandle -> jlong (high 32 = index, low 32 = generation)\n// same order as Rapier RigidBodyHandle::into_raw_parts()\nlong handle = worldCreate(...);\nlong ptr      = cosmosInsertBody(world, builder);"
+                    { JNI_CODE_2 }
                 } }
             }
             p { class: "p-note", { t!("jni-handle-note") } }
@@ -152,12 +168,7 @@ jni_e_c!(void collisionEventInstall(long world, long callbackPtr) {{
             p { class: "p-lead", { t!("jni-arena-lead") } }
             div { class: "code-block",
                 pre { code {
-                    r#"// arenaAsDirectByteBuffer wraps the native Arena with NewDirectByteBuffer
-// into a java.nio.ByteBuffer, so Java-side reads and writes take zero JNI round trips
-ByteBuffer buf = RapierNative.arenaAsDirectByteBuffer(world);
-DoubleBuffer db = buf.asDoubleBuffer();
-db.position(OFFSET_BODY_0_LINVEL);
-db.put(linvelX); db.put(linvelY); db.put(linvelZ);"#
+                    { JNI_CODE_3 }
                 } }
             }
             p { class: "p-muted", { t!("jni-arena-body") } }

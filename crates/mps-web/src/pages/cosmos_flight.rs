@@ -22,6 +22,11 @@ pub fn CosmosFlight() -> Element {
             }
 
             div { class: "section-divider",
+                h2 { class: "section-heading", { t!("cf-ctl-title") } }
+                p { class: "p-muted", { t!("cf-ctl-desc") } }
+            }
+
+            div { class: "section-divider",
                 h2 { class: "section-heading", { t!("cf-trim-title") } }
                 p { class: "p-muted", { t!("cf-trim-desc") } }
             }

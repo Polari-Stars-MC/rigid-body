@@ -28,6 +28,7 @@ pub fn CosmosArena() -> Element {
                     li { { t!("ca-ffi-1") } }
                     li { { t!("ca-ffi-2") } }
                     li { { t!("ca-ffi-3") } }
+                    li { { t!("ca-ffi-4") } }
                 }
             }
 

@@ -3,7 +3,7 @@ use dioxus_i18n::t;
 
 use crate::metrics::*;
 
-/// Soft Body — XPBD / MassSpring deformable bodies (Phases 0–25).
+/// Soft Body — XPBD / MassSpring deformable bodies (Phases 0–34).
 pub fn SoftBody() -> Element {
     rsx! {
         section { id: "sec-soft-body", class: "doc-section",

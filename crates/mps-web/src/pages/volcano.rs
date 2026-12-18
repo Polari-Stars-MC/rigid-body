@@ -43,8 +43,8 @@ pub fn Volcano() -> Element {
                 div { class: "code-block",
                     pre { code {
                         r#"dT/dt = heatExchangeRate · (T_exposure − T_body)     // Newtonian heat exchange
-loss  = meltRate · (T − meltPoint) / meltPoint        // linear mass loss above the melting point
-mass  = originalMass · massScale                      // set_additional_mass
+loss  = meltRate · (T − meltPoint) / meltPoint        // fraction of the remaining mass lost per second above the melting point
+totalMass = originalMass · massScale                  // set_additional_mass rescales the additional-mass slot
 massScale <= 5%  ->  set_enabled(false), the handle is written to out_melted"#
                     } }
                 }
@@ -61,9 +61,9 @@ massScale <= 5%  ->  set_enabled(false), the handle is written to out_melted"#
                         "volcano_advance(world, dt) -> u8\n"
                         "volcano_sample_flow(world, point, out_flow) -> u8\n"
                         "volcano_sample_temperature(world, point, out_temp) -> u8\n"
-                        "volcano_body_temperature(world, body, out_temp) -> u8\n"
-                        "volcano_set_body_temperature(world, body, temperature) -> u8\n"
-                        "volcano_apply(world, dt, melt_point, melt_rate, heat_exchange_rate, wake, out_bombs, out_melted, capacity, out_melted_count) -> u8\n"
+                        "volcano_body_temperature(world, body_handle, out_temp) -> u8\n"
+                        "volcano_set_body_temperature(world, body_handle, temperature) -> u8\n"
+                        "volcano_apply(world, dt, melt_point, melt_rate, heat_exchange_rate, wake_up, out_bomb_count, out_melted, melted_capacity, out_melted_count) -> u8\n"
                     }
                 }
                 p { class: "p-note", { t!("vol-api-note") } }

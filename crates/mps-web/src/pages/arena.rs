@@ -28,7 +28,7 @@ pub fn Arena() -> Element {
             p { class: "p-muted", { t!("arena-layout-desc") } }
             div { class: "code-block",
                 pre { code {
-                    "┌──────────────── Arena Header ────────────────┐\n│ magic • version • body_count • slots_capacity │\n├──────────────────┬─────────────────────────────┤\n│ BodySlot[N]      │ position • rotation         │\n│  (SoA fields)    │ linear_vel • angular_vel    │\n│                  │ force_accum • torque_accum  │\n├──────────────────┼─────────────────────────────┤\n│ Holes ring       │ reuse freed slot index        │\n│ RingBuffer<u32>  │ O(1) alloc / free            │\n└──────────────────┴─────────────────────────────┘"
+                    "┌───────────────── Frame header — 176 B ─────────────────┐\n│ magic • version • flags (bits 16..32 = cmd protocol 3)  │\n│ capacities • region offsets • frame_generation          │\n├──────────────────────────┬──────────────────────────────┤\n│ BodySlot[N] — 144 B      │ generation • position        │\n│ (one seqlock per slot)   │ rotation • linear_vel        │\n│                          │ angular_vel • type • flags   │\n├──────────────────────────┼──────────────────────────────┤\n│ ColliderSlot[N] — 96 B   │ joint record — 128 B         │\n│ body cold record — 64 B  │ handle map • force report    │\n├──────────────────────────┼──────────────────────────────┤\n│ Command ring — 64 B slot │ Event ring — 64 B slot       │\n└──────────────────────────┴──────────────────────────────┘"
                 } }
             }
         }
@@ -63,7 +63,7 @@ pub fn Arena() -> Element {
             p { class: "p-muted", { t!("arena-java-desc") } }
             div { class: "code-block",
                 pre { code {
-                    "// Java 21 — DirectByteBuffer + JNI\nByteBuffer arena = arena_alloc(N * SLOT_BYTES);\narena_write_positions(arena, positions);\nworld_step(world, dt);\narena_read_positions(arena, positions);"
+                    "// Java 21 — NewDirectByteBuffer + pure nio, no per-object JNI\nByteBuffer arena = worldGetArenaDirectByteBuffer(world);   // after worldCreateSharedArena\narena.order(ByteOrder.nativeOrder());\n// a segmented arena rejects that entry: loop worldGetArenaSegmentCount() over\n// worldGetArenaSegmentAddress / worldGetArenaSegmentSize, and map one buffer per segment\nint cmd = (int) arena.getLong(96);                        // header word: cmd_ring_offset\narena.putInt(cmd, 0)                                      // 64-byte slot: cmd_type\n     .putInt(cmd + 4, bodyIndex)                          // arena body index, not a handle\n     .putDouble(cmd + 8, fx);                             // a0..a6 live at 8..64\narena.putInt(44, 1);                                      // cmd_write: one queued command\nworldStep(world, dt);                                     // drain, step, publish every slot\ndouble x = arena.getDouble((int) arena.getLong(152) + 8); // body_slots_offset + pos_x"
                 } }
             }
         }

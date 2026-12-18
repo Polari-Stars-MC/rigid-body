@@ -1,7 +1,7 @@
 use dioxus::prelude::*;
 use dioxus_i18n::t;
 
-/// Cosmos — Integrators (Verlet / high-order / Kahan-compensated).
+/// Cosmos — Integrators (six modes: RapierForce / Verlet / Yoshida4 / ForestRuth8 / Kahan variants).
 pub fn CosmosIntegrator() -> Element {
     rsx! {
         section { id: "sec-cosmos-integrator", class: "doc-section",

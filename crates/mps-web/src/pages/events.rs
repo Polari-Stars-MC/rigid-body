@@ -88,7 +88,7 @@ pub fn Events() -> Element {
             h2 { class: "section-heading", { t!("evt-abi-title") } }
             div { class: "code-block",
                 pre { code {
-                    "// register a collision callback: safe-side Rust forwards to unsafe extern \"C\"\ntypedef void (*CollisionEventFn)\n    (const void* ctx,\n     const CollisionEventRecord* event,\n     void* user);\nworld_set_collision_callback(world, fn, user);"
+                    "// register a collision callback; it fires on the physics thread\n// inside world_step and must not call back into the world\ntypedef void (*CollisionEventFn)\n    (const void* world,\n     const CollisionEventRecord* event,\n     void* user_data);\nEventCallbackHandle world_register_collision_callback(\n    struct WorldHandle *world,\n    uintptr_t callback,   // 0 = unset\n    uintptr_t user_data);"
                 } }
             }
         }

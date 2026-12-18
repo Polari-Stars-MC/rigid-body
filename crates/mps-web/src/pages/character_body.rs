@@ -32,6 +32,7 @@ pub fn CharacterBody() -> Element {
                         "character_body_set_shape(world, id, shape) -> Bool\n"
                         "character_body_set_up(world, id, up) -> Bool\n"
                         "character_body_set_offset_absolute(world, id, offset) -> Bool\n"
+                        "character_body_set_offset_relative(world, id, offset) -> Bool\n"
                         "character_body_set_autostep(world, id, enabled, max_height, min_width, include_dynamic) -> Bool\n"
                         "character_body_set_snap_to_ground(world, id, enabled, distance) -> Bool\n"
                         "character_body_set_slope_angles(world, id, max_climb, min_slide) -> Bool\n"
@@ -43,6 +44,7 @@ pub fn CharacterBody() -> Element {
                         "character_body_collision_count(world, id) -> u32\n"
                         "character_body_get_collision(world, id, index) -> CharacterCollision\n"
                         "character_body_solve_impulses(world, id, dt, mass) -> Bool\n"
+                        "character_body_set_apply_impulses_to_dynamic_bodies(world, id, enabled) -> Bool\n"
                         "character_body_get_translation(world, id, out) -> Bool\n"
                         "character_body_destroy(world, id) -> Bool\n"
                     }

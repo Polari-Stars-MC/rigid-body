@@ -53,6 +53,10 @@ pub fn Changelog() -> Element {
                     h3 { { t!("changelog-c7-title") } }
                     p { { t!("changelog-c7-desc") } }
                 }
+                div { class: "feature-card",
+                    h3 { { t!("changelog-c8-title") } }
+                    p { { t!("changelog-c8-desc") } }
+                }
             }
         }
 

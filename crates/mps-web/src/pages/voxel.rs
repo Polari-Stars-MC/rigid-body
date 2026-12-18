@@ -39,7 +39,7 @@ pub fn Voxel() -> Element {
             p { class: "p-lead", { t!("vox-build-lead") } }
             div { class: "code-block",
                 pre { code {
-                    "// mps-core::rapier::voxel\nlet grid = VoxelGrid::borrow(&cells, &dims, &origin, scale);\nlet collider = build_voxel_collider(&grid, /* density */);\nworld_add_collider(world, collider);"
+                    "// C ABI — mps-core\nColliderBuilderHandle *cb = collider_builder_create_voxels(\n    voxels, size_x, size_y, size_z,\n    voxel_size_x, voxel_size_y, voxel_size_z, origin, options);\nColliderMemHandle *c = collider_builder_build(cb);\nworld_insert_collider(world, c);"
                 } }
             }
             p { class: "p-note", { t!("vox-build-note") } }

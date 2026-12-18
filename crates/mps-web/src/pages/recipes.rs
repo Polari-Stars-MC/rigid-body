@@ -148,12 +148,12 @@ pub fn Recipes() -> Element {
                 h1 { class: "page-title", { t!("recipes-title") } }
                 p { class: "page-desc", { t!("recipes-desc") } }
             }
-            div { class: "page-index", "01·5" }
+            div { class: "page-index", "T·1" }
         }
 
         // ── 1. Smallest closed loop ─────────────────────────────────────
         div { class: "section-card",
-            h2 { { t!("recipes-min-title") } }
+            h2 { class: "section-heading", { t!("recipes-min-title") } }
             p { class: "p-lead", { t!("recipes-min-lead") } }
             p { class: "p-muted", { t!("recipes-min-files") } }
 

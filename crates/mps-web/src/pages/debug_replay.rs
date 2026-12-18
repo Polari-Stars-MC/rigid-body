@@ -2,7 +2,8 @@ use dioxus::prelude::*;
 use dioxus_i18n::t;
 
 /// Parse an exported blob (a f64 slot array) into per-frame trajectory points: for each body handle -> an (x, z) series
-/// (top-down projection; y is only used to colour by depth). Both v1 and v2 magics are recognised. Returns (trajectory series, events).
+/// (top-down projection; y is only used to colour by depth). Only the v1/v2 frame layouts are decoded here: v2 is the
+/// newest version without a frame-scope section, and v3-v5 frames are rejected as unsupported. Returns (trajectory series, events).
 fn parse_blob(slots: &[f64]) -> Result<(Vec<(u64, Vec<[f64; 3]>)>, Vec<[f64; 5]>), &'static str> {
     if slots.len() < 2 {
         return Err("blob too short");
@@ -408,6 +409,10 @@ debugRecordingDrop(world);                // free the memory (optional)"#
                         tr { td { "" } td { "dt" } td { { t!("replay-row-dt") } } }
                         tr { td { "" } td { "handle × N" } td { { t!("replay-row-handle") } } }
                         tr { td { "" } td { "13 lanes × N" } td { { t!("replay-row-lanes") } } }
+                        tr { td { "" } td { "event_count + event × N" } td { { t!("replay-row-events") } } }
+                        tr { td { "" } td { "scope_count + scope × N" } td { { t!("replay-row-scopes") } } }
+                        tr { td { "" } td { "attach_count + attach × N" } td { { t!("replay-row-attaches") } } }
+                        tr { td { "" } td { "domain_count + domain × N" } td { { t!("replay-row-domains") } } }
                     }
                 }
             }
@@ -420,26 +425,43 @@ debugRecordingDrop(world);                // free the memory (optional)"#
             p { class: "p-lead", { t!("replay-java-lead") } }
             div { class: "code-block",
                 pre { code {
-                    r#"// two-stage export: query the size first, then allocate the native buffer
+                    r#"// two-stage export: query the size first, then allocate and fill the native buffer
 int slots = debugRecordingExport(world, 0, 0);
-long blob = Unsafe.allocateMemory((long) slots * 8);
-debugRecordingExport(world, blob, slots);
-DoubleBuffer db = new DirectByteBuffer(blob, slots * 8L)
-        .order(ByteOrder.nativeOrder()).asDoubleBuffer();
+MemorySegment blob = Arena.ofAuto().allocate(8L * slots, 8);
+debugRecordingExport(world, blob.address(), slots);
+static double slot(MemorySegment blob, long i) {{ return blob.get(JAVA_DOUBLE, 8L * i); }}
 
-// per-frame decode (13 lanes: pos3 + quat4 + linvel3 + angvel3)
-int frameCount = (int) db.get(0);
+// frame magics: v1 has no tail, v2 events, v3 scopes+attaches, v4 sector, v5 domain
+long v1 = 0x4D50534452303131L, v2 = 0x4D50534452303231L, v3 = 0x4D50534452303331L;
+long v4 = 0x4D50534452303431L, v5 = 0x4D50534452303531L;
+
+// per-frame decode (13 lanes: pos3 + quat4 + linvel3 + angvel3, then the versioned tail)
+int frameCount = (int) slot(blob, 0);
 int cursor = 2;                          // skip [frame_count, dropped]
 for (int f = 0; f < frameCount; f++) {{
-    double magic = db.get(cursor++);     // the MPSDR01 bit pattern, verifiable
-    int bodies    = (int) db.get(cursor++);
-    double dt     = db.get(cursor++);
+    long magic = Double.doubleToRawLongBits(slot(blob, cursor++));   // MPSDR01..MPSDR05
+    int bodies = (int) slot(blob, cursor++);
+    double dt  = slot(blob, cursor++);
     for (int b = 0; b < bodies; b++) {{
-        long handle = Double.doubleToRawLongBits(db.get(cursor++));
-        double x = db.get(cursor++), y = db.get(cursor++), z = db.get(cursor++);
+        long handle = Double.doubleToRawLongBits(slot(blob, cursor++));
+        double x = slot(blob, cursor++), y = slot(blob, cursor++), z = slot(blob, cursor++);
         // quat(i,j,k,w) lives in lanes 3..7 -- skip it if rendering only needs the pose
         cursor += 10;                    // quat4 + linvel3 + angvel3
         render(handle, x, y, z);         // orthographic projection onto the Canvas, drawn frame by frame
+    }}
+    if (magic != v1) {{                   // v2+: event section (v3+ always writes the count, even 0)
+        long events = (long) slot(blob, cursor++);
+        cursor += events * 5;            // kind, colliderA, colliderB, force, maxForce
+    }}
+    if (magic == v3 || magic == v4 || magic == v5) {{
+        long scopes = (long) slot(blob, cursor++);
+        cursor += scopes * 16;           // 16 slots per frame scope (12 state + 4 sector)
+        long attaches = (long) slot(blob, cursor++);
+        cursor += attaches * 8;          // handle, frame id, in-frame position and velocity
+    }}
+    if (magic == v5) {{
+        long domains = (long) slot(blob, cursor++);
+        cursor += domains * 27;          // frame id, edge exponent, has-index, 96-byte index
     }}
 }}"#
                 } }
@@ -520,15 +542,16 @@ for (int f = 0; f < frameCount; f++) {{
                 pre { code {
                     r#"// floating origin: once a long-haul coordinate exceeds 1e7 m, recentre on the main ship as the pivot
 int ok = cosmosWorldRecenter(world, shipX, shipY, shipZ, offsetPtr);
-// offsetPtr receives the actual translation (3x f64); all positions += offset and the physics is unchanged.
-// it must be called between two cosmosWorldStep calls; recorded frame coordinates then jump,
+// 1 = offsetPtr received the applied translation (-pivot, 3x f64) and every position += offset.
+// 0 = nothing moved: a zero or non-finite pivot, or a world that has a frame graph (offset written as zero).
+// call it between two cosmosWorldStep calls; recorded frame coordinates then jump,
 // and a replayer that aligns by in-frame handle and renders cross-frame position differences joins up naturally."#
                 } }
             }
             p { class: "p-note", { t!("replay-recenter-note") } }
         }
 
-        // ── v2 event section ────────────────────────────────────────────────
+        // ── Frame tail sections (v2 to v5) ──────────────────────────────────
         div { class: "section-divider",
             h2 { class: "section-heading", { t!("replay-events-title") } }
             p { class: "p-lead", { t!("replay-events-lead") } }
@@ -541,8 +564,19 @@ worldStep(world, dt);
 debugRecordingCapture(world);
 // v2 frame decode: after the body table, if magic == MPSDR02 the frame tail also holds
 // [event_count, per event (kind, colliderA, colliderB, force, maxForce)]
-// kind: 1=collision-start, 2=collision-stop, 3=contact-force。
-// an old viewer stops at the end of the body table when it sees MPSDR01 and never misreads the event segment."#
+// kind: 1=collision-start, 2=collision-stop, 3=contact-force, 4=cross-frame reparent (handleB = new frame id + 1)
+// an old viewer stops at the end of the body table when it sees MPSDR01 and never misreads the event segment.
+
+// v3-v5: the world side pushes frame state before every capture; each section only appends
+debugRecordingClearFrameScopes(world);     // per-frame state does not accumulate across captures
+debugRecordingPushFrameScope(world, id, parent, ox, oy, oz, qi, qj, qk, qw, wx, wy, wz); // MPSDR03
+debugRecordingPushFrameSector(world, id, edge_exp, x, y, z);        // raises the frame to MPSDR04
+debugRecordingPushFrameAttach(world, handle, id, lx, ly, lz, vx, vy, vz); // in-frame coordinates
+debugRecordingPushFrameDomain(world, id, edge_exp, index96);        // raises the frame to MPSDR05
+debugRecordingCapture(world);
+// tail order after the body table: event_count, events, scope_count, scopes, attach_count,
+// attaches, domain_count, domains (v5 only).
+// a scope entry is 16 f64 slots (12 of state + 4 of star-sector metadata), an attach 8, a domain 27."#
                 } }
             }
             p { class: "p-muted", { t!("replay-events-note") } }
@@ -556,7 +590,8 @@ debugRecordingCapture(world);
                 pre { code {
                     r#"// automatic recenter: one call per frame after step; it only translates once the threshold is exceeded
 int fired = cosmosWorldAutoRecenter(world, shipHandle, 1.0e7, offsetPtr);
-// returns 1 = a recentre ran this call (offsetPtr received the translation); 0 = the distance did not exceed the threshold.
+// returns 1 = a recentre ran this call (offsetPtr received the translation); 0 = nothing moved:
+// the distance did not exceed the threshold, the threshold was zero/negative/non-finite, or the pivot is unknown.
 // threshold is in monotonic metres; MC servers should use 1e7 (f64 coordinate precision gets tight beyond 1e7 m)."#
                 } }
             }

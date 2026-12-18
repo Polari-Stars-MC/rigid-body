@@ -21,7 +21,7 @@ nav-api = API
 # ---- Home page ----
 home-hero-tag = MPS · 刚体物理引擎
 home-hero-title = 运动物理系统 (米每秒)
-home-hero-desc = 基于 { $rapier } 的双精度 Rust 物理引擎：{ $ffi } 个 C ABI 函数与 { $jni } 个 JNI 方法，把世界、刚体、碰撞、查询与事件完整交给 JVM。内置 { $gravity } 种引力模型、{ $integrators } 种辛积分器、{ $modules } 个纯公式模块与 { $bodies } 个太阳系天体，由 { $tests } 项集成测试守护。
+home-hero-desc = 基于 { $rapier } 的双精度 Rust 物理引擎：{ $ffi } 个 C ABI 函数与 { $jni } 个 JNI 方法，把世界、刚体、碰撞、查询与事件完整交给 JVM。内置 { $gravity } 种引力模型、{ $integrators } 种轨道积分器、{ $modules } 个纯公式模块与 { $bodies } 个太阳系天体，由 { $tests } 项集成测试守护；另有一套可加载的 f64 GPU 栈（Vulkan、Ascend NPU）。
 home-cta-quickstart = 快速入门
 home-cta-api = API 参考
 
@@ -34,13 +34,13 @@ home-stat-celestial = 太阳系天体
 home-mod-core-title = 核心引擎
 home-mod-core-desc = World、刚体、碰撞体、关节、查询、控制器
 home-mod-cosmos-title = 太空刚体演算
-home-mod-cosmos-desc = CosmosWorld、Verlet 轨道积分、n-body 互引力、环境扰动
+home-mod-cosmos-desc = CosmosWorld、可选轨道积分器（默认 Yoshida-4）、n-body 互引力、环境扰动
 home-mod-physics-title = 物理系统
 home-mod-physics-desc = 引力、地形、力注册表、事件系统、空气动力学、流体
 home-mod-formula-title = 领域公式
 home-mod-formula-desc = { $modules } 个纯公式模块 — 航天、天体物理、核物理、相对论、量子等。
 home-mod-integration-title = 集成方案
-home-mod-integration-desc = Arena 共享内存、JNI/FFM 绑定、Java 生态
+home-mod-integration-desc = Arena 共享内存、JNI/FFM 绑定、可加载 f64 GPU 栈
 home-mod-reference-title = 参考资料
 home-mod-reference-desc = API 分组表、句柄与记录类型、ABI 稳定性契约
 
@@ -61,7 +61,7 @@ quickstart-tag = / 快速入门
 quickstart-title = 快速入门
 quickstart-desc = 从零搭建 MPS 物理引擎开发环境。
 quickstart-step1-title = 安装 Rust 工具链
-quickstart-step1-desc = 安装 Rust 1.75+ 和 cargo。推荐用 rustup。
+quickstart-step1-desc = 安装当前 stable 版 Rust 工具链（edition 2024）和 cargo。推荐用 rustup。
 quickstart-step2-title = 克隆仓库
 quickstart-step2-desc = git clone 后进入 rigid-body 目录。
 quickstart-step3-title = 构建核心库
@@ -69,7 +69,7 @@ quickstart-step3-desc = cargo build --workspace 编译全部 crate。
 quickstart-step4-title = 运行测试
 quickstart-step4-desc = cargo test --workspace 执行 { $tests } 项集成测试。
 quickstart-step5-title = 生成 C 头文件
-quickstart-step5-desc = cargo build -p mps-core 触发 cbindgen 生成 rigid_body.h。
+quickstart-step5-desc = cargo build -p mps-core -p mps-cosmos -p mps-unsafe 触发 cbindgen 生成 rigid_body.h、cosmos.h 与 mps_unsafe.h。
 
 # ---- Architecture page ----
 arch-tag = // MPS
@@ -78,76 +78,78 @@ arch-desc = 自 Java 顶部到 Rapier 底部的 crate 分层与每帧数据流�
 arch-stack-title = crate 堆栈
 arch-stack-lead = 自顶向下：Java 绑定 → C ABI → mps-core → Rapier3D-f64。
 arch-stack-diagram = Java 21 JNI / Java 25 FFM
-  └─ Rust C ABI ({ $ffi } functions)
+  └─ Rust C ABI（{ $ffi } 个核心函数，另有 cosmos.h 与 mps_unsafe.h）
        ├─ mps-formula  — { $modules } 个纯公式模块
        ├─ mps-core     — 物理引擎 + Rapier 封装 (World、刚体、碰撞体、查询、事件)
-       ├─ mps-cosmos   — 太空刚体 (独立世界, Verlet 轨道积分)
+       ├─ mps-cosmos   — 太空刚体 (独立世界、八级框架、轨道积分器)
+       ├─ mps-arena    — 共享内存协议 (Arena v7、命令 v3、1 GiB 分段)
        ├─ mps-jni      — JNI 绑定 ({ $methods } 个方法, 含 cosmos batch)
-       ├─ mps-ffm      — FFM 元数据
+       ├─ mps-ffm      — ABI 版本探针 + 公式层错误通道
        └─ mps-test     — 集成测试 (含 cosmos)
+       GPU 后端在运行时加载：mps-gpu 通过 mps-gpu-abi v2 的 f64 契约调度 mps-cann / mps-vulkan。
 arch-layers-title = 各层职责
 arch-layer-formula-title = mps-formula
 arch-layer-formula-desc = { $modules } 纯公式模块（航天 / 天体物理 / 核物理等）。无 WorldHandle 依赖，可独立调用。
 arch-layer-core-title = mps-core
 arch-layer-core-desc = Rapier3D-f64 封装 + 共享 Arena + C-ABI。World、刚体、碰撞体、关节、查询、力注册表、事件系统。
 arch-layer-cosmos-title = mps-cosmos
-arch-layer-cosmos-desc = CosmosWorld 独立物理域：Verlet 轨道积分 + n-body 互引力 + 环境扰动。不与 mps-core 共享 World。
+arch-layer-cosmos-desc = CosmosWorld 独立物理域：八级框架层级，可选轨道积分器（默认 Yoshida-4）+ n-body 互引力。不与 mps-core 共享 World。
 arch-layer-jni-title = mps-jni
-arch-layer-jni-desc = Java 21 JNI 全绑定，共 { $methods } 个方法（含 cosmos 批量 API）。
+arch-layer-jni-desc = Java 21 JNI 全绑定，位于 org.polaris2023.mps.MPSNative，共 { $methods } 个方法（含 cosmos 批量 API）。
 arch-layer-test-title = mps-test
 arch-layer-test-desc = { $tests } 项集成测试，并作为模块镜像 crate 校验源码结构。
 arch-layer-ffm-title = mps-ffm
-arch-layer-ffm-desc = Java 25 Foreign Function & Memory API 元数据，逐步替代 JNI。
+arch-layer-ffm-desc = JVM 首先加载的 ABI 版本探针（abi_version / abi_supports_ffm / abi_supports_jni），以及供直接调用 mps-formula 的宿主使用的公式层错误通道。
 arch-flow-title = 每帧数据流
 arch-flow-lead = 从 Java 帧渲染侧看 MPS 的 5 步循环：
-arch-flow-step-1 = Java 端读取 DirectByteBuffer 中的 Arena 数据，更新刚体目标位置 / 力。
+arch-flow-step-1 = Java 端在头部 flags 中声明命令协议 v3 后，把刚体命令（位姿、速度、力）写入 Arena 的 64 字节命令槽，并读取已发布的刚体槽位——全程通过映射内存。
 arch-flow-step-2 = 触发一次 world_step(world, dt) FFI 调用 — 跨边界的唯一同步点。
 arch-flow-step-3 = mps-core 内部调度：ForceRegistry 聚合力 → Rapier 碰撞解算 → 方向约束求解 → 事件派发。
-arch-flow-step-4 = Arena 布局就位：位置 / 速度 / 力累积器 SoA 更新被直接写回 DirectByteBuffer。
+arch-flow-step-4 = Arena 布局 v7：引擎把每个刚体的 144 字节热槽（位姿、速度、四元数、flags）与每个碰撞体的 96 字节槽直接写入已映射的分段；头部 176 字节。
 arch-flow-step-5 = Java 端零拷贝读取 Arena，渲染 / 物理抽取。事件通过 ring buffer 拉取。
 arch-tenets-title = 设计准则
 arch-tenet-zero-copy = 零拷贝：Java 与 Rust 通过共享内存 Arena 交换刚体状态，避免逐对象 JNI 读写。
 arch-tenet-formula-pure = 公式层纯净：mps-formula 不依赖 WorldHandle 或 Rapier，可在任意上下文纯函数式调用。
-arch-tenet-ffi-stable = C ABI 稳定：cbindgen 生成 rigid_body.h，所有破坏性变更必须更新 banner 版本号。
+arch-tenet-ffi-stable = C ABI 稳定：cbindgen 生成头文件；所有破坏性变更必须升 mps-ffm 的顶层 ABI 版本（abi_version）。
 arch-build-title = 构建管线
-arch-build-cbindgen = mps-core 构建时通过 build.rs 触发 cbindgen，将 pub C-ABI 类型/函数写入 rigid_body.h。
+arch-build-cbindgen = mps-core、mps-cosmos 与 mps-unsafe 在构建时各自经 mps-build-common 触发 cbindgen，生成 rigid_body.h、cosmos.h 与 mps_unsafe.h。
 arch-build-xtask = xtask 自动统计 TEST_COUNT / JNI_METHOD_COUNT / CORE_FFI_COUNT，并刷新 mps-web/src/metrics.rs。
 
 # ---- Gravity page ----
 grav-tag = // mps-core
 grav-title = 引力模型
-grav-desc = mps-core 的引力栈是可插拔的 ForceLaw：每个模型通过 world_set_*_gravity 注册，支持从牛顿点质量、球谐（EGM2008）、椭球、带谐 J2–J6、四极张量，到多面体（Werner–Scheeres）与月球 Mascon（GRAIL）共 8 类。
+grav-desc = mps-core 的引力是可插拔的 ForceLaw：牛顿引力与交叉验证引力共用 ForceLawType::NewtonianGravity 槽位，MOND 单独占一个槽位，world_register_terrain_gravity_* 一次只安装一个地形引力源。
 grav-models-title = 模型目录
-grav-models-lead = 共 5 类，按轨道高度和精度需求自动选择。
+grav-models-lead = 力场模型覆盖从点质量到 GRAIL 月球质量瘤的完整精度区间。mps-core 通过 world_set_*_gravity 提供四种可选引力律；mps-cosmos 依据到中心天体的距离选用椭球、球谐或带谐模型。
 grav-col-name = 名称
 grav-col-use = 适用场景
 grav-col-cost = 复杂度
 grav-row-newton = 深空巡航；两体近似
-grav-row-sh = 低轨高精度；EGM2008 8×8 模型
-grav-row-ellipsoid = 地球扁率近似；快速椭圆体引力
-grav-row-zonal = J2 主项（扁率）到 J6 高阶带谐
+grav-row-sh = 2R–10R 区间；地球的 EGM2008 展开附带至 8 阶。
+grav-row-ellipsoid = 扁球体的闭合解势（Carlson 椭圆积分），适用于扁率较大的天体，无球谐截断。
+grav-row-zonal = 绕自转轴 J2 到 J6 的带谐项；10R–100R 区间的中轨卫星动力学。
 grav-row-quad = 任意四极张量积分
 grav-row-poly = 小行星 / 不规则天体表面（Werner–Scheeres）
-grav-row-mascon = 月球低轨（GRAIL 12 块质量异常）
+grav-row-mascon = 月球低轨使用内置的 12 个 GRAIL 质量瘤，按 Plummer 软化点质量建模。
 grav-bodies-title = 内置天体
 grav-body-earth-title = 地球 EGM2008
-grav-body-earth-desc = 8×8 球谐系数截断，Jason/CHAMP/GRACE 卫星轨道仿真级别。
+grav-body-earth-desc = EGM2008 系数附带至 8 阶（max_degree = 8）。
 grav-body-moon-title = 月球 LP165 + Mascon
-grav-body-moon-desc = LP165 球谐 + 12 块 GRAIL Mascon 模型，防止低轨仿真坠毁。
+grav-body-moon-desc = LP165P 球谐（附带至 4 阶）加 12 个内置 GRAIL 质量瘤，用于月球低轨。
 grav-body-mars-title = 火星 Mars50c
-grav-body-mars-desc = 50 阶球谐截止，含极区椭率与季节性 CO₂ 极冠近似。
+grav-body-mars-desc = Mars50c 系数附带至 3 阶，极区扁率 1/169.77。
 grav-body-sun-title = 太阳点源
-grav-body-sun-desc = JPL DE441 太阳引力参数 GM=1.32712440018e20 m³/s²， Crimea 全部行星摄动起源。
+grav-body-sun-desc = JPL DE441 太阳 GM = 1.3271244004193938e20 m³/s²，是全部行星摄动的源头。
 grav-auto-title = 自动模型选择
-grav-auto-lead = 引擎依据当前轨道高度和参考半径自适应切换模型。
-grav-auto-note = 低轨 (< 200 km) 用球谐 + Mascon；中轨用 J2-J6；高轨 / 深空切回点质量。
+grav-auto-lead = mps-cosmos 每次求值都按探针到中心天体的距离（以赤道半径为单位）重新选择力场模型。
+grav-auto-note = 低于 2R 时，天体有扁率则用椭球模型；2R–10R 在球谐系数可用且阶数不低于 2 时用球谐；10R–100R 用带谐 J2–J6；超过 100R 为点质量加 J2。1 m 以内点质量做 Plummer 软化。
 grav-api-title = C ABI
-grav-api-desc = 引力相关函数均经 mps-core C-ABI 暴露：
+grav-api-desc = 牛顿引力与交叉验证引力共用一个 ForceLawType::NewtonianGravity 槽位，注册其一即替换另一个；MOND 使用独立的 ForceLawType::MonDGravity 槽位，而世界均匀重力始终生效：
 
 # ---- Integrators page ----
-int-tag = // mps-core
+int-tag = // mps-formula
 int-title = 辛积分器
-int-desc = Leapfrog、Yoshida-4 与 Forest–Ruth 8 阶辛步进器，外加 Kahan 补偿变体，以及后牛顿修正 — 全部位于 mps-formula::integrators。
+int-desc = mps-formula::integrators 提供 leapfrog、Yoshida-4 与 15 级 Forest–Ruth 8 辛步进器及其 Kahan 补偿变体和后牛顿修正；mps-cosmos 在六种 OrbitIntegration 模式中选择 —— RapierForce、Verlet、Yoshida4、Yoshida4Kahan、ForestRuth8、ForestRuth8Kahan —— 默认 Yoshida4。
 int-why-title = 为何用辛积分器
 int-why-lead = 经典 RK4 在长时间轨道弧段会缓慢流失能量，轨道逐渐内旋。
 int-why-body = 辛步进器保留哈密顿量结构：能量误差保持有界并振荡而非持续增长，因此万年级传播仍闭合。每个步进器都提供 _kahan 变体，将 f64 精度从约 15 位提升至约 30 位有效数字。
@@ -157,18 +159,18 @@ int-col-order = 阶数
 int-col-notes = 备注
 int-row-leapfrog = Kick-Drift-Kick；2 阶时间反转对称；轨道最常用。
 int-row-yoshida4 = 4 阶分步对称（3 子步）；能量误差 ~O(dt⁴)。
-int-row-forest-ruth = 8 阶 Forest–Ruth 类；深空高精度近似行星运动。
+int-row-forest-ruth = 15 个 leapfrog 子步的回文对称组合（Yoshida 1990 系数），8 阶；深空高精度场景。
 int-kahan-title = Kahan 误差补偿
 int-kahan-lead = 全部辛积分器有 _kahan 变体，通过 Kahan 算法补偿 f64 截断。
 int-kahan-li-1 = 标准版能量稳定在 15 位有效数字。
 int-kahan-li-2 = Kahan 版提升到 30 位有效数字。
-int-kahan-li-3 = 仅在需要 long double 精度相当时使用 — 性能差 ~2×。
-int-kahan-note = Kahan 算法对所有求和步骤维护补偿项 c = (sum - t) - y。
+int-kahan-li-3 = 仅在长弧闭合精度超出普通 f64 时使用；补偿更新每步需要额外加法。
+int-kahan-note = Kahan 用补偿项 c = (t - sum) - y 维护求和，其中 y = value - c、t = sum + y。
 int-pn-title = 后牛顿相对论修正
 int-pn-lead = 在 GM 中心天体附近，相对论效应可观测。
 int-pn-li-1pn = post_newtonian_1pn — 一阶后牛顿（Mercury 近日点）。
-int-pn-li-2pn = post_newtonian_2pn — 二阶后牛顿（高偏心率轨道 Lense–Thirring）。
-int-pn-li-full = post_newtonian_full — 全组合 PN 项。
+int-pn-li-2pn = post_newtonian_2pn —— O(1/c⁴) 径向修正；地球轨道多年仿真精度优于约 1 m。
+int-pn-li-full = post_newtonian_full —— 完整试验粒子 1PN 加速度，含 4(r̂·v)v 项；2PN 项是独立入口。
 int-adaptive-title = 自适应步长
 int-adaptive-desc = adaptive_step_size + step_accepted 控制积分器步长：
 int-diag-title = 数值诊断
@@ -179,73 +181,73 @@ int-diag-kepler = keplerian_elements() 转六根数，监控半长轴漂移。
 # ---- Formula page ----
 form-tag = // mps-formula
 form-title = 公式模块
-form-desc = 独立纯 Rust crate：{ $modules } 个公式模块，覆盖航天到量子物理，零 Rapier / WorldHandle 依赖。
+form-desc = 独立纯 Rust crate：{ $functions } 个 pub fn，分布在 { $modules } 个公式模块中，覆盖航天到量子物理，零 Rapier / WorldHandle 依赖。
 form-intro-pure = 全部公式位于独立 crate mps-formula — 纯 Rust 实现，不依赖 Rapier 或 WorldHandle。
-form-mod-kepler = kepler.rs — 开普勒方程迭代解 / 六根数转换
-form-mod-dynamics = dynamics.rs — 轨道动力学 / 双中心近似
-form-mod-perturbation = perturbation.rs = 第三体摄动 / 大气阻力 / 太阳光压
-form-mod-propulsion = propulsion.rs — 齐奥尔科夫斯基 / 推进剂预算
+form-mod-kepler = kepler.rs — 轨道周期 / 转移速度增量 / 六根数转换
+form-mod-dynamics = dynamics.rs — 相对运动 / Clohessy-Wiltshire / 对接制导
+form-mod-perturbation = perturbation.rs — J2/J3/J4 / 大气阻力 / 太阳光压
+form-mod-propulsion = propulsion.rs — 推进器性能 / 太阳能供电 / 生命保障化学
 form-mod-rotation = rotation.rs — 刚体姿态动力学 / 四元数
-form-mod-thermal = thermal.rs — 热平衡 / 太阳辐照
-form-mod-debris = debris.rs — 碎片云演化 / 碰撞概率
+form-mod-thermal = thermal.rs — 热平衡 / 热管 / 辐射器 / 再入加热
+form-mod-debris = debris.rs — 碰撞概率 / Whipple 防护 / 原子氧
 form-mod-gnss = gnss.rs — GNSS 伪距 / 多频解算
-form-mod-trajectory = trajectory.rs — Lambert 问题 / 转移轨道
-form-mod-astrophysics = astrophysics.rs — 恒星结构 / 光度函数
-form-mod-stellar = stellar.rs — 主序 / 赫罗图 / 演化轨迹
-form-mod-galactic = galactic_dynamics.rs — 旋转曲线 / 密度波理论
+form-mod-trajectory = trajectory.rs — 弹道 / 阻力与升力 / 滑翔轨迹
+form-mod-astrophysics = astrophysics.rs — 恒星结构 / 初始质量函数 / 黑体辐射
+form-mod-stellar = stellar.rs — 多方模型 / 造父周光关系 / 超新星光变
+form-mod-galactic = galactic_dynamics.rs — 旋转曲线 / 星际介质
 form-mod-cosmology = cosmology.rs — FLRW 度规 / 哈勃流
 form-mod-helio = heliophysics.rs — 太阳风 / 日冕参数
-form-mod-high-energy = high_energy_astro.rs — 黑体辐射 / 同步辐射 / 逆 Compton
+form-mod-high-energy = high_energy_astro.rs — 脉冲星 / Eddington 光度 / 伽马暴余辉
 form-mod-celestial = celestial_data.rs — JPL DE441 10 天体精密参数
 form-mod-planetary = planetary_science.rs — 行星内部结构 / 潮汐
 form-mod-mechanics = material_mechanics.rs — 应力应变 / 屈服准则
-form-mod-material = material_mechanics (子集) — 弹性张量 / 各向异性
+form-mod-material = material_mechanics.rs（子集）— 弹性 / 塑性 / 断裂 / 疲劳
 form-mod-biomech = biomechanics.rs — 关节力矩 / 肌肉模型
 form-mod-control = control_theory.rs — PID / LQR / 状态空间
-form-mod-chaos = chaos.rs — Lorenz / Rössler 吸引子
-form-mod-topology = topology.rs — 同伦 / 拓扑不变量
+form-mod-chaos = chaos.rs — Lorenz 吸引子 / Lyapunov 指数 / Logistic 映射
+form-mod-topology = topology.rs — SIMP 拓扑优化 / 柔度灵敏度 / 密度过滤
 form-mod-softbody = softbody.rs — 软体 / 弹簧-质点
 form-mod-relativity = relativity.rs — 洛伦兹变换 / 时间膨胀
-form-mod-transmission = transmission.rs — 信号传输 / 链路预算
+form-mod-transmission = transmission.rs — 齿轮 / 丝杠 / 摆线凸轮机械传动
 form-mod-quantum = quantum.rs — 薛定谔方程 / 哈密顿量 / 自旋
 form-mod-em = electromagnetism.rs — 麦克斯韦方程 / 坡印廷矢量
 form-mod-nuclear = nuclear.rs — 衰变 / 半衰期 / 反应截面
 form-mod-fluid = fluid.rs — Navier–Stokes / Euler / Bernoulli
 form-mod-plasma = plasma.rs — 等离子体频率 / 磁流体
-form-mod-superfluidity = superfluidity.rs — 超流氦 / 二流体模型
+form-mod-superfluidity = superfluidity.rs — 超流氦 / 量子涡旋 / Gross-Pitaevskii
 form-mod-continuum = continuum.rs — 连续介质力学
 form-mod-physchem-title = 物理 + 化学
-form-mod-physchem = physchem.rs — 反应动力学 / 平衡常数
+form-mod-physchem = physchem.rs — 反应动力学 / Gray-Scott / 反应扩散
 form-mod-thermo = thermodynamics.rs — 熵 / 焓 / 热机效率
-form-mod-molecular = molecular.rs — 理想气体 / 分子动力学
+form-mod-molecular = molecular.rs — Lennard-Jones / 库仑 / 成对相互作用
 form-mod-wave-optics = wave_optics.rs — 干涉 / 衍射 / 偏振
 form-mod-acoustics = acoustics.rs — 声学 / 多普勒
-form-mod-aero = aerodynamics.rs — 升力 / 阻力 / 翼型
+form-mod-aero = rotor/ — 旋翼空气动力学：动量理论 / 叶素 / 翼型极曲线
 form-support-title = 辅助模块
 form-support-intro = mps-formula 内部几个共享原语，被 { $modules } 个模块复用：
 form-call-title = 从 Java 调用
-form-call-desc = 所有公式函数都经 C ABI 暴露，无 WorldHandle 依赖：
+form-call-desc = 在 { $functions } 个 pub fn 中，只有带 extern C 包装的公式入口经 mps-ffm cdylib 发布；族前缀包括 chaos_ / em_ / wo_ / rel_ / sf_ / pl_。
 
 # ---- Voxel page ----
 vox-tag = // mps-core
 vox-title = 体素系统
 vox-desc = 稠密体素栅格 → 碰撞体构建 → 多面体引力桥接，全部位于 mps-core。
 vox-overview-title = 概览
-vox-overview-lead = VoxelGrid + build_voxel_collider 提供从体素地图到仿真的端到端管线。
+vox-overview-lead = collider_builder_create_voxels + collider_builder_build + world_insert_collider 构成从字节占用栅格到已插入碰撞体的端到端管线。
 vox-overview-body = 适用于月球着陆器表面表示、不规则地形高程图，以及需要快速近场碰撞的环绕飞行仿真。
 vox-grid-title = VoxelGrid 数据模型
-vox-grid-desc = rapier::voxel::VoxelGrid<'a> 持有 cells / dims / origin / scale 引用：
-vox-grid-li-1 = cells: 八位或十六位位密度图（0=空，非 0=固体）
-vox-grid-li-2 = dims + origin + scale：世界坐标系尺寸 / 原点 / 米每体素
-vox-grid-li-3 = 借用语义：网格不拥有 cells，可直接来自 mmap 或 Java ByteBuffer
-vox-build-title = build_voxel_collider
-vox-build-lead = 入口函数将栅格转换为 Rapier 碰撞体并送入 World。
-vox-build-note = 内部走 MarchingCubes + 凸分解：约 1 m³ → 1 个 convex hull，性能 O(N log N)。
+vox-grid-desc = VoxelGrid<'a> 借用扁平 u8 体素数组，以及 size_x/y/z、逐轴 voxel_size_x/y/z 与 origin：
+vox-grid-li-1 = voxels：扁平 u8 数组，0 = 空，任意非 0 = 固体；C ABI 精确读取 size_x*size_y*size_z 个字节
+vox-grid-li-2 = size_x/y/z、voxel_size_x/y/z 与 origin 决定栅格在世界坐标中的位置（每轴每格米数）
+vox-grid-li-3 = 借用语义：网格不拥有字节；C ABI 接收调用方指针，JNI 入口拷贝长度必须等于 size_x*size_y*size_z 的 byte[]
+vox-build-title = collider_builder_create_voxels
+vox-build-lead = collider_builder_create_voxels 返回 ColliderBuilderHandle；collider_builder_build 将其转为 ColliderMemHandle，交给 world_insert_collider。
+vox-build-note = 四种模式：Cuboids、GreedyCuboids、SurfaceMesh 与 Auto。Auto 在实心格数不超过 small_voxel_limit 时用 Cuboids；动态体与低于 mesh_voxel_limit 的静态栅格用 GreedyCuboids；达到或超过 mesh_voxel_limit 的静态栅格用 SurfaceMesh；复合部件上限 1,000,000。
 vox-terrain-title = 地形引力桥接
-vox-terrain-desc = 体素栅格可直接喂入 rapier::terrain_gravity 多面体引力：
-vox-terrain-li-direct = terrain_gravity_direct — 暴力 O(N²) 顶点求和，验证基准。
-vox-terrain-li-fft = terrain_gravity_fft — 频域卷积 O(N log N)，大型栅格首选。
-vox-terrain-li-poly = polyhedron_gravity — Werner–Scheeres 多面体引力，源码级别 API。
+vox-terrain-desc = 不规则与行星地形引力位于 rapier::terrain_gravity，通过独立的 C ABI 求值函数暴露：
+vox-terrain-li-direct = terrain_gravity_dem —— 对每个 DEM 单元直接求和，注册的 DEM 律即用此路径。
+vox-terrain-li-fft = terrain_gravity_dem_fft —— 大于 100×100 的栅格用 DEM 总质量与质心的远场点质量近似；更小的栅格退回直接求和。
+vox-terrain-li-poly = terrain_polyhedron_gravity —— Werner–Scheeres 常密度多面体引力。
 vox-cases-title = 典型用例
 vox-case-lunar-title = 月球表面着陆
 vox-case-lunar-desc = 月球 100 m 网格 + 12 块 Mascon，仿真着陆器中途引力梯度扰动。
@@ -257,25 +259,25 @@ vox-case-proximity-desc = 由于凸分解后碰撞体数量有限，n-body 结�
 # ---- Events page ----
 evt-tag = // mps-core
 evt-title = 事件系统
-evt-desc = 碰撞事件与接触力事件，三种派发模式，C 回调 ABI — 基于无锁 SPSC ring buffer。
+evt-desc = 碰撞事件与接触力事件，三种派发模式，C 回调 ABI — 默认走旧版 Vec 队列，另可选无锁 SPSC ring buffer。
 evt-types-title = 事件类型
-evt-types-lead = world_step 发出两类物理事件记录，经事件 ring 取出。
+evt-types-lead = world_step 发出两类物理事件记录，可从旧版 Vec 队列或可选的 event ring 读取。
 evt-col-type = 类型
 evt-col-fields = 字段
 evt-row-collision = started, collider1, collider2, sensor, removed
-evt-row-contact = collider1, collider2, total_force, max_force_direction, max_force_magnitude
+evt-row-contact = collider1, collider2, total_force, total_force_magnitude, max_force_direction, max_force_magnitude
 evt-modes-title = 派发模式
 evt-mode-poll-title = 轮询
-evt-mode-poll-desc = 事件压入后台 Vec，应用层主动 drain / 查询。
+evt-mode-poll-desc = 事件追加到旧版 Vec 队列（默认模式），应用层在帧间读取，并用 world_clear_events 清空队列。
 evt-mode-callback-title = 回调
 evt-mode-callback-desc = 直接调度 unsafe extern "C" 回调，实时但要在回调内避免重 Rust 调用。
 evt-mode-both-title = 两者
-evt-mode-both-desc = 同时压入队列并触发回调，用于测试和热回放。
+evt-mode-both-desc = 事件在同一步内写入 event ring 并派发给注册的回调。
 evt-ring-title = 环形缓冲
 evt-ring-desc = 高频路径使用 SPSC EventRing<T>，无锁单生产者 / 单消费者。
-evt-ring-li-1 = MAX_EVENT_RECORDS = 16 384 — 单 ring 上限。
-evt-ring-li-2 = 生产者：world_step 内的 Rapier 回调线程。
-evt-ring-li-3 = 消费者：Java 渲染帧线程，drain() 返回最新 N 条。
+evt-ring-li-1 = MAX_EVENT_RECORDS = 16 384 是旧版 Vec 队列上限；ring 容量在初始化时指定（上限 1 000 000 条）。
+evt-ring-li-2 = 生产者：world_step 期间 Rapier 事件处理器所在的物理线程。
+evt-ring-li-3 = 消费者：Java 取出线程；world_drain_collision_event_ring 每次最多返回调用方缓冲区容量条记录。
 evt-forces-title = ForceLaw 派发
 evt-forces-lead = rapier::forces::ForceRegistry 类型化注册，每个 step 聚合 ForceReport。
 evt-force-coulomb = CoulombFrictionLaw — 动 / 静摩擦 + 速度阈值。
@@ -291,22 +293,22 @@ arena-tag = // mps-core
 arena-title = 共享内存 Arena
 arena-desc = DirectByteBuffer — Java 与 Rust 间刚体状态零拷贝桥；每帧仅一次 world_step FFI，无逐体 JNI。
 arena-why-title = 为什么需要 Arena
-arena-why-lead = 经典 JNI 的每体 get/setField 在 1000 个体场景下吃掉每帧 10 ms+。
-arena-why-body = 共享 Arena 把刚体 SoA 数据排布进一段直接字节缓冲区，Java 端在读写时不穿越 Rust 边界。每帧只发生一次 world_step FFI 调用。
+arena-why-lead = 传统 JNI 每次读、每次写各要一次原生调用：100 个 body 时每帧 200+ 次调用、约 20 微秒的跨边界开销。
+arena-why-body = 共享 arena 把刚体状态摊在一块 Java 可直接映射的原生内存里——单段 1 GiB，超出后最多 1024 段——读写都不跨 Rust 边界。每帧只有一次 worldStep JNI 调用。
 arena-layout-title = 内存布局
-arena-layout-desc = rapier::shared_arena 头部 + SoA 槽位数组 + 复用环。
+arena-layout-desc = mps-arena 的线格式（MPS_ARENA_VERSION 7）：176 字节帧头（发布每个区域偏移）、144 字节 body 槽、96 字节碰撞体槽、64 字节 body 冷记录、128 字节关节记录、64 字节槽的命令环与事件环；按 1 GiB 分段映射，最多 1024 段。每个槽的 flags 第 0 位表示「与正在读的帧的上一帧不同」。
 arena-mods-title = 子模块
-arena-mod-header = header.rs — magic / version / 容量校验。
-arena-mod-layout = layout.rs — BodySlot 字段偏移常量。
-arena-mod-ring = ring.rs — SPSC 事件环复用。
-arena-mod-holes = holes.rs — 已删除槽位的 O(1) 回收。
+arena-mod-header = mps-arena header.rs —— magic、version、flags（含命令协议握手）与每个区域的偏移。
+arena-mod-layout = mps-arena layout.rs —— 64 字节命令线格式与每个 arena 的参数块。
+arena-mod-ring = mps-arena ring.rs —— 无锁 SPSC 命令环与事件环。
+arena-mod-holes = mps-arena holes.rs —— body、碰撞体、关节与 body 冷记录的写入器，以及 handle 映射与力报表。
 arena-flow-title = 每帧协议
-arena-flow-step-1 = Java 端：arena_write_* 写入本帧的目标位置 / 力 / 力矩。
-arena-flow-step-2 = 单次 world_step(world, dt) FFI 触发仿真。
-arena-flow-step-3 = arena_read_* 直接从 DirectByteBuffer 读取更新后的位置 / 速度。
-arena-flow-note = 全程无 GetFieldID / CallObjectMethod；JNI 引用表为空，因此无 GC 风险。
+arena-flow-step-1 = Java 侧：每个改动往命令环写一个 64 字节命令槽（cmd_type 在 0、body_index 在 4、a0..a6 在 8..64），并递增 cmd_write。
+arena-flow-step-2 = 一次 worldStep(world, dt) JNI 调用排空命令环、拒绝非法命令（计入 cmd_rejected）、推进物理并发布所有槽。
+arena-flow-step-3 = Java 侧：用 frame_generation 前后夹读，直接从映射内存读 body 与碰撞体槽；命令以 arena body 索引指定目标，handle 映射是通往 crate handle 的唯一桥梁。
+arena-flow-note = 全程没有 GetFieldID / CallObjectMethod，JNI 引用表保持为空。宿主在映射后一次性把命令协议 3 写进 header flags 的第 16..32 位；缺失或版本不同会让排空整批拒绝。
 arena-java-title = Java 侧示例
-arena-java-desc = DirectByteBuffer + JNI 是 Java 21 的常规组合：
+arena-java-desc = worldGetArenaDirectByteBuffer 把原生 arena 包成 java.nio.ByteBuffer；分段 arena 必须逐段映射：
 
 # ---- Cosmos page ----
 cosmos-tag = // mps-cosmos
@@ -314,7 +316,7 @@ cosmos-title = 太空刚体演算
 cosmos-desc = CosmosWorld — 独立的轨道尺度物理域，不与 mps-core 的 Rapier World 共享。
 cosmos-what-title = 什么是 Cosmos
 cosmos-what-lead = mps-cosmos 提供一个不共享 World 的轨道物理域。
-cosmos-what-body = 与 mps-core 的 Rapier 步进不同，CosmosWorld 使用 Verlet 积分（verlet_step）与两两 n-body 互引力（n_body_acceleration_reduce），并配有 SIMD 远场单极路径（far_field_monopole_simd）应对大数量级。它专为长期轨道演化而生，无需刚体接触解算。
+cosmos-what-body = 与 mps-core 的 Rapier 步进不同,CosmosWorld 用显式选择的轨道积分器(RapierForce、Verlet、Yoshida4、ForestRuth8 或 Kahan 补偿变体)推进天体,并结合自适应天体引力、两两 n-body 互引力(n_body_acceleration_reduce)与面向大数量的 SIMD 远场单极路径(far_field_monopole_simd)。它专为长期轨道演化而生,无需刚体接触求解。
 cosmos-mods-title = 子模块
 cosmos-mod-kepler-title = kepler.rs
 cosmos-mod-kepler-desc = 开普勒方程迭代 / 六根数 ↔ 笛卡尔转换。
@@ -333,16 +335,16 @@ cosmos-mod-debris-desc = 碎片云演化 / Kessler 综合征模型。
 cosmos-mod-gnss-title = gnss.rs
 cosmos-mod-gnss-desc = L1/L5 伪距 / 多频消电离层解算。
 cosmos-nbody-title = n-body 互引力
-cosmos-nbody-lead = 每个 CosmosWorld 帧对全部天体两两求 GM·m/r²，O(N²)。
+cosmos-nbody-lead = 每个 CosmosWorld 帧对全部已登记的 n-body 引力源两两计算 GM · m / r²,复杂度 O(N²)。
 cosmos-nbody-note = N≤20 时直接两两法比 BH 树更快；这正是太阳系级仿真的规模。
 cosmos-bodies-title = 天体目录 ({ $count })
-cosmos-bodies-desc = JPL DE441 提供 10 个主要天体的 GM、轨道根数、相位，初始化时灌入 CosmosWorld。
+cosmos-bodies-desc = JPL DE441 提供 10 个主天体(太阳到海王星)与 30 颗卫星的 GM、形状与谐波数据;它们经 cosmos_world_add_celestial / cosmos_world_add_moon 按需登记为引力源,因此新建的 CosmosWorld 不含任何天体。
 cosmos-class-world-title = World 与天体
-cosmos-class-world-desc = world.rs / bodies.rs — CosmosWorld、中心体 + 太阳、10 天体 DE441 目录，以及批量插入（cosmos_world_add_n_body）。
+cosmos-class-world-desc = world.rs / bodies.rs —— CosmosWorld、中心天体 + 太阳、10 体 DE441 编目(经 cosmos_world_add_celestial / cosmos_world_add_moon 按需登记),以及 n-body 引力源登记(cosmos_world_add_n_body)。
 cosmos-class-gravity-title = 引力
-cosmos-class-gravity-desc = gravity.rs — 牛顿点质量与两两 n-body 互引力（n_body_acceleration_reduce），并配 SIMD 远场单极路径（far_field_monopole_simd）。
+cosmos-class-gravity-desc = gravity.rs + integrator.rs —— 自适应天体引力(椭球、球谐、J2-J6 带谐、点质量)与两两 n-body 互引力(n_body_acceleration_reduce),含 SIMD 远场单极路径(far_field_monopole_simd),以及中心天体的 1PN/2PN 相对论项。
 cosmos-class-integrator-title = 积分器
-cosmos-class-integrator-desc = integrator.rs — verlet_step、n-body 加速度归约，以及高阶 + Kahan 补偿步进（advance_highorder_kahan）用于长弧段。
+cosmos-class-integrator-desc = integrator.rs —— 六种可选模式:RapierForce、Verlet、Yoshida4(Rust 默认)、ForestRuth8,以及 Yoshida4Kahan / ForestRuth8Kahan,基于 verlet_step、explicit_highorder_step 与 advance_highorder_kahan 实现。
 cosmos-class-orbit-title = 轨道与诊断
 cosmos-class-orbit-desc = orbit.rs / orbit_diagnostics.rs — 六根数转换、Hill 半径（cosmos_hill_radius_for），以及用于监控漂移的状态快照。
 cosmos-class-flight-title = 飞行与摄动
@@ -391,7 +393,7 @@ batch-preset-sticky-desc = 不反弹、高摩擦。适合地面/墙壁等静态�
 batch-preset-bouncy-title = 弹跳
 batch-preset-bouncy-desc = 低摩擦、高弹性、更多 CCD 子步。适合弹跳/堆积演示。
 batch-merge-title = 合并策略
-batch-merge-lead = 管理器按材质、碰撞组、传感器标志、父刚体分组，同组静态形状合并为 compound。
+batch-merge-lead = 管理器按材质、碰撞组与求解组、传感器标志、事件/钩子掩码、侵蚀裕度、父刚体分组，同组静态形状合并为 compound。
 batch-merge-same-material = 同材质 + 同碰撞组 + 静态
 batch-merge-compound = 合并为单个 compound collider（一次 insert）
 batch-merge-diff-material = 不同材质或不同碰撞组
@@ -418,22 +420,22 @@ batch-example-lead = 构造 ColliderRequest 数组，传入 batch_add_colliders�
 # ---- JNI page ----
 jni-tag = // mps-jni
 jni-title = Java JNI 绑定
-jni-desc = mps-jni 经 jni!/jni_e_c! 宏导出 { $methods } 个方法到 org.polaris2023.mps.rapier.RapierNative。
+jni-desc = mps-jni 经 jni! / jni_e_c! / jni_space! 宏导出 { $methods } 个方法到 org.polaris2023.mps.MPSNative。
 jni-codegen-title = 宏代码生成
 jni-codegen-lead = 三套声明式宏把 Rust 闭包自动包成 JNI export_named 符号，类型表在 @ty / @default 内集中维护。
-jni-codegen-body = jni! 用于不需要 JNIEnv 的普通方法；jni_e_c! 给需要 env / class 的回调安装类方法补充两个类型条目；jni_space! 是形状与 jni! 完全相同的 cosmos 入口。扩展出来的类型表都与 jni! 的保持同步。
+jni-codegen-body = jni! 用于不需要 JNIEnv 的普通方法；jni_e_c! 为需要 JNIEnv / jclass 的入口显式声明 env / class（cosmos 加载/保存、字符串、字节数组）；jni_space! 是形状与 jni! 完全相同的 cosmos 入口。扩展出来的类型表都与 jni! 的保持同步。
 jni-codegen-note = 宏体把 closure 用 catch_unwind(AssertUnwindSafe) 包住，导出失败时回落到 @default 而不是让 JVM 进程崩。
 jni-panic-title = panic 隔离
-jni-panic-lead = 任何 Rust 端 panic 都被 catch_unwind 兜成 ERR_INTERNAL，并返回该返回类型的零值。
+jni-panic-lead = 任何 Rust 端 panic 都被 catch_unwind 兜成 ERR_INTERNAL，并返回该返回类型的失败值（句柄和索引为 -1、布尔为 false、引用为 null）。
 jni-panic-body = JVM 进程一旦 abort 几乎不可恢复，故每个 export fn 内嵌 panic 兜底；副作用是脏状态——调用方应把可疑调用夹在 world_step 之间并检查 last_error_code()。
 jni-mangle-title = 符号重整（symbol mangling）
 jni-mangle-desc = export_name 必须与 Java 类 FQN 严格对齐：'.' 转下划线，标识符内的 '_' 转成 '_1'。
 jni-col-class = Java 类
 jni-col-symbol = 导出符号前缀
-jni-mangle-note = 库名是 mps（mps-jni 的 [lib] 名），整名无下划线、无需 _1；_1 转义只作用于类 FQN 包名里的下划线（如 cn_1grass_1block）。漏写会导致 System.load 成功但 dlsym 失败 → UnsatisfiedLinkError。
+jni-mangle-note = 漏写 _1 会导致 System.load 成功但 dlsym 失败 → UnsatisfiedLinkError；库名是 mps（mps-jni 的 [lib] 名），本身不含下划线、无需 _1 —— _1 转义只作用于类 FQN 标识符里的下划线。
 jni-groups-title = API 分组（{ $ffi } 个 extern C 入口）
 jni-group-abi-title = ABI / 版本
-jni-group-abi-desc = abiVersion / abiSupportsFfm / abiSupportsJni / last_error_code / last_error_message / clear。
+jni-group-abi-desc = abiVersion / abiSupportsFfm / abiSupportsJni / abiLastErrorCode / abiLastErrorMessage / abiClearLastError / tyndallSourceAbiVersion。错误槽是按 cdylib 隔离的线程局部变量，必须从报错的那个库读取。
 jni-group-world-title = world_*
 jni-group-world-desc = 创建 / 步进 / 销毁 / 重力 / 力律安装 / 事件注册。{ $count } 个 FFI 入口。
 jni-group-rb-title = rigid_body_*
@@ -449,7 +451,7 @@ jni-group-forces-desc = 太阳风动压 / Eddington 光压 / X 射线辐照 / �
 jni-group-aero-title = 空气动力学 / 流体
 jni-group-aero-desc = aero_apply_surfaces / aero_apply_voxel_grid / 流体 AABB 阻力与浮力。
 jni-group-arena-title = Arena 零拷贝桥
-jni-group-arena-desc = arenaAsDirectByteBuffer / arena_read_double / arena_write_double —— 绕过 JNI 往返读写物理状态。
+jni-group-arena-desc = worldGetArenaDirectByteBuffer / cosmosWorldGetArenaDirectByteBuffer 把共享 Arena 封装成 java.nio.ByteBuffer；分段 Arena 没有单一缓冲，需通过各分段的 address / size 入口映射。
 jni-group-cosmos-title = cosmos_*
 jni-group-cosmos-desc = CosmosWorld 创建 / 天体注册 / n-body 互引力 / Verlet 推进 / step_n 批量。
 jni-group-spaceflight-title = spaceflight_*
@@ -459,14 +461,14 @@ jni-group-disaster-desc = disaster_add_typhoon / disaster_add_tornado / disaster
 jni-group-volcano-title = volcano_*
 jni-group-volcano-desc = volcano_add / volcano_apply：火山烟柱流场、火山弹弹射与刚体加热/渐进熔化。
 jni-handle-title = 句柄打包
-jni-handle-lead = RigidBodyHandle 折成单个 jlong：高 32 位存 index，低 32 位存 generation，对应 Rapier 的 into_raw_parts() 顺序。
+jni-handle-lead = RigidBodyHandle 折成单个非零 jlong：mps-core 把 generation 放在高 32 位、index 放在低 32 位，再整体加一；cosmos 世界把 index 放高 32 位、generation 放低 32 位，同样加一。加一让第一个句柄不会与 Java 端的失败哨兵 0 相撞。
 jni-handle-note = 不拆成两个 jint 是为了与 RigidBodyHandleRaw 的 ABI（单 u64）对齐，避免 JNI 端两次读之间的 generation race。
 jni-arena-title = 零拷贝 Arena 桥
-jni-arena-lead = arenaAsDirectByteBuffer 用 NewDirectByteBuffer（Java 1.4 起的标准 JNI API）把原生 Arena 内存直接暴露成 java.nio.ByteBuffer。
-jni-arena-body = Java 侧纯用 DoubleBuffer 读写，不再走 JNI upcall；per-frame 的 native→jdoubleArray 复制消失，热路径里几乎看不见 JNI 调度。
+jni-arena-lead = worldGetArenaDirectByteBuffer 用 NewDirectByteBuffer（Java 1.4 起的标准 JNI API）把原生 Arena 内存直接暴露成 java.nio.ByteBuffer；分段 Arena 会被拒绝，必须逐段映射。
+jni-arena-body = Java 侧纯用 DoubleBuffer 读写，不再走 JNI upcall；per-frame 的 native→jdoubleArray 复制消失，热路径里几乎看不见 JNI 调度。分段 Arena 没有单一缓冲，需通过 worldGetArenaSegmentAddress / Size 逐段映射。
 jni-deploy-title = 部署
 jni-deploy-lib = cargo build --release -p mps-jni 产物 mps.dll 放进 src/main/resources/natives/。
-jni-deploy-load = Java 端按架构 System.load("mps")，缺失时 UnsatisfiedLinkError 会带出错的符号名。
+jni-deploy-load = Java 端按架构 System.loadLibrary("mps")；加载失败时 UnsatisfiedLinkError 会带出错的符号名。
 jni-deploy-version = ABI 通过 abiVersion() 商谈；当前 mps-web 自报 v{ $version }，运行时不匹配应由调用方主动 abort。
 # ---- Debug replay page ----
 nav-debug-replay = 调试回放
@@ -483,28 +485,28 @@ replay-col-value = 值
 replay-col-meaning = 含义
 replay-row-frame-count = 保留帧数。
 replay-row-dropped = 环形溢出丢弃的最旧帧数（未溢出为 0）。
-replay-row-magic = 帧头。magic 槽承载 0x4d50534452303131（"MPSDR01"）的 f64 位型——解码前先校验。
-replay-row-body-count = 本帧体数（fixed + dynamic 全量快照）。
+replay-row-magic = 帧头。magic 槽承载 ASCII 标签 MPSDR01..MPSDR05 的 f64 位型；版本决定后面跟哪些帧尾段：01 无、02 事件、03 作用域与绑定、04 再加扇区元数据、05 再加域段。
+replay-row-body-count = 本帧捕获的已启用体数。
 replay-row-dt = 帧步长（秒）——捕获时的 step dt。
-replay-row-handle = 打包 RigidBodyHandleRaw u64（与 worldBodySnapshot 同一打包：高 32 = index，低 32 = generation）。
+replay-row-handle = 打包 RigidBodyHandleRaw u64，与 worldBodySnapshot 同一打包：高 32 = generation，低 32 = arena 索引，整体加一使 0 表示无效。
 replay-row-lanes = 每体 13 个 f64：0 = x、1 = y、2 = z、3..7 = 四元数 (i,j,k,w)、7..10 = 线速度、10..13 = 角速度——与 worldBodySnapshot 相同的 13-lane 布局，权威 lane 表见 rigid_body.h 的 BodySnapshot 文档。
-replay-blob-note = blob 为小端原生序；用 ByteOrder.nativeOrder() 的 DoubleBuffer 读取。录制期间也可用 debugRecordingFrame 逐帧读（布局不含开头 frame_count/dropped 两槽）。
+replay-blob-note = blob 按原生字节序写出；用 ByteOrder.nativeOrder() 的 DoubleBuffer 读取。录制期间也可用 debugRecordingFrame 逐帧读（布局不含开头 frame_count/dropped 两槽）。
 replay-java-title = 最小 Java 回放循环
-replay-java-lead = 零新依赖：Unsafe.allocateMemory 存 blob、DoubleBuffer 解码、任意 Canvas/BufferedImage 渲染器做固定轴正交投影。
-replay-java-note = 示例只保留渲染所需的位姿；需要运动矢量或轨迹线时保留速度 lane。handle 跨帧稳定，实体颜色/标签在整个录制期间保持一致。
+replay-java-lead = 零新依赖：用 java.lang.foreign（Arena + MemorySegment）承载 blob，加任意 Canvas/BufferedImage 渲染器做固定轴正交投影。
+replay-java-note = 示例只保留渲染所需的位姿；需要运动矢量或轨迹线时保留速度 lane。每个帧尾段都按计数跳过，因此 v1 到 v5 的位姿循环完全一致。handle 跨帧稳定，实体颜色/标签在整个录制期间保持一致。
 replay-recenter-title = 浮动原点交互
 replay-recenter-lead = 长距航线 recenter 会把所有体平移同一偏移；录制帧坐标恰好跳变一次。
-replay-recenter-note = 以 pivot 相对坐标渲染，跳变在画面上不可见。cosmosWorldRecenter 必须在两次 step 之间调用，绝不能在 step 中途。
+replay-recenter-note = 以 pivot 相对坐标渲染，跳变在画面上不可见。cosmosWorldRecenter 必须在两次 step 之间调用，绝不能在 step 中途；它写回实际施加的平移（-pivot），帧图非空的世界会拒绝并给出零偏移。
 replay-viz-title = 轨迹查看器
 replay-viz-lead = 下图是内置双帧样例在渲染期解码出的每体 XZ 俯视轨迹（每条 handle 一条折线，圆点 = 起点，圆环 = 终点）。
 replay-viz-hint = Rust 解码器同时接受 MPSDR01（v1）与 MPSDR02（v2 含事件段）帧；内置样例末尾带 1 个 collision-start 事件，图中以角标显示。
 replay-viz-note = 这张静态图来自内置样例。要检查真实导出，请把 blob 粘贴到下方的浏览器内解码器，无需服务器。
-replay-events-title = v2 事件段
-replay-events-lead = 碰撞开始/结束与接触力事件可以录进帧尾。start 之后调用 debugRecordingEnableEvents 开启；之后的帧带 MPSDR02 magic 与事件段。
-replay-events-note = 设计上向后兼容：magic 槽标识版本，v1 查看器停在 body 表尾，v2 查看器对 MPSDR01 帧跳过事件段。kind：1 = 碰撞开始、2 = 碰撞结束、3 = 接触力（每事件 5 个 f64 槽）。
+replay-events-title = 帧尾段（v2 到 v5）
+replay-events-lead = start 之后调用 debugRecordingEnableEvents 开启：之后的帧带 MPSDR02 magic 与事件段。推入帧作用域或绑定会把帧升到 MPSDR03，推入恒星扇区元数据升到 MPSDR04，推入宇宙域条目升到 MPSDR05。
+replay-events-note = 每个版本只追加段，且每段都以计数槽开头，旧查看器可以跳过自己不认识的段。事件 kind：1 = 碰撞开始、2 = 碰撞结束、3 = 接触力、4 = 跨帧换父（handleB 为新帧 id + 1）；每事件 5 个 f64 槽。
 replay-auto-title = 自动 recenter
 replay-auto-lead = 不用在 Java 侧自己判断时机：每帧 step 后调一次 cosmosWorldAutoRecenter，距原点超过阈值才以 pivot 刚体为参考重定位。
-replay-auto-note = 返回 1 = 本次真的平移了（offset 已写入），0 = 未触发。非法 threshold（<= 0、NaN）报 ERR_INVALID_ARGUMENT；pivot 不存在是静默 no-op。
+replay-auto-note = 返回 1 = 本次真的平移了（offset 已写入），0 = 未触发：threshold 小于等于 0、threshold 非有限、pivot 不存在或 pivot 位置非有限，都会返回 0 且不平移。帧图非空的世界同样拒绝，offset 为零。
 replay-decoder-title = 在浏览器内解码 blob
 replay-decoder-lead = 把导出 blob 的 Base64 粘贴到下面，本页用 atob + DataView 在本地解码。数据不会上传：站点是静态导出，没有后端。
 replay-input-label = Base64 blob（空白与换行会被忽略）
@@ -512,7 +514,7 @@ replay-input-placeholder = 粘贴 Base64，然后点解码（Ctrl+Enter）。
 replay-decode-action = 解码
 replay-decode-idle = 等待粘贴 blob。
 replay-decode-ok = 解码完成。
-replay-decoder-note = 渲染前会校验 magic、frame_count、body_count、dt 以及每体 13 个 lane；非法 blob 只报第一个错误，不显示半截数据。槽位布局与上方 Java 示例读取的完全一致。
+replay-decoder-note = 渲染前会校验 magic、frame_count、body_count、dt 以及每体 13 个 lane；非法 blob 只报第一个错误，不显示半截数据。解码器只接受 v1 与 v2 帧布局，遇到 MPSDR03 到 MPSDR05 会报不支持；上方 Java 示例则按计数跳过它们的帧尾段。
 replay-field-frames = 帧数
 replay-field-dropped = 丢弃
 replay-field-events = 事件
@@ -537,16 +539,16 @@ ffm-tag = // MPS
 ffm-title = Java FFM 绑定
 ffm-desc = Foreign Function & Memory API（JEP 454）的 ABI 探测与版本协商入口，面向 Java 25+ 调用方。
 ffm-what-title = FFM 在这里的角色
-ffm-what-lead = mps-ffm 是个三函数的轻 crate：只把 ABI 版本号与两端能力位暴露出去，提供运行时协商。
-ffm-what-body = 真正的 rigid_body.h 入口仍由 Java 端用 Linker.downcallHandle 直接 down-call；crates/mps-ffm 不复制任何方法签名。它的职责是让 Java 在加载 .dll/.so 的第一时间拿到 abi_version() 并判断是否支持 FFM / JNI 走哪条路径。
+ffm-what-lead = mps-ffm 是个小型探测 cdylib：ABI 版本号、能力位、按 cdylib 隔离的错误槽说明，以及三个自检探针。
+ffm-what-body = 真正的 rigid_body.h 入口仍由 Java 端用 Linker.downcallHandle 直接 down-call；crates/mps-ffm 不复制任何方法签名。它的职责是让 Java 在加载 .dll/.so 的第一时间拿到 abi_version()、判断走 FFM 还是 JNI，并通过 last_error_* 读取公式层的错误槽。
 ffm-surface-title = ABI 表面
-ffm-surface-lead = 三个 #[unsafe(no_mangle)] extern C 函数，#[repr(C)] Bool 为返回值。
-ffm-surface-note = 不调用世界的纯 ABI 探测；Java 端 Linker 直接 downcall 这三个然后再切到对应的 world_create / world_step 等。
+ffm-surface-lead = 一个 u32 版本入口、四个 #[repr(C)] Bool 能力位、一条按 cdylib 隔离的错误槽静态说明，以及三个 u32 自检探针。
+ffm-surface-note = 这条边界不交出世界句柄：录制探针自己创建并销毁 world。Java 先调这些入口，再切到 world_create / world_step。
 ffm-vs-title = JNI vs FFM 对比
 ffm-col-feature = 特性
 ffm-row-min-java = 最低 Java
 ffm-row-binding = 绑定方式
-ffm-row-jni-bind = Java 端 native 方法 + javah 生成头文件
+ffm-row-jni-bind = Java 端 native 方法 + 显式 export_name 符号
 ffm-row-ffm-bind = Linker.downcallHandle + FunctionDescriptor
 ffm-row-overhead = 调用开销
 ffm-row-jni-over = 高（每次调用经 JNIEnv）
@@ -561,15 +563,15 @@ ffm-layout-title = Linker downcall 布局
 ffm-layout-desc = Java 端按 C ABI 写 FunctionDescriptor 描述参数与返回类型，Linker 生成方法句柄，invokeExact 调用。
 ffm-header-title = C ABI 输入
 ffm-header-lead = Java 把 rigid_body.h 当作契约，自己用 memory layout 镜像 #[repr(C)] 结构体。
-ffm-header-cbindgen = cbindgen 生成的 rigid_body.h 5400+ 行，它是两单一的事实依据。
+ffm-header-cbindgen = cbindgen 生成的 rigid_body.h 约 17000 行，是唯一的事实依据。
 ffm-header-structs = Vec3 / Quat / ShapeDesc / 事件记录等全部 #[repr(C)] 平铺，Java MemoryLayout 计算偏移。
-ffm-header-load = Linker + SymbolLookup.loaderLookup() 加载 mps，没有 JNIEnv 依赖。
+ffm-header-load = Linker + SymbolLookup.loaderLookup() 加载 mps-ffm 探针，没有 JNIEnv 依赖。
 ffm-header-note = cbindgen 改了任何字段，Java 端的 layout 描述必须同步更新；abi_version() 是版本守门人。
 ffm-alloc-title = 分配策略
 ffm-alloc-segment-title = MemorySegment
 ffm-alloc-segment-desc = 每次调用临时申请一个 segment，arena 分配器统一关闭，生命周期明确。
 ffm-alloc-arena-title = 共享 Arena
-ffm-alloc-arena-desc = 大量状态读写走 mps-core 的 Arena，Java 直接拿到 DirectByteBuffer 封装，零拷贝。
+ffm-alloc-arena-desc = 大量状态读写走 mps-core 的 Arena；Java 直接封装原生地址（ByteBuffer 或 MemorySegment），零拷贝，一次映射一个分段。
 ffm-alloc-shared-title = 共同基础
 ffm-alloc-shared-desc = JNI 与 FFM 两条路径共用 mps-core 的 Arena 状态，殊途同归。
 ffm-status-title = 当前状态
@@ -592,16 +594,16 @@ api-row-collider = 形状 / 摩擦 / 碰撞组 / 传感器
 api-row-query = Ray cast / shape cast / 点投 / 缝击
 api-row-disaster = 台风 / 龙卷风 / 冰雹灾害源（世界侧）。
 api-row-volcano = 火山喷发：烟柱 / 火山弹 / 熔化（世界侧）。
-api-prefix-note = 合计与 CORE_FFI_COUNT 一致；未列出前缀（aero_ / fluid_ / trajectory_ / anvilkit_ / cosmos_ / molecular_ / events / force law）走各域小节。
+api-prefix-note = 上表六组只是 CORE_FFI_COUNT 的一部分；其余前缀（soft_body_ / space_ / fluid_ / character_ / tyndall_ / anvilkit_ / events / force law）见各自的专题小节。
 api-handles-title = 常用句柄类型
 api-col-type = 类型
 api-col-scope = 作用域
 api-handle-world = 物理世界，生命周期由 cargo 创建到 world_destroy。
 api-handle-rigid = 刚体索引+代，u64 打包，跨调用复用。
 api-handle-collider = 碰撞体索引+代，与 parent rigid body 可能解绑。
-api-handle-rb-build = builder 链，insert_with_parent 后所有权转移成功。
-api-handle-col-build = 碰撞体 builder，build_insert 后所有权转移给 world。
-api-handle-joint = 关节 builder，world_add_impulse_joint 成功后失效。
+api-handle-rb-build = builder 链；rigid_body_builder_build 消费它并返回 RigidBodyMemHandle，后者由 world_insert_rigid_body 消费。
+api-handle-col-build = 碰撞体 builder；collider_builder_build 返回 ColliderMemHandle，由 world_insert_collider 或 world_insert_collider_with_parent 消费。
+api-handle-joint = 关节 builder；world_insert_impulse_joint 即使插入失败也会消费它，之后不要再销毁（只有空指针例外）。
 api-handle-rtree = 批量剔除 R 树，用于 collider/query 的 broadphase。
 api-handle-crbtree = 关节 / 碰撞对的 C-side 红黑树，用于 O(log n) 查询。
 api-handle-cc = 角色控制器句柄，封装 capsule scan + 接触解算。
@@ -609,7 +611,7 @@ api-records-title = 扁平记录类型
 api-records-lead = 全部 #[repr(C)] 平铺，Java/JNI/FFM 三端兼容写入。
 api-record-vec3 = Vec3 — 三轴 f64，按 x/y/z 顺序。
 api-record-quat = Quat — (i, j, k, w) 四元数，builder 会转轴角。
-api-record-aabb = AabbDesc — min/max + 用户标签，查询范围用。
+api-record-aabb = AabbDesc — min/max 包围盒，用于查询范围。
 api-record-shape = ShapeDesc — shape_type + a/b/c/d 参数，覆盖球 / 长方体 / 胶囊 / 椎体等。
 api-record-event = CollisionEventRecord / ContactForceEventRecord — 事件 ring buffer 载荷。
 api-record-filter = QueryFilterDesc / InteractionGroupsDesc — 查询过滤位掩码。
@@ -620,8 +622,8 @@ api-lifecycle-title = World 生命周期调用样例
 api-stability-title = ABI 稳定性约定
 api-stability-cbindgen = rigid_body.h 由 cbindgen 自动生成，跳过人手编辑是硬错。
 api-stability-repr = 全部公共结构体强制 #[repr(C)]，字段顺序、对齐、填充固定。
-api-stability-version = abi_version() 是强制谈判入口，运行时不匹配调用方主动 abort。
-api-stability-redline = 公式模块只能暴露 crate-internal pub fn；只有 pub extern C fn 入 rigid_body.h。C ABI 的红线由 cargo build -p mps-core + git diff header 守护。
+api-stability-version = 版本协商走 mps-ffm 探针的 abi_version()；运行时的值与被编译依赖的值不一致时，调用方必须 abort。
+api-stability-redline = 公式模块的 extern C 入口经 mps-ffm cdylib 发布；只有 mps-core 的 pub extern C fn 进入 rigid_body.h。C ABI 红线由 cargo build -p mps-core + 头文件 git diff 守护。
 # ---- Footer ----
 footer-text = MPS Motion Physics System v{ $version }
 nav-group-overview = 概览
@@ -653,38 +655,38 @@ soft-desc = XPBD / MassSpring 可变形体 —— 布料、四面体体积网格
 
 soft-overview-title = 概述
 soft-overview-lead = 软体是一组质点,由距离约束(XPBD)和/或弹簧(MassSpring)连接,可外裹三角壳或四面体体积网格。
-soft-overview-body = 每个软体拥有独立的重力场、休眠/唤醒状态,以及一组 XPBD 距离约束加 MassSpring 弹簧。求解器经 soft_body_configure_solver 按体切换 —— XPBD 用于刚性结构布料/肉体,MassSpring 用于弹性绳索/果冻。全部状态经 Arena 可读写,Java 以零逐对象 JNI 读取质点/四面体/三角/边。
+soft-overview-body = 每个软体拥有独立的重力向量、休眠标志，以及一组 XPBD 距离约束加 MassSpring 弹簧。求解器经 soft_body_configure_solver 按体切换 —— XPBD 用于刚性结构布料/肉体，MassSpring 用于弹性绳索/果冻。状态经 soft_body_read_* 批量调用读取；共享 Arena 只承载刚体与碰撞体。
 
 soft-solver-title = 求解器
-soft-solver-desc = 两套求解器共用同一质点缓冲;用 soft_body_configure_solver(world, id, solver, iterations, dt) 切换。
+soft-solver-desc = 两套求解器共用同一质点缓冲；新建体默认 MassSpring，用 soft_body_configure_solver(world, id, solver_mode, iterations, compliance) 切换（距离约束与四面体约束需要 XPBD）。
 soft-solver-li-1 = XPBD —— 刚性柔度距离约束,逐约束设定 compliance 与压缩;配合四面体体积守恒实现不可压肉体。
 soft-solver-li-2 = MassSpring —— 胡克弹簧(soft_body_add_spring),逐弹簧刚度;绳索、布料、凝胶便宜又稳定。
-soft-solver-li-3 = 逐约束各向异性柔度(soft_body_set_distance_constraint_compliance)让一条边沿轴向抗拉伸不同,实现定向刚度。
+soft-solver-li-3 = 逐约束拉伸柔度与压缩柔度（soft_body_set_distance_constraint_compliance / soft_body_set_distance_constraint_compression）加体级正交各向异性轴（soft_body_set_anisotropy）实现定向刚度。
 
 soft-data-title = 数据模型
-soft-data-desc = 软体是四个并行数组加两组约束;全部可由 Arena 读取。
-soft-data-li-1 = 质点 —— soft_body_add_particle(pos, inv_mass, pinned);经 soft_body_read_particles 读取。
+soft-data-desc = 软体是四个并行数组加两组约束，全部经 soft_body_read_* FFI 调用读回。
+soft-data-li-1 = 质点 —— soft_body_add_particle(x, y, z, mass, pinned)；pinned 时忽略 mass 并令 inv_mass = 0；经 soft_body_read_particles 读取。
 soft-data-li-2 = 四面体 —— soft_body_add_tetrahedron(a,b,c,d) 构体积网格;静止体积缓存用于守恒;经 soft_body_read_tetrahedra 读取。
 soft-data-li-3 = 三角 —— soft_body_add_triangle(a,b,c) 构外壳;经 soft_body_read_triangles 读取。
 soft-data-li-4 = 边 —— 弹簧与距离约束;经 soft_body_read_edges 读取。
 
 soft-cap-title = 能力矩阵(Phase 0–21)
-soft-cap-lead = 每张卡片对应工作区中一个真实的 soft_body_* FFI。Phase 22–25 另加一条零 fork 的 FFI 安全线(见下)。
+soft-cap-lead = 每张卡片对应工作区中一个真实的 soft_body_* FFI。Phase 22–25 另加零 fork 的 FFI 安全线；96 项接口还包含应力与静止长度读写、绳索与栅格构建器、Phase 27–34 材料模型，以及 soft_body_voxel_build / soft_body_voxel_dig 与 granular_link_voxel_dig。
 
 soft-cap-01-title = 基础体与质点
 soft-cap-01-desc = soft_body_create + soft_body_add_particle;自由或钉住的质点带独立 inv_mass。后续所有功能的地基。
 soft-cap-02-title = 三角外壳
 soft-cap-02-desc = soft_body_add_triangle 把 3 条结构边登记为距离约束;外壳驱动布料与表面接触。
 soft-cap-03-title = 四面体体积网格
-soft-cap-03-desc = soft_body_add_tetrahedron + soft_body_build_tetra_mesh 构不可压体积体;静止体积缓存用于体积守恒。
+soft-cap-03-desc = soft_body_add_tetrahedron + soft_body_build_tetra_mesh 构建体积体；静止有符号体积被缓存，soft_body_set_volume_conservation 令网格不可压。
 soft-cap-04-title = 弹簧(MassSpring)
 soft-cap-04-desc = soft_body_add_spring + soft_body_set_spring_stiffness —— 胡克链接,用于绳索、布料、凝胶,刚度可调。
 soft-cap-05-title = 距离约束
 soft-cap-05-desc = soft_body_add_distance_constraint 带逐约束 compliance 与压缩;XPBD 结构骨架。
 soft-cap-06-title = 布料与弯曲
-soft-cap-06-desc = soft_body_add_bending 在三角壳之上加角度弯曲抗力,用于硬挺布料与可折叠表面。
+soft-cap-06-desc = soft_body_add_bending 以对角距离约束提供抗弯，复用 XPBD 距离求解器，无新机制。
 soft-cap-07-title = 风力场
-soft-cap-07-desc = soft_body_apply_wind + soft_body_clear_wind —— 用三角法线对外壳做气动阻力;标志位经 soft_body_apply_wind_flag。
+soft-cap-07-desc = soft_body_apply_wind + soft_body_clear_wind —— 每个自由质点受到恒定风加速度与线性阻力（F = m·accel − m·drag·v）；没有 flag 变体。
 soft-cap-08-title = 休眠诊断
 soft-cap-08-desc = soft_body_is_sleeping / soft_body_sleep / soft_body_wake —— 持久岛屿休眠态让静止体退出求解。
 soft-cap-09-title = 锚定刚体
@@ -694,32 +696,32 @@ soft-cap-10-desc = soft_body_set_tear_strain —— 距离约束应变超阈值�
 soft-cap-11-title = 塑性
 soft-cap-11-desc = soft_body_set_plasticity —— 约束保留一部分形变为永久偏移,软体凹陷并维持凹陷。
 soft-cap-12-title = 充气
-soft-cap-12-desc = soft_body_set_pressure —— 内部压力把四面体网格吹胀(气球、气囊、膀胱)。
+soft-cap-12-desc = soft_body_set_pressure —— 沿闭合三角壳每个自由质点的面法线施加压力 × 面积的外推力（气球、气囊、膀胱）。
 soft-cap-13-title = 自碰撞
-soft-cap-13-desc = soft_body_set_self_collision —— 质点在半径内互斥;防止折叠体穿透自身。
+soft-cap-13-desc = soft_body_set_self_collision —— 中心距小于 2·radius 的自由质点互相推开；直接结构邻点被排除。
 soft-cap-14-title = 软软碰撞
-soft-cap-14-desc = soft_body_set_cross_collision —— 两个软体互相解算接触(堆叠、挤压、互压)。
+soft-cap-14-desc = soft_body_set_cross_collision —— 两个体都启用时，中心距小于 2·min(radius_a, radius_b) 的自由质点互相推开（堆叠、挤压）。
 soft-cap-15-title = 独立重力
 soft-cap-15-desc = soft_body_set_gravity —— 每个体带自己的重力向量,与世界给刚体的重力解耦。
 soft-cap-16-title = 体积守恒
 soft-cap-16-desc = soft_body_set_volume_conservation + soft_body_total_volume —— XPBD 约束维持四面体总体积(不可压肉体、水球)。
 soft-cap-17-title = 黏连
-soft-cap-17-desc = soft_body_set_cohesion —— 捕获半径内近邻质点相互吸引(表面张力、黏滴、湿沙)。
+soft-cap-17-desc = soft_body_set_cohesion —— 两个不同软体在 radius 内的自由质点黏在半径处，超过 break_distance 后黏结撕裂。
 soft-cap-18-title = 结构阻尼
 soft-cap-18-desc = soft_body_set_damping —— 速度比例阻尼抑制抖动,让体趋于静止。
 soft-cap-19-title = 各向异性柔度
-soft-cap-19-desc = soft_body_set_distance_constraint_compliance —— 逐边定向柔度,用于硬经软纬布料与定向肉体。
+soft-cap-19-desc = soft_body_set_anisotropy —— 正交各向异性刚度轴按 nᵀ·diag(x,y,z)·n 缩小每条边的柔度，沿更硬轴的边更难拉伸。
 soft-cap-20-title = 软软摩擦
 soft-cap-20-desc = soft_body_set_self_collision_friction + soft_body_set_cross_collision_friction —— 自碰撞与跨体接触上的库伦切向阻尼(μ ∈ [0,1])。
 soft-cap-21-title = 自适应四面体细分
 soft-cap-21-desc = soft_body_subdivide_tetrahedra —— 最长边超阈值的四面体做重心 1→4 细分;子体积之和恰为父体积,体积守恒。
 soft-cap-22-title = 读写 API
-soft-cap-22-desc = soft_body_read_particles / _read_tetrahedra / _read_triangles / _read_edges + soft_body_get_particle —— 完整体状态经零拷贝 Arena 流动。
+soft-cap-22-desc = soft_body_read_particles / _read_tetrahedra / _read_triangles / _read_edges + soft_body_get_particle —— 完整体状态经批量 FFI 调用读回，而非共享 Arena。
 
 soft-p25-title = FFI 安全线(Phase 22–25)
 soft-p25-lead = 六个纯 mps-core 增量 —— 每个都直接遍历 SoftBody 的 pub 字段,无一改动 rapier3d fork。暴露状态回读、克隆、二进制(反)序列化与直接速度写入,支撑存档/读档、回放、联网软体快照。
 soft-p25-1-title = 接触力回读
-soft-p25-1-desc = soft_body_read_contact_force —— 每个质点来自碰撞代理的合接触冲量,按击中哪个碰撞体拆分。只读诊断,用于抓握/挤压力。
+soft-p25-1-desc = soft_body_read_contact_force —— 每个自由质点的合接触力，对其代理碰撞体上的所有活跃接触对求和。用于抓握/挤压力的只读诊断。
 soft-p25-2-title = 单粒子冲量
 soft-p25-2-desc = soft_body_apply_particle_impulse —— p.vel += J·inv_mass;钉住(inv_mass==0)为空操作。踢单个节点而不重建体。
 soft-p25-3-title = AABB / 质心回读
@@ -732,16 +734,16 @@ soft-p25-6-title = 逐粒子速度写入
 soft-p25-6-desc = soft_body_set_particle_velocity —— 覆盖 particle.vel;钉住/越界/未知 id 返回 FALSE。是 soft_body_get_particle 的写入对偶。
 
 soft-p25-map-title = Phase 25 FFI ↔ JNI(零 fork,仅 mps-core)
-soft-p25-map-note = 每个 C FFI 与 Java JNI 方法一一对应。八个都直接遍历 SoftBody 的 pub 字段,绝不改动 rapier3d fork。返回/守卫列给出成功类型与失败路径。
+soft-p25-map-note = 每个 C FFI 与 Java JNI 方法一一对应。八个都是纯 mps-core 增量，绝不改动 rapier3d fork。返回/守卫列给出成功类型与失败路径。
 soft-p25-map-body = FFI                                      JNI                               ret / guard
-  soft_body_read_contact_force        softBodyReadContactForce        u32 count / 坏 id -> 0
-  soft_body_apply_particle_impulse     softBodyApplyParticleImpulse     bool / 钉住跳过,坏 id -> false
-  soft_body_read_aabb                  softBodyReadAabb                 bool / 输出指针可 null
-  soft_body_clone                      softBodyClone                    u32 新 id / 失败 -> u32::MAX
-  soft_body_state_size                 softBodyStateSize                u32 字节数 / 失败 -> u32::MAX
-  soft_body_save_state                 softBodySaveState                u32 写入数 / 缓冲过小 -> u32::MAX
-  soft_body_restore_state              softBodyRestoreState             u32 新 id / 坏 magic -> u32::MAX
-  soft_body_set_particle_velocity      softBodySetParticleVelocity      bool / 钉住|越界|坏 id -> false
+  soft_body_read_contact_force        softBodyReadContactForce        u32 count / bad id -> 0
+  soft_body_apply_particle_impulse     softBodyApplyParticleImpulse     bool / pinned skip, bad id -> false
+  soft_body_read_aabb                  softBodyReadAabb                 bool / null out ptr ok
+  soft_body_clone                      softBodyClone                    u32 new id / fail -> u32::MAX
+  soft_body_state_size                 softBodyStateSize                u32 bytes / fail -> u32::MAX
+  soft_body_save_state                 softBodySaveState                bool / small buf -> false
+  soft_body_restore_state              softBodyRestoreState             bool / bad magic -> false
+  soft_body_set_particle_velocity      softBodySetParticleVelocity      bool / pinned|oob|bad id -> false
 
 soft-api-title = FFI 接口面
 soft-api-desc = 软体子系统在 C FFI、Java JNI、集成测试三方对称暴露。
@@ -763,90 +765,90 @@ cw-tag = // mps-cosmos
 cw-title = 世界与天体
 cw-desc = CosmosWorld —— 独立的轨道尺度世界,与 mps-core 的 Rapier World 分离。
 cw-overview-title = 概述
-cw-overview-lead = 一个 CosmosWorld 拥有自己的积分域:中心天体、太阳,以及天体编目。
+cw-overview-lead = 一个 CosmosWorld 拥有自己的积分域:可选的中心天体、太阳位置,以及你登记的天体。
 cw-overview-body = 与 mps-core 不同,这里没有刚体接触求解器 —— CosmosWorld 仅靠重力 + 积分器推进天体。天体可逐个插入(cosmos_world_insert_body)或作为引力源插入(cosmos_world_insert_body_as_gravity_source),太阳/中心天体经 cosmos_world_set_sun_position / cosmos_world_set_central_body 配置。
 cw-bodies-title = 天体编目
-cw-bodies-desc = cosmos_world_add_celestial 从 JPL DE441 数据集注入天体(GM、根数、相位)。10 个主天体在初始化时登记,用户天体再叠加其上。
-cw-batch-title = 批量插入
-cw-batch-desc = cosmos_world_add_n_body 一次提交多个航天器状态,而非逐体;对应 cosmosWorldDynamicBodySnapshot 批量读回模式,适合追踪队列负载。
+cw-bodies-desc = cosmos_world_add_celestial 按 id(0=太阳..9=海王星)把 DE441 天体登记为引力源,cosmos_world_add_moon 对 30 颗天然卫星做同样的事;新建的 CosmosWorld 没有任何天体引力源,初始化时不会预载。
+cw-batch-title = n-body 引力源登记
+cw-batch-desc = cosmos_world_add_n_body 把一个已插入的体(句柄 + 以 kg 计的质量)登记为 n-body 互引力点源;它不是批量插入。批量读回走 Arena 上的 cosmosWorldDynamicBodySnapshot。
 cw-ffi-title = C FFI 接口面
 cw-ffi-desc = 世界层暴露 create / build / insert / step 生命周期。
 cw-ffi-1 = cosmos_world_create / cosmos_world_destroy —— 拥有轨道世界。
 cw-ffi-2 = cosmos_satellite_builder / cosmos_fixed_body_builder —— 航天器或固定(天体)体。
-cw-ffi-3 = cosmos_builder_set_gravity_scale / _set_linear_damping / _set_angular_damping / _lock_translations —— 体参数。
+cw-ffi-3 = cosmos_builder_set_gravity_scale / cosmos_builder_set_linear_damping / cosmos_builder_set_angular_damping / cosmos_builder_lock_translations —— 体参数。
 cw-ffi-4 = cosmos_world_insert_body / cosmos_world_insert_body_as_gravity_source —— 加入世界。
 cw-ffi-5 = cosmos_world_set_central_body / cosmos_world_set_sun_position / cosmos_world_set_perturbation —— 域配置。
 cw-ffi-6 = cosmos_world_step / cosmos_world_step_n —— 推进一帧或 N 帧。
 cg-tag = // mps-cosmos
 cg-title = 重力与 n 体
-cg-desc = 牛顿点质量重力、两两 n 体互引力,以及 SIMD 远场单极路径。
+cg-desc = 自适应天体引力(椭球、球谐、J2-J6 带谐、点质量)、两两 n-body 互引力,以及 SIMD 远场单极路径。
 cg-overview-title = 概述
-cg-overview-lead = 每一帧计算所有天体的 GM·m/r² —— CosmosWorld 的标志性特征。
-cg-overview-body = gravity.rs 建模三种情形:单点质量加速度(point_mass_acceleration)、完整两两互和(n_body_acceleration / n_body_acceleration_reduce,O(N²)),以及 SIMD 远场单极近似(far_field_monopole_simd)用于高数量级。近/远场切换由 near_field_threshold、monopole、irregular 控制。
+cg-overview-lead = 每一帧对全部已登记的 n-body 引力源计算 GM·m/r² —— CosmosWorld 的标志性特征。
+cg-overview-body = celestial_acceleration 按 r/R 选择模型:小于 2R 且扁率非零时用椭球,2R 到 10R 且阶数不低于 2 时用球谐,10R 到 100R 用 J2-J6 带谐,超过 100R 用点质量加 J2。gravity.rs 还提供 point_mass_acceleration、带 monopole / irregular 近场规则(NEAR_FIELD_FACTOR 乘包围半径)的两两 n_body_acceleration 求和,以及 gm_from_mass;n_body_acceleration_reduce 与 far_field_monopole_simd 位于 integrator.rs,中心天体的 1PN/2PN 项也在该模块的 total_acceleration 中施加。
 cg-fn-title = 函数
-cg-fn-desc = gravity.rs 中的纯函数;天体在 step 中调用它们。
+cg-fn-desc = 纯函数;天体引力与 n-body 引力位于 gravity.rs,并行归约与 SIMD 远场位于 integrator.rs。
 cg-fn-1 = point_mass_acceleration / celestial_acceleration —— 来自单个引力源的加速度。
-cg-fn-2 = n_body_acceleration / n_body_acceleration_reduce —— 所有天体两两互引力。
-cg-fn-3 = far_field_monopole_simd —— 远场 SIMD 单极求和。
+cg-fn-2 = n_body_acceleration(gravity.rs)/ n_body_acceleration_reduce(integrator.rs)—— 所有引力源的两两互引力。
+cg-fn-3 = far_field_monopole_simd(integrator.rs)—— 远场 SIMD 单极求和。
 cg-fn-4 = gm_from_mass —— 由质量经引力常数得 GM。
-cg-fn-5 = monopole / irregular / near_field_threshold —— 切换近场与远场处理。
+cg-fn-5 = NBodySource::monopole / irregular / near_field_threshold —— 构造纯点源或延展质量分布,并给出近场半径。
 cg-ffi-title = 引力源 FFI
-cg-ffi-desc = cosmos_world_insert_body_as_gravity_source 让一个体吸引其他体而不被积分;cosmos_hill_radius_for(轨道页)给出影响球半径。
+cg-ffi-desc = cosmos_world_insert_body_as_gravity_source 插入 builder 并把其质量登记为 n-body 引力源,使它吸引其他体;普通 cosmos_world_insert_body 只插入、不登记引力。cosmos_hill_radius_for(轨道页)给出影响球半径。
 ci-tag = // mps-cosmos
 ci-title = 积分器
-ci-desc = Verlet 步进,外加高阶与 Kahan 补偿步进器,用于长弧推进。
+ci-desc = 六种可选积分模式:RapierForce、速度 Verlet、Yoshida4(四阶,Rust 默认)、ForestRuth8(八阶),以及 Yoshida4Kahan / ForestRuth8Kahan。
 ci-overview-title = 概述
-ci-overview-lead = CosmosWorld 默认用速度 Verlet 积分,另有高阶选项提升精度。
-ci-overview-body = integrator.rs 以 verlet_step 为基线,explicit_highorder_step / advance_highorder 提供高阶精度。advance_highorder_kahan / explicit_highorder_kahan_step 加入 Kahan 求和补偿,使长时间弧段(数年仿真)不因浮点舍入漂移。total_acceleration 把重力 + 摄动合成一个向量;snapshot_source_positions 缓存引力源位置供远场使用。
+ci-overview-lead = CosmosWorld 提供六种 OrbitIntegration 模式;Rust 的 CosmosWorldConfig 默认 Yoshida4(四阶辛积分),C 入口 cosmos_world_create 通过 orbit_integration 显式选择(0 = RapierForce,1 = Verlet,2 = Yoshida4,3 = Yoshida4Kahan,4 = ForestRuth8,5 = ForestRuth8Kahan)。
+ci-overview-body = integrator.rs 以 verlet_step 作为 Verlet 基线;explicit_highorder_step / advance_highorder 运行 Yoshida4(三级,四阶)与 ForestRuth8(15 级 McLachlan,八阶);explicit_highorder_kahan_step / advance_highorder_kahan 加入 Kahan 补偿的位置/速度累加,用于长弧。total_acceleration 把天体引力、n-body 与摄动合成一个向量,并施加中心天体的 1PN/2PN 修正;snapshot_source_positions 缓存引力源位置。
 ci-fn-title = 函数
 ci-fn-desc = integrator.rs 中的步进器族。
 ci-fn-1 = verlet_step —— 基线速度 Verlet 推进。
-ci-fn-2 = explicit_highorder_step / advance_highorder —— 高阶积分。
-ci-fn-3 = explicit_highorder_kahan_step / advance_highorder_kahan —— Kahan 补偿,长弧低漂移。
-ci-fn-4 = total_acceleration —— 重力 + 摄动求和。
+ci-fn-2 = explicit_highorder_step / advance_highorder —— Yoshida4(四阶)与 ForestRuth8(八阶)辛步进。
+ci-fn-3 = explicit_highorder_kahan_step / advance_highorder_kahan —— 上述高阶积分加 Kahan 补偿累加,长弧低漂移。
+ci-fn-4 = total_acceleration —— 天体引力、n-body 与摄动求和,并含中心天体的 1PN/2PN 修正。
 ci-fn-5 = snapshot_source_positions —— 缓存引力源位置供远场。
 ci-toggle-title = 并行与 SIMD 开关
-ci-toggle-desc = nb_parallel_enabled 将两两求和切到 rayon 并行路径;ff_simd_enabled 开启 SIMD 远场单极。两者在太阳系尺度默认开启。
+ci-toggle-desc = 仅当引力源不少于 8 个且体不多于 64 个时,nb_parallel_for_workload 才开启内层并行两两归约,COSMOS_NB_PARALLEL=1/0 可强制开/关;ff_simd_enabled 选择 SIMD 远场单极,除设置 COSMOS_FARFIELD_SIMD=0 外默认开启。两条路径都与串行路径逐位一致。
 co-tag = // mps-cosmos
 co-title = 轨道与诊断
 co-desc = 六根数转换、Hill 半径、平均运动、偏心率向量、Kozai 周期,以及状态快照。
 co-overview-title = 概述
-co-overview-lead = orbit.rs / orbit_diagnostics.rs 把状态向量与经典根数互转,并暴露监控漂移的诊断量。
-co-overview-body = 六个开普勒根数经 orbit.rs 与笛卡尔坐标互转。orbit_diagnostics.rs 增加 mean_motion、mean_motion_ratio、eccentricity_vector,以及 kozai_period(Kozai–Lidov 周期)。cosmos_hill_radius_for 给出一个体的 Hill 影响球半径。状态快照(cosmos_world_dynamic_body_snapshot / _count)让 Java 读取每个体的位置/速度,无需逐体 JNI。
+co-overview-lead = orbit.rs 把状态向量转成经典根数,反向由 mps_formula::spaceflight::kepler 的 elements_to_state 完成;orbit_diagnostics.rs 暴露监控漂移的诊断量。
+co-overview-body = orbit.rs 的 elements_of 把状态向量转为开普勒根数。orbit_diagnostics.rs 增加 mean_motion、mean_motion_ratio、eccentricity_vector,以及 kozai_period(Kozai–Lidov 周期),四者各有 C ABI(cosmos_mean_motion 等)。cosmos_hill_radius_for 给出一个体的 Hill 影响球半径。状态快照(cosmos_world_dynamic_body_snapshot / _count)一次调用写出每个动态体的句柄与位姿,无需逐体 JNI。
 co-fn-title = 函数
 co-fn-desc = 根数与诊断辅助函数。
-co-fn-1 = 六根数 ↔ 笛卡尔互转(orbit.rs)。
+co-fn-1 = 状态向量 → 六根数(orbit.rs 的 elements_of);反向 elements_to_state 在 mps_formula::spaceflight::kepler。
 co-fn-2 = cosmos_hill_radius_for —— 一个体的 Hill 球半径。
 co-fn-3 = mean_motion / mean_motion_ratio —— 轨道角速率与共振比。
 co-fn-4 = eccentricity_vector —— 轨道形状/朝向。
 co-fn-5 = kozai_period —— Kozai–Lidov 振荡周期。
 co-snap-title = 状态快照
-co-snap-desc = cosmos_world_dynamic_body_snapshot_count + cosmos_world_dynamic_body_snapshot 经 Arena 批量导出每个动态体的状态,用于漂移监控与绘图。
+co-snap-desc = cosmos_world_dynamic_body_snapshot_count + cosmos_world_dynamic_body_snapshot 一次调用把每个动态体的句柄与位姿(pos3 + quat4,每个体 7 个 f64)写进调用方缓冲区,不经过 Arena,用于漂移监控与绘图。
 cf-tag = // mps-cosmos
 cf-title = 飞行与摄动
-cf-desc = 双中心动力学、配平、纵向稳定性,以及环境摄动。
+cf-desc = 旋翼机六自由度动力学、状态化飞行控制器、配平、纵向稳定性、有限推力与推进剂,以及环境摄动。
 cf-dyn-title = 飞行动力学
-cf-dyn-lead = flight/dynamics.rs —— 双中心近似、第三体摄动与阻力。
-cf-dyn-desc = total_forces_and_moments 与 simulate_one_step 积分航天器状态;from_body / linvel_body 转换坐标系;flat_plate_area / default_airfoil 给出升力面尺寸。经 valid 校验输入。
+cf-dyn-lead = flight/dynamics.rs —— 旋翼 + 大气 + 重力的六自由度力与力矩合成,单步半隐式欧拉推进。
+cf-dyn-desc = total_forces_and_moments 与 simulate_one_step 推进一个旋翼机刚体;RigidBodyState::from_body 从刚体取状态,linvel_body 给出体系线速度;flat_plate_area 给出等效平板面积,default_airfoil 给出旋翼线性翼型;FlightControls::valid 校验输入;rocket_burn_step 与 apply_burn_to_state 计算推进剂消耗与速度增量。
 cf-trim-title = 配平
-cf-trim-desc = flight/trim.rs —— hover_target / level_flight_target 定义期望平衡;trim 求解对应操纵面。
+cf-trim-desc = flight/trim.rs —— hover_target / level_flight_target 定义目标平衡;Trimmer 用 Newton–Raphson(中心差分雅可比)求解总距与横向周期变距(悬停),或总距 + 纵向周期变距 + 油门(平飞)。
 cf-stab-title = 稳定性
 cf-stab-desc = flight/stability.rs —— linearize 构建状态矩阵;longitudinal_modes / longitudinal_submatrix 暴露短周期/长周期模态;power_iteration 求主特征值。
 cf-pert-title = 摄动
-cf-pert-desc = perturbation/* —— 大气阻力与太阳光压作为力(复用 mps_formula::spaceflight),在每步前注入。
+cf-pert-desc = perturbation/* —— 大气阻力、太阳光压、太阳风动压、潮汐力矩与动摩擦(复用 mps_formula::spaceflight 与 heliophysics),在步进时注入;密度入口按中心天体选择 US76 或行星模型,可叠加空间天气。
 ca-tag = // mps-cosmos
 ca-title = Arena 与 JNI
 ca-desc = Cosmos 自带 SharedArena(COSMAREN)—— mps-core shared_arena 的轨道尺度孪生体。
 ca-overview-title = 概述
 ca-overview-lead = Java 经 DirectByteBuffer 读写天体状态,无需逐体 JNI 调用。
-ca-overview-body = arena.rs 持有一个 seqlock 守护的体槽;ffi.rs 暴露地址与大小,Java 将其映射为 DirectByteBuffer。这镜像 mps-core 的 arena 桥,但按轨道天体尺寸定制。cosmos_world_get_shared_arena_address / _size 平行 worldGetArenaDirectByteBuffer。
+ca-overview-body = arena.rs 持有一个 seqlock 守护的体槽;ffi.rs 暴露地址与大小,Java 将其映射为 DirectByteBuffer。这镜像 mps-core 的 arena 桥,但按轨道天体尺寸定制。COSMAREN 布局版本 5(COSMOS_ARENA_VERSION):128 字节头、256 字节体槽;frame_generation 在头部偏移 112,体槽 flags 在偏移 152(bit0 = changed);命令槽 64 字节,cmd_write 在头部偏移 44。超过 1 GiB 时按段映射。cosmos_world_get_shared_arena_address / _size 平行 worldGetArenaDirectByteBuffer。
 ca-ffi-title = Arena FFI
 ca-ffi-desc = 创建 / 销毁 / 查询共享 Arena。
 ca-ffi-1 = cosmos_world_create_shared_arena / cosmos_world_destroy_shared_arena —— 拥有 Arena。
 ca-ffi-2 = cosmos_world_get_shared_arena_address / cosmos_world_get_shared_arena_size —— 映射到 Java。
-ca-ffi-3 = cosmos_world_dynamic_body_snapshot(_count) —— 经 Arena 批量天体状态。
+ca-ffi-3 = cosmos_world_dynamic_body_snapshot(_count) —— 一次调用拷贝动态体的句柄与位姿(每个体 7 个 f64),不经过 Arena。
 ca-jni-title = JNI 批量 API
-ca-jni-desc = mps-jni 暴露 cosmosWorld* 方法;批量状态读回经 cosmosWorldDynamicBodySnapshot / cosmosWorldDynamicBodySnapshotCount 走 Arena(无逐体 JNI)。
+ca-jni-desc = mps-jni 暴露 cosmosWorld* 方法;批量状态读回经 cosmosWorldDynamicBodySnapshot / cosmosWorldDynamicBodySnapshotCount 一次写入 Java 侧分配的直接内存指针(每个体 7 个 f64),无逐体 JNI,也不经过 Arena。
 
 # ---- Cosmos sub-page FFI<->JNI maps ----
 cw-map-title = FFI <-> JNI  (src: 实现模块)
@@ -883,30 +885,53 @@ ci-map-body = FFI                          JNI                 src
   # verlet_step / explicit_highorder_step / advance_highorder_kahan
   #   位于 integrator.rs,按 orbit_integration + verlet_substeps 选择,无独立 JNI。
 co-map-title = FFI <-> JNI  (src: 实现模块)
-co-map-note = Hill 半径仅 FFI(内部诊断,world.rs -> orbit_diagnostics.rs);快照是 JNI 批量路径(ffi.rs + arena.rs 布局)。
+co-map-note = Hill 半径由 world.rs 的 hill_radius_for 实现,cosmos_hill_radius_for 与 cosmosHillRadiusFor 一一对应;四个诊断量也各有 FFI 与 JNI(带 out 地址)。快照是 ffi.rs 的批量拷贝,不经过 Arena。
 co-map-body = FFI                                                   JNI  src
-  cosmos_hill_radius_for  (仅 FFI)  world.rs -> orbit_diagnostics.rs
-  cosmos_world_dynamic_body_snapshot        cosmosWorldDynamicBodySnapshot       ffi.rs + arena.rs
-  cosmos_world_dynamic_body_snapshot_count  cosmosWorldDynamicBodySnapshotCount  ffi.rs + arena.rs
-  # mean_motion / eccentricity_vector / kozai_period 为 orbit.rs / orbit_diagnostics.rs 纯函数,
-  # 经快照 / Arena 读回。
+  cosmos_hill_radius_for                    cosmosHillRadiusFor                    ffi.rs -> world.rs
+  cosmos_mean_motion                        cosmosMeanMotion                       ffi.rs -> orbit_diagnostics.rs
+  cosmos_mean_motion_ratio                  cosmosMeanMotionRatio                  ffi.rs -> orbit_diagnostics.rs
+  cosmos_eccentricity_vector                cosmosEccentricityVector               ffi.rs -> orbit_diagnostics.rs
+  cosmos_kozai_period                       cosmosKozaiPeriod                      ffi.rs -> orbit_diagnostics.rs
+  cosmos_hohmann_departure_velocity         (仅 FFI)                               ffi.rs -> orbit.rs
+  cosmos_world_dynamic_body_snapshot        cosmosWorldDynamicBodySnapshot         ffi.rs
+  cosmos_world_dynamic_body_snapshot_count  cosmosWorldDynamicBodySnapshotCount    ffi.rs
+  # elements_of 只在 Rust 内使用;快照直接写调用方缓冲区,不经过 Arena。
 cf-map-title = FFI <-> JNI  (src: 实现模块)
-cf-map-note = flight/* 与 perturbation/* 仅计算;在 cosmosWorldStep 前注入,无独立 FFI/JNI。src 列标注其所在模块。
-cf-map-body = 模块                         函数                                   src
-  flight/dynamics   总力与力矩 total_forces_and_moments / simulate_one_step  flight/dynamics.rs
-  flight/trim      trim(hover_target / level_flight_target)          flight/trim.rs
-  flight/stability linearize / longitudinal_modes / power_iteration  flight/stability.rs
-  perturbation     大气阻力 atmospheric_drag_force / 光压              perturbation/
-  # 均在 cosmosWorldStep 前注入;结果经 cosmosWorldDynamicBodySnapshot 经 Arena(arena.rs)读回。
+cf-map-note = 飞行控制器有独立的 C ABI(cosmos_flight_*),其中生命周期与主惯量另有 JNI,求值 / 步进 / 配平只有 FFI;perturbation/* 没有独立 FFI/JNI,其力在 cosmosWorldStep 内注入。src 列标注其所在模块。
+cf-map-body = FFI                                        JNI  src
+  cosmos_flight_controller_create          cosmosFlightControllerCreate        world.rs -> flight/controller.rs
+  cosmos_flight_controller_destroy         cosmosFlightControllerDestroy       world.rs -> flight/controller.rs
+  cosmos_flight_controller_exists          cosmosFlightControllerExists        world.rs -> flight/controller.rs
+  cosmos_flight_set_principal_inertia      cosmosFlightSetPrincipalInertia     world.rs -> flight/controller.rs
+  cosmos_flight_clear_principal_inertia    cosmosFlightClearPrincipalInertia   world.rs -> flight/controller.rs
+  cosmos_flight_principal_inertia_out      cosmosFlightPrincipalInertiaOut     world.rs -> flight/controller.rs
+  cosmos_flight_set_controls               (仅 FFI)                            world.rs -> flight/controller.rs
+  cosmos_flight_controls_out               (仅 FFI)                            world.rs -> flight/controller.rs
+  cosmos_flight_evaluate                   (仅 FFI)                            world.rs -> flight/controller.rs
+  cosmos_flight_step                       (仅 FFI)                            world.rs -> flight/controller.rs
+  cosmos_flight_trim_hover                 (仅 FFI)                            world.rs -> flight/trim.rs
+  cosmos_flight_trim_level                 (仅 FFI)                            world.rs -> flight/trim.rs
+  cosmos_rocket_burn_step                  (仅 FFI)                            ffi.rs -> flight/dynamics.rs
+  cosmos_apply_body_burn                   (仅 FFI)                            world.rs -> flight/dynamics.rs
+  # perturbation/* 无独立 FFI/JNI;力在 cosmosWorldStep 内注入。
 ca-map-title = FFI <-> JNI  (src: 实现模块)
-ca-map-note = Arena 把地址/大小作为 DirectByteBuffer 暴露给 Java;快照是批量读回路径(arena.rs)。
+ca-map-note = Arena 把地址 / 大小(以及分段访问器)作为 DirectByteBuffer 暴露给 Java;快照是独立的批量拷贝路径,不走 Arena。
 ca-map-body = FFI                                              JNI                              src
   cosmos_world_create_shared_arena     cosmosWorldCreateSharedArena     world.rs -> arena.rs
   cosmos_world_destroy_shared_arena    cosmosWorldDestroySharedArena    world.rs -> arena.rs
   cosmos_world_get_shared_arena_address cosmosWorldGetSharedArenaAddress arena.rs
   cosmos_world_get_shared_arena_size     cosmosWorldGetSharedArenaSize     arena.rs
-  cosmos_world_dynamic_body_snapshot        cosmosWorldDynamicBodySnapshot       ffi.rs + arena.rs
-  cosmos_world_dynamic_body_snapshot_count  cosmosWorldDynamicBodySnapshotCount  ffi.rs + arena.rs
+  cosmos_world_get_shared_arena_rejected_commands  (仅 FFI)                arena.rs
+  cosmos_world_get_shared_arena_segment_count        cosmosWorldGetSharedArenaSegmentCount        arena.rs -> mps_arena::segments
+  cosmos_world_get_shared_arena_segment_address      cosmosWorldGetSharedArenaSegmentAddress      arena.rs -> mps_arena::segments
+  cosmos_world_get_shared_arena_segment_size         cosmosWorldGetSharedArenaSegmentSize         arena.rs -> mps_arena::segments
+  cosmos_world_get_shared_arena_segment_logical_start cosmosWorldGetSharedArenaSegmentLogicalStart arena.rs -> mps_arena::segments
+  cosmos_world_get_shared_arena_segment_body_base    cosmosWorldGetSharedArenaSegmentBodyBase    arena.rs -> mps_arena::segments
+  cosmos_world_get_shared_arena_segment_body_capacity cosmosWorldGetSharedArenaSegmentBodyCapacity arena.rs -> mps_arena::segments
+  cosmos_world_get_shared_arena_segment_handle_base  cosmosWorldGetSharedArenaSegmentHandleBase  arena.rs -> mps_arena::segments
+  cosmos_world_get_shared_arena_segment_handle_capacity cosmosWorldGetSharedArenaSegmentHandleCapacity arena.rs -> mps_arena::segments
+  cosmos_world_dynamic_body_snapshot        cosmosWorldDynamicBodySnapshot       ffi.rs
+  cosmos_world_dynamic_body_snapshot_count  cosmosWorldDynamicBodySnapshotCount  ffi.rs
 
 moons-title = 天然卫星(月球)
 moons-desc = 主行星 { $count } 颗规则卫星的精度数据,预埋于 `mps_formula::celestial_data::MOONS`(NASA Planetary Fact Sheet / JPL)。
@@ -933,7 +958,7 @@ char-overview-title = 概览
 char-overview-lead = 角色体封装了 rapier 的 KinematicCharacterController 与一个运动学刚体。
 char-overview-body = 你用形状加平移创建角色，然后每一步以期望平移调用 character_body_move。控制器对世界做形状投射来解析碰撞、斜坡与台阶，结果写回运动学刚体。
 char-api-title = C ABI
-char-api-desc = 四个入口覆盖创建、步进、位置读回与销毁。
+char-api-desc = 二十个入口覆盖创建、步进、调参、位置读回与销毁。
 char-cap-title = 能力
 char-cap-lead = 角色体开箱即得的能力。
 char-cap-01-title = 防穿透移动
@@ -941,12 +966,12 @@ char-cap-01-desc = 基于 shape_cast 的解析使角色永远不会穿墙或穿�
 char-cap-02-title = 着地检测
 char-cap-02-desc = character_body_move 返回 EffectiveCharacterMovement，含解析后的平移与 grounded 标志。
 char-cap-03-title = 无自碰撞
-char-cap-03-desc = 角色自身 collider 有意省略，使其形状投射不会打到自己。
+char-cap-03-desc = 角色自身的 collider 由查询过滤器从形状投射中排除，因此不会打到自己。
 char-cap-04-title = 可开关的推动
 char-cap-04-desc = set_apply_impulses_to_dynamic_bodies 可关闭动量传递, 让角色穿过动力学刚体而不推开它们。
 char-col-title = 碰撞回读与地形重力
 char-col-lead = 查看角色撞到了什么，并加入基于坡度/地形的自由落体。
-char-col-body = character_body_move 会把每次接触捕获进环形缓冲。用 collision_count + get_collision 读回（每条记录给出 collider 句柄、碰撞法线与剩余位移）。move_with_terrain 会把世界里注册的地形重力加速度叠加到期望位移上，让角色像在 Minecraft 地形碰撞体上一样顺坡下滑。
+char-col-body = character_body_move 把最近一次 move 的接触存进一份随步替换的列表。用 collision_count + get_collision 读回（每条记录给出 collider 句柄、碰撞法线与剩余位移）。move_with_terrain 会把世界里注册的地形重力加速度叠加到期望位移上，让角色像在 Minecraft 地形碰撞体上一样顺坡下滑。
 char-col-01-title = 碰撞枚举
 char-col-01-desc = collision_count 返回上一次 move 捕获到的接触数；get_collision(index) 单条读出，无需复制整个缓冲区。
 char-col-02-title = 地形感知移动
@@ -959,9 +984,9 @@ sensor-title = 传感器触发区
 sensor-desc = 一个用于轮询重叠的传感器 collider - 不参与物理响应，只产生触发事件。第四种体。
 sensor-overview-title = 概览
 sensor-overview-lead = 传感器触发区由一个传感器 collider 加一个重叠缓存组成。
-sensor-overview-body = 每步之后调用 sensor_zone_poll，经 broad-phase 查询管线将区域形状与所有世界 collider 求交。重叠的 collider 写入粘滞的 current 集合，区域标记为已触发。
+sensor-overview-body = 每步之后调用 sensor_zone_poll，经 broad-phase 查询管线将区域形状与所有世界 collider 求交。重叠的 collider 成为该区域的实时 current 集合（每次 poll 重算），区域被标记为曾触发。
 sensor-api-title = C ABI
-sensor-api-desc = 九个入口覆盖创建、轮询、接触枚举、位姿控制与销毁。
+sensor-api-desc = 十三个入口覆盖创建、轮询、接触枚举、位姿控制与销毁。
 sensor-cap-title = 能力
 sensor-cap-lead = 传感器触发区提供的功能。
 sensor-cap-01-title = 重叠检测
@@ -973,7 +998,6 @@ sensor-cap-03-desc = set_translation 移动区域，set_enabled 在不重建的�
 sensor-cap-04-title = 上升沿触发
 sensor-cap-04-desc = set_edge 把 is_triggered 切到边沿模式：仅在重叠首次出现的那次 poll 触发，之后保持 false，直到区域被清空并再次进入。
 sensor-cap-05-title = 消费与清除
-sensor-cap-04-desc = set_edge 把 is_triggered 切到边沿模式：仅在重叠首次出现的那次 poll 触发，之后保持 false，直到区域被清空并再次进入。
 sensor-cap-05-desc = sensor_zone_consume 读后清除一次性边沿锁存(每次进入仅 TRUE 一次); sensor_zone_clear 重新布防。零 fork。
 nav-vehicle-controller = 载具控制器
 nav-force-queue = 力队列
@@ -982,9 +1006,9 @@ veh-title = 射线载具控制器
 veh-desc = 用 rapier 的射线载具控制器驱动一个动态底盘刚体 - 悬挂、轮子、引擎力与转向。第五种体。
 veh-overview-title = 概览
 veh-overview-lead = 载具控制器拥有一个动态底盘刚体，外加 rapier 的 DynamicRayCastVehicleController。
-veh-overview-body = 你用形状加平移创建底盘，添加轮子，然后每步以 dt 调用 vehicle_controller_update。控制器向地面投射轮子射线，将悬挂与牵引力作用到底盘。
+veh-overview-body = 你用形状加平移创建底盘，添加轮子，然后在每次 world_step 之后以 dt 调用 vehicle_controller_update。控制器向地面投射轮子射线，将悬挂与牵引力作用到底盘；该调用要排在 step 之后，因为它查询的正是这次 step 刚重建的 broad-phase 管线。
 veh-api-title = C ABI
-veh-api-desc = 十一个入口覆盖创建、轮子配置、力或转向或刹车、步进、读回与销毁。
+veh-api-desc = 十二个入口覆盖创建、轮子配置、力或转向或刹车、步进、读回与销毁。
 veh-cap-title = 能力
 veh-cap-lead = 载具控制器提供的功能。
 veh-cap-01-title = 射线悬挂
@@ -998,14 +1022,14 @@ veh-cap-03-desc = wheel_on_ground 与 wheel_contact_normal 报告逐轮接触，
 char-mc-title = Minecraft 风格调参
 char-mc-lead = Minecraft 系模块在角色控制器里塞的所有旋钮，这里都暴露成一行 setter，与 Mojang 的 KinematicCharacterController 镜像兼容。
 char-mc-01-title = 上方向与偏移
-char-mc-01-desc = set_up 为非 Y 轴朝上世界旋转控制器；set_offset_absolute / set_offset_relative 在刚体坐标系内平移碰撞胶囊。
+char-mc-01-desc = set_up 为非 Y 轴朝上世界旋转控制器；set_offset_absolute 以米为单位设置控制器的皮肤偏移，set_offset_relative 则按形状尺寸的比例设置。
 char-mc-02-title = 自动上台阶
 char-mc-02-desc = set_autostep 开关爬楼梯/台阶，可配最大高度、最小宽度，include-dynamic 标志让角色也能登上移动平台。
 char-mc-03-title = 贴地
 char-mc-03-desc = set_snap_to_ground 在可配距离内把控制器吸附到斜坡与台阶，避免卡在竖直接缝处悬空。
 char-mc-04-title = 坡度限制与滑动
 char-mc-04-desc = set_slope_angles 夹住最大可爬角和最小滑动角；set_slide 让控制器沿爬不上去的坡滑下。is_grounded / is_on_ground / is_sliding_down_slope 读取上一帧运动结果。
-char-mc-note = is_on_ground 是混合版 Minecraft 跳跃门：接地「或」停在斜坡上（translation.y >= 0）。is_grounded 跟踪 rapier 原始接地标志；做跳跃系统时两个都要读。
+char-mc-note = is_on_ground 是混合版 Minecraft 跳跃门：接地「或」正在顺坡下滑，且尚未上升（translation.y > 0.05）。is_grounded 跟踪 rapier 原始接地标志；做跳跃系统时两个都要读。
 
 nav-changelog = 更新日志
 changelog-tag = 路线图
@@ -1022,7 +1046,7 @@ changelog-c3-desc = 自动上台阶 / 贴地 / 坡度夹制 / 滑动，外加混
 changelog-c4-title = 传感器上升沿触发
 changelog-c4-desc = 上升沿锁存 + consume / clear，一次触发后干净复位——不再重复触发。
 changelog-c5-title = WorldHandle JNI 对齐
-changelog-c5-desc = 全量 FFI↔JNI 审计闭合缺口：149 个 WorldHandle FFI 现已全部具备对应 JNI，含几何相交族（capsule / ssv / ellipsoid / prism / cylinder / spherical-shell / neural-bounds）。
+changelog-c5-desc = 全量 FFI↔JNI 审计闭合缺口：WorldHandle FFI 家族补齐了对应 JNI，含几何相交族（capsule / ssv / ellipsoid / prism / cylinder / spherical-shell / neural-bounds）。
 changelog-c6-title = 查询面
 changelog-c6-desc = sphere / obb / aabb / voxel / ray / point 投射，外加新的几何形状扫掠，全部可过滤、可批量。
 changelog-c7-title = 自然灾害与火山
@@ -1036,11 +1060,11 @@ changelog-stat-tests = 集成测试
 # ---- Force Queue page ----
 force-queue-tag = // MPS
 force-queue-title = 零拷贝力队列
-force-queue-desc = 用于 Java 到 Rust 力施加的共享内存无锁队列 — 单生产者（Java），单消费者（world_step 中的 Rust）。热路径零 JNI 开销；力通过 DirectByteBuffer 支撑的环形缓冲流动。
+force-queue-desc = 用于 Java 到 Rust 力施加的共享内存无锁队列 — 单生产者（Java），单消费者（宿主在 world_step 之前调用的原生 rigid_body_consume_force_queue）。热路径零 JNI 开销；力通过 DirectByteBuffer 支撑的环形缓冲流动。
 
 force-queue-overview-title = 概览
 force-queue-overview-lead = 力队列通过将所有力批量写入单个共享内存环形缓冲区，由 Java 写入、Rust 每帧消费一次，消除了逐力 JNI 调用。
-force-queue-overview-body = Java 经 ForceQueue（JNI）或 ForceQueueFFM（FFM）分配队列，将 body_id + force[3]（+ 可选 torque[3]）写入槽位，置位 bitmap 位，推进 head。原生 world_step 调用一次 rigid_body_consume_force_queue，它消费 [tail, head)，把力施加给 Rapier 刚体，清除位，推进 tail。热路径零 JNI。
+force-queue-overview-body = Java 在 JNI 侧或 FFM 侧分配队列，将 body_id + force[3]（+ 可选 torque[3]）写入槽位，置位 bitmap 位，推进 head。宿主在 world_step 之前每帧调用一次 rigid_body_consume_force_queue，它消费 [tail, head)，把力施加给 Rapier 刚体，清除位，推进 tail。热路径零 JNI。
 
 force-queue-layout-title = 内存布局
 force-queue-layout-desc = 队列是单块连续分配，包含三个区域：
@@ -1077,16 +1101,16 @@ force-queue-ffi-title = C FFI 接口
 force-queue-ffi-desc = rigid_body.h 暴露单一入口：
 
 force-queue-jni-title = Java 生产者（JNI）
-force-queue-jni-desc = ForceQueue.java 封装 DirectByteBuffer，用 VarHandle 做 head/bitmap 原子访问：
+force-queue-jni-desc = Java 生产者用 DirectByteBuffer 封装队列内存，用 VarHandle 做 head / bitmap 的原子访问：
 
 force-queue-ffm-title = Java 生产者（FFM / Java 25+）
-force-queue-ffm-desc = ForceQueueFFM.java 用 MemorySegment + VarHandle 走相同协议，无需 JNIEnv：
+force-queue-ffm-desc = FFM 生产者把同一块分配映射为 MemorySegment，用 VarHandle 走相同协议，无需 JNIEnv：
 
 force-queue-test-title = 集成测试
 force-queue-test-desc = mps-test/src/rapier/force_queue_integration.rs 覆盖完整循环：
 
 force-queue-perf-title = 性能要点
-force-queue-perf-li-1 = 每帧单次 world_step 调用 — 力热路径零 JNI
+force-queue-perf-li-1 = 每帧一次 rigid_body_consume_force_queue 调用 — 力热路径零 JNI
 force-queue-perf-li-2 = 批量 N 个力 → 1 次 FFI 调用；将 FFI 开销分摊到成千上万个体
 force-queue-perf-li-3 = 缓存行对齐头部 + bitmap；伪共享最小化
 force-queue-perf-li-4 = Capacity 为 2 的幂 → 位掩码快速取模（无除法）
@@ -1165,7 +1189,7 @@ recipes-changed-lead = flags 的 bit0（BODY_SLOT_FLAG_CHANGED = 1）表示本�
 recipes-changed-why = 它不额外占内存：arena 只有一块区域，槽里现有的字节就是上一帧发布出去的载荷。写者先把旧载荷读进一个小的栈上缓冲、与即将写入的载荷比较，再进 seqlock（generation 置为奇数）写入载荷与这一位。所以这一位与它描述的载荷永远在同一个 generation 窗口内发布。
 recipes-changed-use = 语义必须说清，因为最自然的读法是错的：它的意思是"与我正在读的这一帧的前一帧不同"，既不是"动过"，也不是"变过"。渲染器、物理调试视图或 GPU 上传器可以跳过所有这一位为 0 的 body，因为手里已有的字节就是槽里的字节。
 recipes-notes-title = 4. 实战清单（容易被这些绊住）
-recipes-note-1 = world_step 没有返回值：被拒的步进只看错误槽。mps-core 要求 0 < dt ≤ 1 s，mps-cosmos 是 0 < dt ≤ 10 s；cosmosWorldStep 成功返回毫秒数（不是 0），失败才是负数。
+recipes-note-1 = world_step 没有返回值：被拒的步进只看错误槽。mps-core 要求 0 < dt ≤ 1 s，mps-cosmos 是 0 < dt ≤ 10 s；cosmosWorldStep 成功返回毫秒数（不是 0），步进被跳过或拆成子步时才是负数。
 recipes-note-2 = cosmos 的中央天体假定在世界原点：大气阻力、太阳辐射压和后牛顿项都建立在这个前提上；太阳方向另外用 cosmos_world_set_sun_position 给。
 recipes-note-3 = handle 不跨世界：句柄带活表校验，另一个世界铸造的句柄会被拒绝，而不是读到已释放内存；竞技场里用的是索引，不是句柄。
 recipes-note-4 = 两套 id 别混：刚体/碰撞体用 handle（u64），角色体、载具、触发区、破碎体、软体、流体一律用密集 id（int）；把 handle 当 id 传只会得到 ERR_NOT_FOUND。
@@ -1261,7 +1285,7 @@ sol-s3-ol2-1 = 换中央天体：cosmosWorldSetCentralBody(world, 3) 把地球�
 sol-s3-ol2-2 = 多体引力源：cosmosWorldAddMoon(world, 0) 把月球也登记成引力源，索引是内置卫星表里的位置（0 = 月球），越界返回 -1 而不是被夹到表尾。
 sol-s3-ol2-3 = Hill 球：cosmosHillRadiusFor(world, body, a, e) 算 r_H = a(1-e)·(m/3M)^(1/3)，告诉你"这颗卫星能稳住多远"。没设中央天体、或者给了不存在的天体句柄时返回 NaN；偏心率会被夹到 0..=1。
 sol-s3-ol2-4 = 同一天，量级差很远的两个轨道：月球（3.844e8 m）一天走 13.2°，GEO 卫星（4.2164e7 m）一天走一圈多。
-sol-s3-p4 = 对照理论值：月球相位一天 ≈ 13.2°（360°/27.3 d）；月球 Hill 球 ≈ 6.2e7 m（约轨道半径的六分之一，所以月球很稳）；而一颗 1 t 的 GEO 卫星 Hill 球只有 ~1.6 m——卫星靠的是测控，不是自身引力。地球绕太阳的 Hill 球则是熟知的 ≈1.5e9 m，和月球的差正好是质量比的立方根。
+sol-s3-p4 = 对照理论值：月球相位一天 ≈ 13.2°（360°/27.3 d）；月球 Hill 球 ≈ 5.8e7 m（约轨道半径的六分之一，所以月球很稳）；而一颗 1 t 的 GEO 卫星 Hill 球只有 ~1.6 m——卫星靠的是测控，不是自身引力。地球绕太阳的 Hill 球则是熟知的 ≈1.5e9 m。
 sol-s3-p5 = 把它变成实验：把月球换成火星的 Phobos（a = 9.376e6 m、v = 2138 m/s、m = 1.06e16 kg）再算 Hill 球，看它为什么正在往火星上掉；或者把 cosmosWorldAddMoon(world, 0) 换成 (world, 1)（其他卫星）对比引力源索引。
 sol-s4-title = 示范三：双星系统（circumbinary 行星 + 弹弓效应）
 sol-s4-p1 = 要教的五件事：
@@ -1311,9 +1335,9 @@ sol-s9-p2 = 神话：十日并出，焦禾稼，杀草木；后羿射落九日�
 sol-s9-p3 = 要教的六件事：
 sol-s9-ol4-1 = 十日怎么摆：一颗太阳在质心原点，另外九颗在 0.05 AU 的环上。环速度不能拍脑袋，要用"中心星的引力 + 环邻星的合力"： v = sqrt(G·M/R + G·m/(4R) · Σ_(k=1..8) csc(πk/9)) ≈ 277 km/s。
 sol-s9-ol4-2 = 行星相对推演：行星放在 0.3 AU，按十颗太阳的总质量给圆速度 v = sqrt(G·10M/r) = 172 km/s，周期 2πr/v ≈ 19 天。
-sol-s9-ol4-3 = "射日"在 ABI 上是一次世界重建：mps-cosmos 没有"删除天体"和"设置速度"的入口（已发布的 C ABI 只做加法）。所以九支箭的写法是：读出行星状态 → 销毁旧世界 → 用一颗太阳重建世界 → 把状态原样搬过去。状态连续、世界不连续，恰好就是神话里的那个断点。
+sol-s9-ol4-3 = 射日在示范里是一次世界重建：cosmos_world_remove_body 自 ABI v5 起已存在，但九支箭的写法仍是：读出行星状态、销毁旧世界、用一颗太阳重建世界、把状态原样搬过去。状态连续、世界不连续，恰好就是神话里的那个断点。
 sol-s9-ol4-4 = 射完之后行星立刻不服从：同一位置、同一速度，逃逸速度只有 sqrt(2GM/r) = 77 km/s，而它带着 172 km/s——超逃逸 2.24 倍。跑 5e4 s，半径从 4.488e10 m 涨到 4.557e10 m。
-sol-s9-ol4-5 = 行星重新演化：把速度按比例降到新圆轨道速度 sqrt(GM/r) = 54 km/s（相当于拿走 69% 的动能，这就是"尘埃盘/第二箭"），同一半径上重新跑：半径只漂 1%，周期 2πr/v = 61 天——正好是原来的 √10 倍（19 × √10 ≈ 60）。
+sol-s9-ol4-5 = 行星重新演化：把速度按比例降到新圆轨道速度 sqrt(GM/r) = 54 km/s（速度降到 31%，约 90% 的动能被拿走，这就是尘埃盘或第二支箭），同一半径上重新跑：半径只漂 1%，周期 2πr/v = 61 天——正好是原来的 √10 倍（19 × √10 ≈ 60）。
 sol-s9-ol4-6 = 温度也一起算：辐照 ∝ 太阳数 / r²。十日时 10 单位，一日时 1 单位，同一半径上直接暗 10 倍——这就是"天下安宁"的量化版。
 sol-s9-p6 = readState(world, body) 就是 cosmosBodyTranslationOut + cosmosBodyLinvelOut 各读一次、拼成 6 个 double——两个示范都用同一个写法。
 sol-s9-p7 = 仓库里的测试把上面三段的数字都钉住了：相一半径漂 0.14%、相二速度是逃逸速度的 2.24 倍且半径在涨、相三半径漂 1% 内且周期落在 0.3 AU 的开普勒值上。
@@ -1356,7 +1380,7 @@ sol-title = 八个太阳系模拟
 sol-desc = 八个用 mps-cosmos 做的教学示范：日心系、地月、双星、三体、小行星带、连环弹弓、N 星成环与后羿射日。
 
 # ---- 三级火箭入轨 ----
-rkt-s1-p1 = 这是唯一一个实战测试而不是教学示范：一枚土星五号量级的三级火箭从赤道起飞，按固定俯仰程序 飞，两次分离，865 s 后必须稳稳待在 200 km 轨道上。全过程由真引擎积分 —— 地球带谐项、指数大气、 共享内存命令环都是 mps-cosmos 自己算的 —— 下面每个数字都由 crates/mps-test/src/cosmos/rocket.rs 每次运行断言，JNI 面由 crates/mps-test/src/jni/jni_rocket.rs 镜像验证。
+rkt-s1-p1 = 这是唯一一个实战测试而不是教学示范：一枚土星五号量级的三级火箭从赤道起飞，按固定俯仰程序飞，两次分离，868 s 后必须稳稳待在 200 km 轨道上。全过程由真引擎积分 —— 地球带谐项、US Standard Atmosphere 1976 大气、共享内存命令环都是 mps-cosmos 自己算的 —— 下面每个数字都由 crates/mps-test/src/cosmos/rocket.rs 每次运行断言，JNI 面由 crates/mps-test/src/jni/jni_rocket.rs 镜像验证。
 rkt-s2-title = 车体（真实量级，土星五号级）
 rkt-s2-t1-h1 = 级
 rkt-s2-t1-h2 = 干重
@@ -1400,9 +1424,9 @@ rkt-s2-t1-r4c7 = —
 rkt-s2-t1-r4c8 = —
 rkt-s2-p2 = 起飞质量 2 987 000 kg，一级推重比 1.1778，总理想 Δv 10 189.800 m/s。每次点火时的 堆叠质量 = 该级本身 + 它上面的一切，三级齐奥尔科夫斯基项就是这样加起来的。
 rkt-s3-title = 三条 ABI 事实决定了这个模型的形状
-rkt-s3-ol1-1 = 质量只能建体时设定。 rigid_body_builder_set_additional_mass 是唯一写入点，所以刚体在 燃烧中不可能"变轻"。取巧的办法不是假装：级内保持点火质量 m0，把推力按 m0/m(t) 缩放， 于是刚体真正感受到的加速度是 T/m(t) —— 正好是变质量解。唯一没被修正的是阻力（引擎按常数 m0 除），一级关机时最多低估 3.6 倍（837/2987 = 0.28），折合账本上约 48 m/s 的不确定性， 落在容差内，但写明而不藏。
-rkt-s3-ol1-2 = 没有"删除天体"入口，所以一次分离 = *读状态、销毁世界、建下一级的世界、把状态搬过去* —— 和后羿那一课射掉太阳是同一招。三级就是三个世界，第三个留着滑行。
-rkt-s3-ol1-3 = 也没有"加力"的 C 入口。 推力走共享内存 arena（CommandType 0 = AddForce），每步一条命令， 于是主循环看起来就是 arena 那个例子：写力、提交、步进、读回。
+rkt-s3-ol1-1 = 质量只能建体时设定。rigid_body_builder_set_additional_mass 是唯一写入点，所以刚体在燃烧中不可能变轻。取巧的办法不是假装：级内保持点火质量 m0，把推力按 m0/m(t) 缩放，于是刚体真正感受到的加速度是 T/m(t) —— 正好是变质量解。唯一没被修正的是阻力（引擎按常数 m0 除），一级关机时最多低估 3.6 倍（837/2987 = 0.28），折合账本上约 55 m/s 的不确定性，落在容差内，但写明而不藏。
+rkt-s3-ol1-2 = cosmos_world_remove_body 自 ABI v5 起已存在，但本示范的分离仍然是一次世界重建：读状态、销毁世界、建下一级的世界、把状态搬过去 —— 和后羿那一课是同一招。三级就是三个世界，第三个留着滑行。
+rkt-s3-ol1-3 = cosmos 侧也没有加力的 C 入口。推力走共享内存 arena（CommandType 0 = AddForce），每步一条命令，于是主循环看起来就是 arena 那个例子：写力、提交、步进、读回。
 rkt-s4-title = 程序
 rkt-s4-p2 = 完整程序（建世界、arena 头偏移 44/56/96/124、姿态 seqlock、两次分离、三级闭环关机）在 crates/mps-test/src/cosmos/rocket.rs；Java 侧是同一串调用， crates/mps-test/src/jni/jni_rocket.rs 证明 JNI 面这条通路确实通。
 rkt-s5-title = 跑一次的结果
@@ -1432,11 +1456,11 @@ rkt-s5-t1-r3c5 = 0.0002 m/s
 rkt-s5-t1-r3c6 = 187.953 km
 rkt-s5-p2 = 关机时刻 t = 864.304 s：高度 187.953 km、速度 7 795.516 m/s，当地圆速度 7 791.400 m/s （+0.053 %）。密切轨道 186.425 × 203.372 km，e = 0.001289，a = 6 573.035 km， 并且真的能飞完一整圈：5 303.467 s、10 607 步，比角动量相对漂移 4.397e-7， 比能量 -3.0320915e7 J/kg（为负 —— 束缚）。
 rkt-s5-p3 = Δv 账本才是这个测试的重点：
-rkt-s5-p5 = 断言的是 ideal >= delivered >= required，以及那个残差：1 118.836 m/s 的转向缺口就是这张俯仰表 的代价 —— 说"真实火箭的余量花在转向而不是花在凑数字上"，这才是诚实的说法。
+rkt-s5-p5 = 断言的是 ideal >= delivered >= required，以及那个残差：1 130.353 m/s 的转向缺口就是这张俯仰表的代价 —— 说真实火箭的余量花在转向而不是花在凑数字上，这才是诚实的说法。
 rkt-s6-title = 太空天气是一个开关，而且默认关着
-rkt-s6-p1 = 大气默认是静态的：静日和太阳活动峰年的密度一样。cosmosWorldSetSpaceWeather(world, f107, f107Ref, alpha) 打开 F10.7 代理模型（密度 *= exp(alpha × (f10.7 − f10.7Ref))；只要纯函数的宿主可以直接用 space_solar_activity_density_correction）。取 alpha = 0.018 /sfu 时，70 → 200 sfu 会把密度乘上 10.38 —— 也就是 400 km 卫星的衰减会差一个量级，而同一个开关对 50 km 的阻力加速度用同样的倍数。 两条诚实的限度：单一 alpha 与高度无关（真实热层在 400 km 的响应远大于 120 km）；并且这个设置是 场景参数、不进存档 —— cosmosWorldSpaceWeatherOut 读回，restore 会清掉，存盘的世界回来时它是关的。 默认路径与上一版逐位相同：开关不动时，上面那组发射数字不会变。
+rkt-s6-p1 = 大气默认是静态的：静日和太阳活动峰年的密度一样。cosmosWorldSetSpaceWeather(world, f107, f107Ref, alpha) 打开 F10.7 代理模型（密度 *= exp(alpha × (f10.7 − f10.7Ref))；只要纯函数的宿主可以直接用 space_solar_activity_density_correction）。取 alpha = 0.018 /sfu 时，70 → 200 sfu 会把密度乘上 10.38 —— 也就是 400 km 卫星的衰减会差一个量级，而同一个开关对 50 km 的阻力加速度用同样的倍数。两条诚实的限度：单一 alpha 与高度无关（真实热层在 400 km 的响应远大于 120 km）；并且这个设置是场景参数、不进存档 —— C 入口 cosmos_world_space_weather_out 读回，restore 会清掉，存盘的世界回来时它是关的。默认路径与上一版逐位相同：开关不动时，上面那组发射数字不会变。
 rkt-s7-title = 这一课教六件事
-rkt-s7-ol1-1 = 分离就是重建世界，因为已发布 ABI 只做加法、没有删除入口。接缝处状态连续，世界不连续。
+rkt-s7-ol1-1 = 分离就是重建世界：状态被搬进一个新世界，所以接缝处状态连续，世界不连续。
 rkt-s7-ol1-2 = 常质量刚体 + 按比例缩放推力可以精确复现变质量 Δv —— delivered 3 281.189 对 ideal 3 281.195，相对误差 2e-6 —— 但更要清楚这个把戏没有修正哪一项（阻力），而不是假装整个模型精确。
 rkt-s7-ol1-3 = 力要在步中点采样。 引擎把一条 AddForce 当成整步常量，步首采样会丢掉约 0.45 % 的 delivered Δv（这是左端点求积偏差，不是物理错误）。改步中点后前两级进到 2e-6 以内。
 rkt-s7-ol1-4 = 单一俯仰角飞不了这辆车。 二三级保持"离竖直 85–90°"，二级点火推重比只有 0.72、竖直分量几乎为零， 抵不过 8.4 m/s² 重力场，一次燃烧之内就会再入。上面那张四点表是能让轨道闭合的最小程序， 而且邻域用网格验证过，测试不是卡在关机悬崖边上。
@@ -1449,7 +1473,7 @@ rkt-title = 三级火箭入轨
 rkt-desc = 一个土星五号量级的三级火箭，从真实质量、推力和比冲出发，用引擎自己的积分与阻力一路飞到 200 km 入轨。
 
 # ---- 尘埃云光谱台 ----
-spc-s1-p1 = 把前面几块拼成一个能跑的东西：一个 JVM 程序（DustLab.java）在每步十万条力的负载下推进 SPH 尘云 600 步，开 GPU 管线，并且每 20 帧对一条视线算一次散射光谱。三块能力全部走 JNI —— 粒子管线与 tyndall 光谱面就是这一轮补上的 JNI 镜像（fluid* / particlePipeline* / tyndall*，48 个入口，守卫测试在 crates/mps-test/src/jni/jni_pipeline_surface.rs）。
+spc-s1-p1 = 把前面几块拼成一个能跑的东西：一个 JVM 程序（DustLab.java）在每步十万条力的负载下推进 SPH 尘云 600 步，开 GPU 管线，并且每 20 帧对一条视线算一次散射光谱。三块能力全部走 JNI —— 粒子管线与 tyndall 光谱面就是对应的 JNI 镜像（fluid* / particlePipeline* / tyndall*，71 个入口，守卫测试在 crates/mps-test/src/jni/jni_pipeline_surface.rs）。
 spc-s2-title = 1. 场景：一个世界 + 一池 SPH + 四个力场
 spc-s2-p2 = 四个 fluidForceFieldAdd* 返回 long 的场 id（失败是 -1），后续用 fluidForceFieldSetMask / fluidForceFieldRemove / fluidForceFieldCount 管理；persistent = 0 的瞬时场只活一步。
 spc-s3-title = 2. 巨量力：力队列（Java 侧共享内存）
@@ -1483,12 +1507,12 @@ spc-s4-t3-r10c2 = 超出每步预算（max_pairs / max_particles）
 spc-s4-t3-r11c1 = 10
 spc-s4-t3-r11c2 = 没加载到 GPU 库（找不到、加载失败、或 ABI 版本不符）
 spc-s4-t3-r12c1 = 11
-spc-s4-t3-r12c2 = 库加载了，但这个后端在这台机器上跑不起来（没驱动、没 CUDA 运行时）
-spc-s4-p4 = GPU 现在是可加载的库，不是编译期开关：mps 自己一个图形栈都不链。mps-gpu 负责调度，默认先试 mps-cann（昇腾 NPU，3 个 f32 肢模拟 f64），再试 mps-vulkan（Vulkan 原生 f64）；库放在引擎同目录或由 MPS_GPU_LIB 指定，MPS_GPU_BACKEND 可以给候选排序（例如 vulkan,cann 让原生 GPU 优先）。放上库，这一步就能用设备；不放，每一步都留在 CPU 上并报 reason = 10 —— 同一个二进制，不用重编。设备没有 shaderFloat64 时报 reason = 5，因为契约 v2 不再接受 f32 设备。库放在别处的 JVM 用 gpuRegisterLibrary(path)（或 gpuRegisterLibraryBytes(bytes, name)）注册，gpuCopyBackendName 告诉你生效的是哪个。
+spc-s4-t3-r12c2 = 库加载了，但这个后端在这台机器上跑不起来（没驱动、没运行时、设备不受支持）
+spc-s4-p4 = GPU 现在是可加载的库，不是编译期开关：mps 自己一个图形栈都不链。宿主在可执行文件目录或 MPS_GPU_LIB 指向的位置找 mps-gpu 调度库；调度库先看 MPS_GPU_BACKEND_LIB 指定的文件或目录，再看可执行文件目录与工作目录，默认先试 mps-cann（昇腾 NPU，3 个 f32 肢模拟 f64），再试 mps-vulkan（Vulkan 原生 f64）。MPS_GPU_BACKEND 只给候选排序，例如 vulkan,cann 让 Vulkan 优先；放上库，这一步就能用设备，不放，每一步都留在 CPU 上并报 reason = 10 —— 同一个二进制，不用重编。设备没有 shaderFloat64 时报 reason = 5，因为契约 v2 不再接受 f32 设备。库放在别处的 JVM 用 gpuRegisterLibrary(path)（或 gpuRegisterLibraryBytes(bytes, name)）注册，gpuCopyBackendName 告诉你生效的是哪个后端。上面这些 reason 正是设计的意义：不再有没编进来这种答案，库缺失必须自己说出来。
 spc-s4-p5 = latch 是单向的：fluidDisableGpu（单池）、worldDisableFluidGpu（整世界）、particlePipelineDisableGpuGlobally（进程级）、以及环境变量 RAPIER_GPU=off 任一触发后，再调 fluidSetGpuMode(world, fluid, 0) 会被 ERR_UNSUPPORTED 拒绝。软体管线是同一套语义：softPipelineSetGpuMode / softPipelineSetGpuThreshold，环境变量 RAPIER_SOFT_GPU。
 spc-s4-p6 = CI 的 Linux runner 没有 adapter，所以 --all-features 只覆盖"无设备"分支：那边拿到 reason = 3（测试二进制旁边没放 GPU 库时是 10）是正常结论，不是回归。
 spc-s5-title = 4. 主循环：力 + 步进 + 光谱
-spc-s5-p2 = 顺序很关键：先 fluidStep 再算散射，否则读到的是上一帧的粒子。tyndallSourceAbiVersion() 当前是 2，换版本时先读它再决定参数；只要单次散射可以用 tyndallSpectralFromWorld，标量亮度用 tyndallInscatterFromWorld（加速版 tyndallInscatterFromWorldAccelerated 结果逐位一致）。
+spc-s5-p2 = 顺序很关键：先 fluidStep 再算散射，否则读到的是上一帧的粒子。tyndallSourceAbiVersion() 当前是 2，换版本时先读它再决定参数。只做单次散射时，tyndallSpectralFromWorld 用三通道 sigma 对、没有 orders 参数；标量形式是 tyndallInscatterFromWorld；完整调用 tyndallSpectralFullFromWorld 才多出 orders 与几何因子。加速版 tyndallInscatterFromWorldAccelerated 与标量调用逐位一致。
 spc-s6-title = 5. 真正的光谱曲线（Rust 侧）
 spc-s6-p1 = JNI 侧的 tyndall 入口给的是三通道 + 多重散射亮度；要"波长 → 散射系数"的谱曲线，用公式层：
 spc-s6-p3 = 这条谱曲线的物理含义正好解释了第 4 步为什么把 σ_sca 的蓝端调大：σ ∝ λ^-n，短波散射更强，厚介质就偏蓝、逆光就偏红。想要"更厚更红"的多重散射效果，把 orders 从 3 提到 5~8，代价是线性增长。
@@ -1507,3 +1531,17 @@ nav-group-tutorials = 实战教程
 nav-tutorial-solar = 八个太阳系
 nav-tutorial-rocket = 三级火箭
 nav-tutorial-spectrum = 光谱台
+
+# ---- Added by the 2026-12-18 site refresh ----
+co-fn-6 = cosmos_hohmann_departure_velocity —— Hohmann 出发燃烧后的在框内速度(不写回刚体,不探测近心点)。
+cf-ctl-title = 飞行控制器
+cf-ctl-desc = flight/controller.rs —— FlightConfig 固定旋翼与尾桨参数、rotor_omega、flat_plate_area、tail_boom、dt、stations、air_density 与 gravity;FlightController 保存操纵量与主惯量覆盖,并累计步数。cosmos_flight_controller_create 附加并校验配置,初始油门为 0(旋翼停转,set_controls 之前 evaluate / step 会拒绝);cosmos_flight_evaluate 只求值,cosmos_flight_step 推进 n 步并回报最后一步。
+ca-ffi-4 = cosmos_world_get_shared_arena_segment_* —— 超过 1 GiB 的分段映射(段数 / 地址 / 大小 / 逻辑起点 / 体基址 / 体容量 / 句柄基址 / 句柄容量);cosmos_world_get_shared_arena_rejected_commands 读回累计拒收命令数。
+batch-field-active-events = collider 上启用的 ActiveEvents 位掩码
+batch-field-active-hooks = collider 上启用的 ActiveHooks 位掩码
+replay-row-events = v2+ 帧尾：event_count，然后每事件 5 槽（kind、colliderA、colliderB、force、maxForce）。
+replay-row-scopes = 帧作用域段：scope_count，然后每个作用域 16 槽（id、父帧、父帧相对原点、四元数、角速度、扇区元数据）。
+replay-row-attaches = 入帧绑定段：attach_count，然后每个刚体 8 槽（handle、帧 id、权威的入帧位置与速度）。
+replay-row-domains = 宇宙域段（仅 v5）：domain_count，然后每个域 27 槽（帧 id、边指数、有无索引标志、96 字节索引的 24 个半字）。
+changelog-c8-title = 可加载 GPU 栈（f64）
+changelog-c8-desc = 运行时加载的后端共用一套 f64 契约（mps-gpu-abi v2）：Vulkan 在进程内把 WGSL 编译为 SPIR-V，Ascend NPU 经 CANN 以三个 f32 limb 模拟 f64，由 mps-gpu 调度到可用后端。缺少 shaderFloat64 的适配器会被拒绝，绝不退回 f32。

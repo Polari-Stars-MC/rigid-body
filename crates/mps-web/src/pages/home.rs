@@ -160,8 +160,6 @@ pub fn Home() -> Element {
 
                     // Chapter order follows the sidebar groups (see `layouts::NAV`).
                     Quickstart {}
-                    Recipes {}
-                    Examples {}
                     Architecture {}
                     Gravity {}
                     Integrators {}
@@ -187,6 +185,8 @@ pub fn Home() -> Element {
                     CosmosFlight {}
                     CosmosArena {}
                     Moons {}
+                    Recipes {}
+                    Examples {}
                     SolarTutorial {}
                     RocketTutorial {}
                     SpectrumTutorial {}

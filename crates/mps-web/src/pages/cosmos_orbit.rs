@@ -30,6 +30,7 @@ pub fn CosmosOrbit() -> Element {
                     li { { t!("co-fn-3") } }
                     li { { t!("co-fn-4") } }
                     li { { t!("co-fn-5") } }
+                    li { { t!("co-fn-6") } }
                 }
             }
 
