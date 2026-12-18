@@ -2,6 +2,12 @@
 
 # Locked:
 
+# Maps
+
+- [agent-map.md](agent-map.md) — crate-first index; one page per crate under `agent-map/`
+- [agent-map-zh.md](agent-map-zh.md) — 中文版索引；同样的结构，一个 crate 一页（`agent-map-zh/`）
+- [AGENTS-zh.md](../AGENTS-zh.md) — AGENTS.md 的中文译本（非入口；规则冲突时以原文为准）
+
 # Plans
 
 - [POA.md](POA.md) — ideas and the live plan queue

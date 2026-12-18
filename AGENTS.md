@@ -7,6 +7,10 @@
 - This file is the only agent entry point to this repo. Agents must read it fully before changing code.
 - Only humans may modify this file.
 - Inject this file as a prompt; do not compress it. If a prompt already exists, merge this file in fully and give it highest priority.
+- Before exploring the tree, read `devlog/agent-map.md`: it indexes one page per crate, and only the
+  page your task needs has to be opened. Chinese: `devlog/agent-map-zh.md`.
+- `AGENTS-zh.md` is a Chinese translation of this file for human readers. It is not an entry point;
+  this file wins on any disagreement, and it changes first.
 
 ---
 
@@ -24,6 +28,12 @@ The project has the following structure:
 3.Space world crate: mps-cosmos
 4.JNI export crate: mps-jni
 
+There are 18 workspace members: the four layers above plus the shared-memory data plane
+(`mps-arena`, `mps-mode-abi`, `mps-unsafe`), the second host cdylib (`mps-ffm`), the test mirror
+(`mps-test`), the documentation site (`mps-web`), the loadable GPU stack (`mps-gpu-abi`,
+`mps-gpu`, `mps-vulkan`, `mps-cann`, `mps-emu64`) and tooling (`xtask`, `mps-build-common`,
+`mps-bindgen-macro`).
+
 ---
 
 ## Writing Rules
@@ -33,8 +43,8 @@ The project has the following structure:
 - New submodules must add a mirror file and a `pub mod` entry in the correct block.
 - Every `extern "C"` must be wrapped with `ffi_guard`.
 - Do not change published C ABI names/parameters; any change requires asking a human.
-- Do not hand-edit generated artifacts (`include/*.h`, `metrics.rs`).
-- After changing the test count, run `dump-metrics` and commit.
+- Do not hand-edit generated artifacts (`include/*.h`, `metrics.rs`, the README scale tables, the generated Java classes).
+- After changing the test count, run `dump-metrics` and `readme-metrics`, and commit the generated files.
 
 ### 2.Recommended
 > These rules are for reference; submissions that seriously violate them may be rejected.
@@ -63,6 +73,9 @@ The project has the following structure:
 - `rapier/` is a separate project.
 - `mps-formula` must not use `rapier` / handles / arena.
 - Panics must unwind (`ffi_guard` depends on it).
+- "Done" is one command: `cargo run -p xtask -- verify` — 12 steps, one exit code. `--list` prints them.
+- Never run `cargo fmt --all`: it reflows the vendored `rapier/` fork against its own baseline. The
+  gate formats the workspace members only.
 
 ---
 
@@ -90,7 +103,7 @@ The project has the following structure:
 - .github/
 - crates/
 - rapier/
-- All existing files, except `AGENTS.md`.
+- All existing files, except `AGENTS.md` and `AGENTS-zh.md` (both are human-only).
 
 ### Do not write any file formats other than those in the list below.
 
