@@ -73,6 +73,7 @@ use crate::pages::cosmos_orbit::CosmosOrbit;
 use crate::pages::cosmos_world::CosmosWorld;
 use crate::pages::debug_replay::DebugReplay;
 use crate::pages::disasters::Disasters;
+use crate::pages::examples::Examples;
 use crate::pages::events::Events;
 use crate::pages::ffm::Ffm;
 use crate::pages::force_queue::ForceQueue;
@@ -82,8 +83,12 @@ use crate::pages::integrators::Integrators;
 use crate::pages::jni::Jni;
 use crate::pages::moons::Moons;
 use crate::pages::quickstart::Quickstart;
+use crate::pages::recipes::Recipes;
+use crate::pages::rocket_tutorial::RocketTutorial;
 use crate::pages::sensor_zone::SensorZone;
 use crate::pages::soft_body::SoftBody;
+use crate::pages::solar_tutorial::SolarTutorial;
+use crate::pages::spectrum_tutorial::SpectrumTutorial;
 use crate::pages::vehicle_controller::VehicleController;
 use crate::pages::volcano::Volcano;
 use crate::pages::voxel::Voxel;
@@ -155,6 +160,8 @@ pub fn Home() -> Element {
 
                     // Chapter order follows the sidebar groups (see `layouts::NAV`).
                     Quickstart {}
+                    Recipes {}
+                    Examples {}
                     Architecture {}
                     Gravity {}
                     Integrators {}
@@ -180,6 +187,9 @@ pub fn Home() -> Element {
                     CosmosFlight {}
                     CosmosArena {}
                     Moons {}
+                    SolarTutorial {}
+                    RocketTutorial {}
+                    SpectrumTutorial {}
                     DebugReplay {}
                     Jni {}
                     Ffm {}

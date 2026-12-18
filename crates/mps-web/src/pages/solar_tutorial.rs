@@ -1,0 +1,637 @@
+use dioxus::prelude::*;
+use dioxus_i18n::t;
+
+const SOL_S1_C3: &str = r##"public static native long cosmosWorldCreate(double dt, int solverIterations, int ccdSubsteps,
+        int orbitIntegration, int verletSubsteps, double nBodySofteningSq);
+public static native void cosmosWorldDestroy(long world);
+public static native int cosmosWorldStep(long world, double dt);
+public static native boolean cosmosWorldSetCentralBody(long world, int celestialId);
+public static native int cosmosWorldAddCelestial(long world, int celestialId, int maxShDegree);
+public static native int cosmosWorldAddMoon(long world, int moonIndex);
+public static native long cosmosSatelliteBuilder(double mass, double px, double py, double pz,
+        double vx, double vy, double vz, double radius);
+public static native long cosmosWorldInsertBody(long world, long builder);
+public static native int cosmosBodyTranslationOut(long world, long body, long outTranslation);
+public static native int cosmosBodyLinvelOut(long world, long body, long outVelocity);
+public static native boolean cosmosWorldAddNBody(long world, long body, double mass);
+public static native double cosmosHillRadiusFor(long world, long body, double semiMajorAxis, double eccentricity);
+public static native int abiLastErrorCode();"##;
+const SOL_S2_C3: &str = r##"final double GM_SUN = 1.32712440018e20;          // m^3/s^2
+double[][] planets = {                            // a (m), e, mass (kg), radius (m)
+    {5.7909e10, 0.2056, 3.301e23, 2.44e6},        // Mercury
+    {1.08209e11, 0.0068, 4.867e24, 6.05e6},       // Venus
+    {1.49598e11, 0.0167, 5.972e24, 6.37e6},       // Earth
+    {2.27939e11, 0.0934, 6.417e23, 3.39e6},       // Mars
+    {7.7857e11, 0.0489, 1.898e27, 7.00e7},        // Jupiter
+    {1.43353e12, 0.0565, 5.683e26, 5.82e7},       // Saturn
+    {2.87246e12, 0.0457, 8.681e25, 2.54e7},       // Uranus
+    {4.49506e12, 0.0113, 1.024e26, 2.46e7},       // Neptune
+};
+
+long world = cosmosWorldCreate(10.0, 8, 1, 2 /* Yoshida4 */, 1, 0.0);
+cosmosWorldSetCentralBody(world, 0);
+cosmosWorldAddCelestial(world, 0, 0);
+
+long[] bodies = new long[planets.length];
+for (int i = 0; i < planets.length; i++) {
+    double a = planets[i][0], e = planets[i][1];
+    double rp = a * (1.0 - e);                      // perihelion distance
+    double vp = Math.sqrt(GM_SUN * (1.0 + e) / rp); // perihelion speed
+    bodies[i] = cosmosWorldInsertBody(world, cosmosSatelliteBuilder(
+            planets[i][2], rp, 0, 0, 0, vp, 0, planets[i][3]));
+}
+
+long advancedMs = 0;
+for (int s = 0; s < 8640; s++) {                    // one day = 86400 s / 10 s
+    int r = cosmosWorldStep(world, 10.0);
+    if (r < 0) {                                    // skipped: ask the error slot
+        System.out.println("skipped: " + r + " err=" + abiLastErrorCode());
+        break;
+    }
+    advancedMs += r;                                // success reports milliseconds
+}
+System.out.printf("advanced %.2f hours%n", advancedMs / 3.6e6);
+
+String[] names = {"Mercury", "Venus", "Earth", "Mars", "Jupiter", "Saturn", "Uranus", "Neptune"};
+try (Arena arena = Arena.ofConfined()) {
+    MemorySegment p = arena.allocate(24);           // Vec3
+    for (int i = 0; i < bodies.length; i++) {
+        cosmosBodyTranslationOut(world, bodies[i], p.address());
+        double x = p.get(ValueLayout.JAVA_DOUBLE, 0);
+        double y = p.get(ValueLayout.JAVA_DOUBLE, 8);
+        System.out.printf("%-8s longitude %6.2f deg   r = %.3e m%n",
+                names[i], Math.toDegrees(Math.atan2(y, x)), Math.hypot(x, y));
+    }
+}
+cosmosWorldDestroy(world);"##;
+const SOL_S3_C3: &str = r##"final double GM_EARTH = 3.986004418e14;             // m^3/s^2
+
+long world = cosmosWorldCreate(10.0, 8, 1, 2 /* Yoshida4 */, 1, 0.0);
+cosmosWorldSetCentralBody(world, 3);                // Earth at the origin
+cosmosWorldAddCelestial(world, 3, 4);               // Earth's field, degree 4
+if (cosmosWorldAddMoon(world, 0) < 0)               // the Moon as a gravity source
+    throw new IllegalStateException("moon source: " + abiLastErrorCode());
+
+long moon = cosmosWorldInsertBody(world, cosmosSatelliteBuilder(
+        7.342e22, 3.844e8, 0, 0, 0, 1022.0, 0, 1.7374e6));   // 384 400 km, 1.022 km/s
+long geo = cosmosWorldInsertBody(world, cosmosSatelliteBuilder(
+        1000.0, 4.2164e7, 0, 0, 0, 3074.7, 0, 10.0));        // 42 164 km, 3.0747 km/s
+
+for (int s = 0; s < 8640; s++) {                    // one day
+    if (cosmosWorldStep(world, 10.0) < 0) { System.out.println("skipped"); break; }
+}
+
+try (Arena arena = Arena.ofConfined()) {
+    MemorySegment p = arena.allocate(24);
+    cosmosBodyTranslationOut(world, moon, p.address());
+    double mx = p.get(ValueLayout.JAVA_DOUBLE, 0);
+    double my = p.get(ValueLayout.JAVA_DOUBLE, 8);
+    System.out.printf("moon r = %.4e m, phase %6.2f deg%n",
+            Math.hypot(mx, my), Math.toDegrees(Math.atan2(my, mx)));
+
+    // Same formula, mass ratios five orders of magnitude apart
+    System.out.printf("moon   Hill = %.3e m%n", cosmosHillRadiusFor(world, moon, 3.844e8, 0.0549));
+    System.out.printf("GEO    Hill = %.3e m%n", cosmosHillRadiusFor(world, geo, 4.2164e7, 0.0));
+}
+cosmosWorldDestroy(world);"##;
+const SOL_S4_C3: &str = r##"final double G = 6.6743e-11, M_SUN = 1.98892e30, AU = 1.495978707e11;
+
+double d = 0.2 * AU, r = d / 2.0;
+double vStar = Math.sqrt(G * M_SUN / (2.0 * d));          // 47.1 km/s
+
+long world = cosmosWorldCreate(10.0, 8, 1, 2 /* Yoshida4 */, 1, (5.0e9) * (5.0e9));
+long starA = cosmosWorldInsertBody(world, cosmosSatelliteBuilder(
+        M_SUN, -r, 0, 0, 0, -vStar, 0, 7.0e8));
+long starB = cosmosWorldInsertBody(world, cosmosSatelliteBuilder(
+        M_SUN,  r, 0, 0, 0,  vStar, 0, 7.0e8));
+cosmosWorldAddNBody(world, starA, M_SUN);                  // pairwise attraction: one missing and it is not a binary
+cosmosWorldAddNBody(world, starB, M_SUN);
+
+// P-type planet: 1 AU, orbiting the barycentre as one 2 M_sun star
+double rp = 1.0 * AU, vp = Math.sqrt(G * 2.0 * M_SUN / rp);
+long planet = cosmosWorldInsertBody(world, cosmosSatelliteBuilder(
+        3.0e24, rp, 0, 0, 0, vp, 0, 7.0e7));
+
+// Slingshot: aim where starB will be after tEnc, plus a 4e9 m impact parameter
+double tEnc = 2.0e5;                                       // about 2.3 days
+double theta = vStar * tEnc / r;                           // angle the star sweeps
+double bx = r * Math.cos(theta), by = r * Math.sin(theta);
+double sx = bx + 3.0e10, sy = by - 3.0e10;                 // launch point
+double ax = bx + 4.0e9,  ay = by + 4.0e9;                  // aim point
+long probe = cosmosWorldInsertBody(world, cosmosSatelliteBuilder(
+        1000.0, sx, sy, 0, (ax - sx) / tEnc, (ay - sy) / tEnc, 0, 10.0));
+
+try (Arena arena = Arena.ofConfined()) {
+    MemorySegment v = arena.allocate(24), p = arena.allocate(24);
+    cosmosBodyLinvelOut(world, probe, v.address());
+    double v0 = Math.hypot(v.get(ValueLayout.JAVA_DOUBLE, 0), v.get(ValueLayout.JAVA_DOUBLE, 8));
+
+    for (int s = 0; s < 20000; s++) {                      // 2e5 s, 10 s per step
+        if (cosmosWorldStep(world, 10.0) < 0) break;
+    }
+
+    cosmosBodyLinvelOut(world, probe, v.address());
+    double v1 = Math.hypot(v.get(ValueLayout.JAVA_DOUBLE, 0), v.get(ValueLayout.JAVA_DOUBLE, 8));
+
+    cosmosBodyTranslationOut(world, starA, p.address());
+    double ax2 = p.get(ValueLayout.JAVA_DOUBLE, 0), ay2 = p.get(ValueLayout.JAVA_DOUBLE, 8);
+    cosmosBodyTranslationOut(world, starB, p.address());
+    double bx2 = p.get(ValueLayout.JAVA_DOUBLE, 0), by2 = p.get(ValueLayout.JAVA_DOUBLE, 8);
+
+    System.out.printf("probe %.1f -> %.1f km/s (%+.1f%%)%n",
+            v0 / 1e3, v1 / 1e3, (v1 / v0 - 1.0) * 100.0);
+    System.out.printf("binary separation %.4f AU (started at %.4f AU)%n",
+            Math.hypot(bx2 - ax2, by2 - ay2) / AU, d / AU);
+}
+cosmosWorldDestroy(world);"##;
+const SOL_S5_C3: &str = r##"final double G = 6.6743e-11, M_SUN = 1.98892e30, AU = 1.495978707e11;
+
+// inner binary: 0.2 AU, 1 M_sun + 1 M_sun
+double dIn = 0.2 * AU, rIn = dIn / 2.0;
+double vIn = Math.sqrt(G * M_SUN / (2.0 * dIn));
+
+// outer: a third 1 M_sun star at 5 AU; the whole system orbits the barycentre with zero net momentum
+double dOut = 5.0 * AU, mTot = 3.0 * M_SUN;
+double vRel = Math.sqrt(G * mTot / dOut);
+double vAB = vRel * (M_SUN / mTot);            // the AB pair (2M) moves slower
+double vC  = vRel * (2.0 * M_SUN / mTot);
+double ab0 = -dOut * (M_SUN / mTot);           // where the AB barycentre sits
+double c0  =  dOut * (2.0 * M_SUN / mTot);     // where C sits
+
+long world = cosmosWorldCreate(10.0, 8, 1, 2 /* Yoshida4 */, 1, (5.0e9) * (5.0e9));
+long starA = cosmosWorldInsertBody(world, cosmosSatelliteBuilder(
+        M_SUN, ab0 - rIn, 0, 0, 0, vAB - vIn, 0, 7.0e8));
+long starB = cosmosWorldInsertBody(world, cosmosSatelliteBuilder(
+        M_SUN, ab0 + rIn, 0, 0, 0, vAB + vIn, 0, 7.0e8));
+long starC = cosmosWorldInsertBody(world, cosmosSatelliteBuilder(
+        M_SUN, c0, 0, 0, 0, vC, 0, 7.0e8));
+cosmosWorldAddNBody(world, starA, M_SUN);
+cosmosWorldAddNBody(world, starB, M_SUN);
+cosmosWorldAddNBody(world, starC, M_SUN);       // without this one the third star is decoration
+
+// Slingshot: the outer star is slow, so aim at its position 1.6e5 s out plus a 3.5e9 m offset
+double tEnc = 1.6e5;
+double cx = c0, cy = vC * tEnc;
+double sx = cx + 3.0e10, sy = cy - 3.0e10;
+double ax = cx + 3.5e9,  ay = cy + 3.5e9;
+long probe = cosmosWorldInsertBody(world, cosmosSatelliteBuilder(
+        1000.0, sx, sy, 0, (ax - sx) / tEnc, (ay - sy) / tEnc, 0, 10.0));
+
+for (int s = 0; s < 16000; s++) {
+    if (cosmosWorldStep(world, 10.0) < 0) break;
+}
+cosmosWorldDestroy(world);"##;
+const SOL_S6_C3: &str = r##"// CosmosBeltSpec is a 112-byte repr(C) record: parent@0, mu@8, a_min@16, a_max@24,
+// e_min@32, e_max@40, inc_min@48, inc_max@56, phase_min@64, phase_max@72,
+// radius_min@80, radius_max@88, count@96, seed@104
+public static native int cosmosBeltValidate(long spec);
+public static native int cosmosBeltParticle(long spec, long index, long outParticle);
+public static native int cosmosBeltParticlesNear(long spec, int frame, double x, double y, double z,
+        double radius, int budget, long outParticles, int capacity, long outWritten);
+
+final double G = 6.6743e-11, M_SUN = 1.98892e30, AU = 1.495978707e11;
+
+long world = cosmosWorldCreate(10.0, 8, 1, 2 /* Yoshida4 */, 1, 0.0);
+int root = cosmosFrameAddRoot(world);                      // the frame the belt hangs under
+
+try (Arena arena = Arena.ofConfined()) {
+    MemorySegment spec = arena.allocate(112, 8);           // CosmosBeltSpec
+    spec.set(ValueLayout.JAVA_INT, 0, root);               // parent
+    spec.set(ValueLayout.JAVA_DOUBLE, 8, G * M_SUN);       // mu: the Sun
+    spec.set(ValueLayout.JAVA_DOUBLE, 16, 2.2 * AU);       // a_min: inner edge of the main belt
+    spec.set(ValueLayout.JAVA_DOUBLE, 24, 3.3 * AU);       // a_max
+    spec.set(ValueLayout.JAVA_DOUBLE, 32, 0.0);            // e_min
+    spec.set(ValueLayout.JAVA_DOUBLE, 40, 0.2);            // e_max
+    spec.set(ValueLayout.JAVA_DOUBLE, 48, 0.0);            // inc_min
+    spec.set(ValueLayout.JAVA_DOUBLE, 56, 0.2);            // inc_max
+    spec.set(ValueLayout.JAVA_DOUBLE, 64, 0.0);            // phase_min
+    spec.set(ValueLayout.JAVA_DOUBLE, 72, 2 * Math.PI);    // phase_max
+    spec.set(ValueLayout.JAVA_DOUBLE, 80, 1.0e3);          // radius_min
+    spec.set(ValueLayout.JAVA_DOUBLE, 88, 5.0e5);          // radius_max
+    spec.set(ValueLayout.JAVA_LONG, 96, 100_000L);         // count: the nominal population
+    spec.set(ValueLayout.JAVA_LONG, 104, 42L);             // seed: change it for another belt
+
+    if (cosmosBeltValidate(spec.address()) != 0)
+        throw new IllegalStateException("belt spec rejected: " + abiLastErrorCode());
+
+    // Derive body 7: its position is in the belt's parent frame, its radius in range
+    MemorySegment p = arena.allocate(40, 8);               // CosmosBeltParticle
+    cosmosBeltParticle(spec.address(), 7, p.address());
+    System.out.printf("body 7: frame=%d  (%.3e, %.3e, %.3e) m, R=%.0f m%n",
+            p.get(ValueLayout.JAVA_INT, 0),
+            p.get(ValueLayout.JAVA_DOUBLE, 8),
+            p.get(ValueLayout.JAVA_DOUBLE, 16),
+            p.get(ValueLayout.JAVA_DOUBLE, 24),
+            p.get(ValueLayout.JAVA_DOUBLE, 32));
+
+    // Near-field sample for rendering: the cost is the budget, not the population
+    MemorySegment hits = arena.allocate(40L * 64, 8);
+    MemorySegment written = arena.allocate(4);
+    int status = cosmosBeltParticlesNear(spec.address(), root,
+            2.7 * AU, 0.0, 0.0, 10.0 * AU, 20_000,
+            hits.address(), 64, written.address());
+    System.out.printf("%d hits (status=%d%s)%n",
+            written.get(ValueLayout.JAVA_INT, 0), status,
+            status != 0 ? ", truncated by capacity" : "");
+}
+cosmosWorldDestroy(world);"##;
+const SOL_S7_C3: &str = r##"final double G = 6.6743e-11, M_SUN = 1.98892e30, AU = 1.495978707e11;
+
+// Compact hierarchical triple: 0.05 AU inner binary, 0.3 AU outer star (placed as in demo four)
+double dIn = 0.05 * AU, rIn = dIn / 2.0;
+double vIn = Math.sqrt(G * M_SUN / (2.0 * dIn));
+double dOut = 0.3 * AU, mTot = 3.0 * M_SUN;
+double vRel = Math.sqrt(G * mTot / dOut);
+double vAB = vRel * (M_SUN / mTot), vC = vRel * (2.0 * M_SUN / mTot);
+double ab0 = -dOut * (M_SUN / mTot), c0 = dOut * (2.0 * M_SUN / mTot);
+
+long world = cosmosWorldCreate(10.0, 8, 1, 2 /* Yoshida4 */, 1, (2.0e9) * (2.0e9));
+long starA = cosmosWorldInsertBody(world, cosmosSatelliteBuilder(
+        M_SUN, ab0 - rIn, 0, 0, 0, vAB - vIn, 0, 7.0e8));
+long starB = cosmosWorldInsertBody(world, cosmosSatelliteBuilder(
+        M_SUN, ab0 + rIn, 0, 0, 0, vAB + vIn, 0, 7.0e8));
+long starC = cosmosWorldInsertBody(world, cosmosSatelliteBuilder(
+        M_SUN, c0, 0, 0, 0, vC, 0, 7.0e8));
+cosmosWorldAddNBody(world, starA, M_SUN);
+cosmosWorldAddNBody(world, starB, M_SUN);
+cosmosWorldAddNBody(world, starC, M_SUN);
+
+// The probe: 3e10 m outside the outer star, along -x, with an 8e9 m offset in y
+long probe = cosmosWorldInsertBody(world, cosmosSatelliteBuilder(
+        1000.0, c0 + 3.0e10, 8.0e9, 0, -2.0e5, 0, 0, 10.0));
+
+try (Arena arena = Arena.ofConfined()) {
+    MemorySegment p = arena.allocate(24), v = arena.allocate(24);
+    cosmosBodyLinvelOut(world, probe, v.address());
+    double v0 = Math.hypot(v.get(ValueLayout.JAVA_DOUBLE, 0), v.get(ValueLayout.JAVA_DOUBLE, 8));
+
+    double minC = Double.POSITIVE_INFINITY, minAB = Double.POSITIVE_INFINITY;
+    for (int s = 0; s < 30000; s++) {                      // 3e5 s, 10 s per step
+        if (cosmosWorldStep(world, 10.0) < 0) break;
+
+        cosmosBodyTranslationOut(world, probe, p.address());
+        double px = p.get(ValueLayout.JAVA_DOUBLE, 0), py = p.get(ValueLayout.JAVA_DOUBLE, 8);
+        cosmosBodyTranslationOut(world, starC, p.address());
+        minC = Math.min(minC, Math.hypot(px - p.get(ValueLayout.JAVA_DOUBLE, 0),
+                                         py - p.get(ValueLayout.JAVA_DOUBLE, 8)));
+
+        cosmosBodyTranslationOut(world, starA, p.address());
+        double ax = p.get(ValueLayout.JAVA_DOUBLE, 0), ay = p.get(ValueLayout.JAVA_DOUBLE, 8);
+        cosmosBodyTranslationOut(world, starB, p.address());
+        double bx = p.get(ValueLayout.JAVA_DOUBLE, 0), by = p.get(ValueLayout.JAVA_DOUBLE, 8);
+        minAB = Math.min(minAB, Math.hypot(px - (ax + bx) / 2.0, py - (ay + by) / 2.0));
+    }
+
+    cosmosBodyLinvelOut(world, probe, v.address());
+    double v1 = Math.hypot(v.get(ValueLayout.JAVA_DOUBLE, 0), v.get(ValueLayout.JAVA_DOUBLE, 8));
+
+    System.out.printf("outer star pass %.2e m; then inner pair %.2e m%n", minC, minAB);
+    System.out.printf("speed %.1f -> %.1f km/s (%+.0f%%)%n", v0 / 1e3, v1 / 1e3, (v1 / v0 - 1.0) * 100.0);
+}
+cosmosWorldDestroy(world);"##;
+const SOL_S8_C3: &str = r##"// The correct circular speed for n equal stars on a ring
+static double ringSpeed(int n, double radius) {
+    double sum = 0.0;
+    for (int k = 1; k < n; k++) sum += 1.0 / Math.sin(Math.PI * k / n);
+    return Math.sqrt(6.6743e-11 * 1.98892e30 * sum / (4.0 * radius));
+}
+
+// Run `crossings` crossing times and return the worst relative radius deviation
+static double preview(int n, double radius, double crossings) {
+    final double M_SUN = 1.98892e30;
+    long world = cosmosWorldCreate(10.0, 8, 1, 2 /* Yoshida4 */, 1, (5.0e8) * (5.0e8));
+    double v = ringSpeed(n, radius);
+
+    long[] stars = new long[n];
+    for (int i = 0; i < n; i++) {
+        double th = 2.0 * Math.PI * i / n;
+        stars[i] = cosmosWorldInsertBody(world, cosmosSatelliteBuilder(
+                M_SUN, radius * Math.cos(th), radius * Math.sin(th), 0,
+                -v * Math.sin(th), v * Math.cos(th), 0, 7.0e8));
+    }
+    for (long s : stars) cosmosWorldAddNBody(world, s, M_SUN);
+
+    double tCross = Math.sqrt(radius * radius * radius / (6.6743e-11 * n * M_SUN));
+    int steps = (int) (crossings * tCross / 10.0);
+    double worst = 0.0;
+
+    try (Arena arena = Arena.ofConfined()) {
+        MemorySegment p = arena.allocate(24);
+        for (int s = 0; s < steps; s++) {
+            if (cosmosWorldStep(world, 10.0) < 0) break;
+            if (s % 50 != 0) continue;
+            for (long star : stars) {
+                cosmosBodyTranslationOut(world, star, p.address());
+                double r = Math.hypot(p.get(ValueLayout.JAVA_DOUBLE, 0),
+                                      p.get(ValueLayout.JAVA_DOUBLE, 8));
+                worst = Math.max(worst, Math.abs(r - radius) / radius);
+            }
+        }
+    }
+    cosmosWorldDestroy(world);
+    return worst;
+}
+
+// Preview three configurations
+double radius = 0.02 * 1.495978707e11;
+System.out.printf("N=2 %.1f%%   N=3 %.1f%%   N=5 %.1f%%%n",
+        preview(2, radius, 6) * 100.0,
+        preview(3, radius, 6) * 100.0,
+        preview(5, radius, 6) * 100.0);"##;
+const SOL_S9_C5: &str = r##"final double G = 6.6743e-11, M_SUN = 1.98892e30, AU = 1.495978707e11;
+final int N_SUNS = 10;
+final double RING_R = 0.05 * AU, PLANET_R = 0.3 * AU, PLANET_MASS = 5.972e24;
+
+// The correct ring speed: the centre's pull plus the ring neighbours'
+static double ringSpeed(int ring, double radius) {
+    double sum = 0.0;
+    for (int k = 1; k < ring; k++) sum += 1.0 / Math.sin(Math.PI * k / ring);
+    double central = 6.6743e-11 * 1.98892e30 / radius;
+    double neighbours = 6.6743e-11 * 1.98892e30 / (4.0 * radius) * sum;
+    return Math.sqrt(central + neighbours);
+}
+
+static long sun(long world, double mass, double px, double py, double pz,
+                double vx, double vy, double vz) {
+    long b = cosmosWorldInsertBody(world,
+            cosmosSatelliteBuilder(mass, px, py, pz, vx, vy, vz, 7.0e8));
+    cosmosWorldAddNBody(world, b, mass);           // every sun needs its n-body mass
+    return b;
+}
+
+// ── Phase one: ten suns ──
+long w1 = cosmosWorldCreate(10.0, 1 /* solver */, 0 /* ccd */, 2 /* Yoshida4 */, 1, (2.0e9) * (2.0e9));
+sun(w1, M_SUN, 0, 0, 0, 0, 0, 0);                  // the sun at the barycentre
+double vRing = ringSpeed(N_SUNS - 1, RING_R);
+for (int i = 0; i < N_SUNS - 1; i++) {
+    double th = 2.0 * Math.PI * i / (N_SUNS - 1);
+    sun(w1, M_SUN, RING_R * Math.cos(th), RING_R * Math.sin(th), 0,
+            -vRing * Math.sin(th), vRing * Math.cos(th), 0);
+}
+double v10 = Math.sqrt(G * N_SUNS * M_SUN / PLANET_R);   // 172 km/s
+long planet = cosmosWorldInsertBody(w1, cosmosSatelliteBuilder(
+        PLANET_MASS, PLANET_R, 0, 0, 0, v10, 0, 7.0e7));
+
+for (int s = 0; s < 5000; s++) cosmosWorldStep(w1, 10.0);   // 5e4 s
+double[] state = readState(w1, planet);                     // {x, y, z, vx, vy, vz}
+cosmosWorldDestroy(w1);
+
+// ── The nine arrows: carry the state into a world that only has one sun ──
+long w2 = cosmosWorldCreate(10.0, 1, 0, 2, 1, (2.0e9) * (2.0e9));
+sun(w2, M_SUN, 0, 0, 0, 0, 0, 0);
+long survivor = cosmosWorldInsertBody(w2, cosmosSatelliteBuilder(PLANET_MASS,
+        state[0], state[1], state[2], state[3], state[4], state[5], 7.0e7));
+
+double r0 = Math.hypot(state[0], state[1]);
+double v0 = Math.hypot(state[3], state[4]);
+System.out.printf("after the arrows: v = %.1f km/s, escape = %.1f km/s (%.2fx)%n",
+        v0 / 1e3, Math.sqrt(2 * G * M_SUN / r0) / 1e3, v0 / Math.sqrt(2 * G * M_SUN / r0));
+
+for (int s = 0; s < 5000; s++) cosmosWorldStep(w2, 10.0);
+double[] drifting = readState(w2, survivor);
+System.out.printf("after 5e4 s: radius %.4e -> %.4e m (leaving)%n",
+        r0, Math.hypot(drifting[0], drifting[1]));
+cosmosWorldDestroy(w2);
+
+// ── Phase three: the disc (or one more arrow) takes the excess energy away ──
+long w3 = cosmosWorldCreate(10.0, 1, 0, 2, 1, (2.0e9) * (2.0e9));
+sun(w3, M_SUN, 0, 0, 0, 0, 0, 0);
+double r3 = Math.hypot(drifting[0], drifting[1]);
+double vCirc = Math.sqrt(G * M_SUN / r3);
+double k = vCirc / Math.hypot(drifting[3], drifting[4]);   // ~0.314
+long settled = cosmosWorldInsertBody(w3, cosmosSatelliteBuilder(PLANET_MASS,
+        drifting[0], drifting[1], drifting[2],
+        drifting[3] * k, drifting[4] * k, drifting[5] * k, 7.0e7));
+
+for (int s = 0; s < 5000; s++) cosmosWorldStep(w3, 10.0);
+double[] after = readState(w3, settled);
+System.out.printf("phase three: radius %.4e -> %.4e m, period %.1f days (Kepler at 0.3 AU ~ 61)%n",
+        r3, Math.hypot(after[0], after[1]), 2 * Math.PI * r3 / vCirc / 86400.0);
+cosmosWorldDestroy(w3);"##;
+
+/// Eight solar-system simulations — migrated from the README.
+///
+/// Prose lives in `i18n/locales/*.ftl`; code lives in the constants above so a
+/// snippet can never be mangled by the i18n pipeline.
+pub fn SolarTutorial() -> Element {
+    rsx! {
+        section { id: "sec-tutorial-solar", class: "doc-section",
+
+        div { class: "page-head",
+            div {
+                div { class: "page-tag", { t!("sol-tag") } }
+                h1 { class: "page-title", { t!("sol-title") } }
+                p { class: "page-desc", { t!("sol-desc") } }
+            }
+            div { class: "page-index", "T·1" }
+        }
+
+            div { class: "section-card",
+                p { class: "p-lead", { t!("sol-s1-p1") } }
+                p { class: "p-muted", { t!("sol-s1-p2") } }
+                div { class: "code-block",
+                    pre { code { { SOL_S1_C3 } } }
+                }
+            }
+
+            div { class: "section-divider",
+                h2 { class: "section-heading", { t!("sol-s2-title") } }
+                p { class: "p-lead", { t!("sol-s2-p1") } }
+                ol { class: "ol-plain",
+                    li { { t!("sol-s2-ol2-1") } }
+                    li { { t!("sol-s2-ol2-2") } }
+                    li { { t!("sol-s2-ol2-3") } }
+                    li { { t!("sol-s2-ol2-4") } }
+                }
+                div { class: "code-block",
+                    pre { code { { SOL_S2_C3 } } }
+                }
+                p { class: "p-muted", { t!("sol-s2-p4") } }
+                p { class: "p-muted", { t!("sol-s2-p5") } }
+            }
+
+            div { class: "section-divider",
+                h2 { class: "section-heading", { t!("sol-s3-title") } }
+                p { class: "p-lead", { t!("sol-s3-p1") } }
+                ol { class: "ol-plain",
+                    li { { t!("sol-s3-ol2-1") } }
+                    li { { t!("sol-s3-ol2-2") } }
+                    li { { t!("sol-s3-ol2-3") } }
+                    li { { t!("sol-s3-ol2-4") } }
+                }
+                div { class: "code-block",
+                    pre { code { { SOL_S3_C3 } } }
+                }
+                p { class: "p-muted", { t!("sol-s3-p4") } }
+                p { class: "p-muted", { t!("sol-s3-p5") } }
+            }
+
+            div { class: "section-divider",
+                h2 { class: "section-heading", { t!("sol-s4-title") } }
+                p { class: "p-lead", { t!("sol-s4-p1") } }
+                ol { class: "ol-plain",
+                    li { { t!("sol-s4-ol2-1") } }
+                    li { { t!("sol-s4-ol2-2") } }
+                    li { { t!("sol-s4-ol2-3") } }
+                    li { { t!("sol-s4-ol2-4") } }
+                    li { { t!("sol-s4-ol2-5") } }
+                }
+                div { class: "code-block",
+                    pre { code { { SOL_S4_C3 } } }
+                }
+                p { class: "p-muted", { t!("sol-s4-p4") } }
+                p { class: "p-muted", { t!("sol-s4-p5") } }
+            }
+
+            div { class: "section-divider",
+                h2 { class: "section-heading", { t!("sol-s5-title") } }
+                p { class: "p-lead", { t!("sol-s5-p1") } }
+                ol { class: "ol-plain",
+                    li { { t!("sol-s5-ol2-1") } }
+                    li { { t!("sol-s5-ol2-2") } }
+                    li { { t!("sol-s5-ol2-3") } }
+                    li { { t!("sol-s5-ol2-4") } }
+                }
+                div { class: "code-block",
+                    pre { code { { SOL_S5_C3 } } }
+                }
+                p { class: "p-muted", { t!("sol-s5-p4") } }
+                p { class: "p-muted", { t!("sol-s5-p5") } }
+            }
+
+            div { class: "section-divider",
+                h2 { class: "section-heading", { t!("sol-s6-title") } }
+                p { class: "p-lead", { t!("sol-s6-p1") } }
+                ol { class: "ol-plain",
+                    li { { t!("sol-s6-ol2-1") } }
+                    li { { t!("sol-s6-ol2-2") } }
+                    li { { t!("sol-s6-ol2-3") } }
+                    li { { t!("sol-s6-ol2-4") } }
+                }
+                div { class: "code-block",
+                    pre { code { { SOL_S6_C3 } } }
+                }
+                p { class: "p-muted", { t!("sol-s6-p4") } }
+                p { class: "p-muted", { t!("sol-s6-p5") } }
+            }
+
+            div { class: "section-divider",
+                h2 { class: "section-heading", { t!("sol-s7-title") } }
+                p { class: "p-lead", { t!("sol-s7-p1") } }
+                ol { class: "ol-plain",
+                    li { { t!("sol-s7-ol2-1") } }
+                    li { { t!("sol-s7-ol2-2") } }
+                    li { { t!("sol-s7-ol2-3") } }
+                    li { { t!("sol-s7-ol2-4") } }
+                    li { { t!("sol-s7-ol2-5") } }
+                }
+                div { class: "code-block",
+                    pre { code { { SOL_S7_C3 } } }
+                }
+                p { class: "p-muted", { t!("sol-s7-p4") } }
+                p { class: "p-muted", { t!("sol-s7-p5") } }
+            }
+
+            div { class: "section-divider",
+                h2 { class: "section-heading", { t!("sol-s8-title") } }
+                p { class: "p-lead", { t!("sol-s8-p1") } }
+                ol { class: "ol-plain",
+                    li { { t!("sol-s8-ol2-1") } }
+                    li { { t!("sol-s8-ol2-2") } }
+                    li { { t!("sol-s8-ol2-3") } }
+                    li { { t!("sol-s8-ol2-4") } }
+                    li { { t!("sol-s8-ol2-5") } }
+                }
+                div { class: "code-block",
+                    pre { code { { SOL_S8_C3 } } }
+                }
+                p { class: "p-muted", { t!("sol-s8-p4") } }
+            }
+
+            div { class: "section-divider",
+                h2 { class: "section-heading", { t!("sol-s9-title") } }
+                p { class: "p-lead", { t!("sol-s9-p1") } }
+                p { class: "p-muted", { t!("sol-s9-p2") } }
+                p { class: "p-muted", { t!("sol-s9-p3") } }
+                ol { class: "ol-plain",
+                    li { { t!("sol-s9-ol4-1") } }
+                    li { { t!("sol-s9-ol4-2") } }
+                    li { { t!("sol-s9-ol4-3") } }
+                    li { { t!("sol-s9-ol4-4") } }
+                    li { { t!("sol-s9-ol4-5") } }
+                    li { { t!("sol-s9-ol4-6") } }
+                }
+                div { class: "code-block",
+                    pre { code { { SOL_S9_C5 } } }
+                }
+                p { class: "p-muted", { t!("sol-s9-p6") } }
+                p { class: "p-muted", { t!("sol-s9-p7") } }
+                h3 { class: "step-title", { t!("sol-s9-h4-8") } }
+                p { class: "p-muted", { t!("sol-s9-p9") } }
+                div { class: "table-wrap",
+                    table {
+                        thead { tr {
+                            th { { t!("sol-s9-t10-h1") } }
+                            th { { t!("sol-s9-t10-h2") } }
+                            th { { t!("sol-s9-t10-h3") } }
+                        } }
+                        tbody {
+                            tr {
+                                td { { t!("sol-s9-t10-r1c1") } }
+                                td { { t!("sol-s9-t10-r1c2") } }
+                                td { { t!("sol-s9-t10-r1c3") } }
+                            }
+                            tr {
+                                td { { t!("sol-s9-t10-r2c1") } }
+                                td { { t!("sol-s9-t10-r2c2") } }
+                                td { { t!("sol-s9-t10-r2c3") } }
+                            }
+                            tr {
+                                td { { t!("sol-s9-t10-r3c1") } }
+                                td { { t!("sol-s9-t10-r3c2") } }
+                                td { { t!("sol-s9-t10-r3c3") } }
+                            }
+                        }
+                    }
+                }
+                p { class: "p-muted", { t!("sol-s9-p11") } }
+                h3 { class: "step-title", { t!("sol-s9-h4-12") } }
+                p { class: "p-muted", { t!("sol-s9-p13") } }
+                div { class: "table-wrap",
+                    table {
+                        thead { tr {
+                            th { { t!("sol-s9-t14-h1") } }
+                            th { { t!("sol-s9-t14-h2") } }
+                            th { { t!("sol-s9-t14-h3") } }
+                        } }
+                        tbody {
+                            tr {
+                                td { { t!("sol-s9-t14-r1c1") } }
+                                td { { t!("sol-s9-t14-r1c2") } }
+                                td { { t!("sol-s9-t14-r1c3") } }
+                            }
+                            tr {
+                                td { { t!("sol-s9-t14-r2c1") } }
+                                td { { t!("sol-s9-t14-r2c2") } }
+                                td { { t!("sol-s9-t14-r2c3") } }
+                            }
+                            tr {
+                                td { { t!("sol-s9-t14-r3c1") } }
+                                td { { t!("sol-s9-t14-r3c2") } }
+                                td { { t!("sol-s9-t14-r3c3") } }
+                            }
+                            tr {
+                                td { { t!("sol-s9-t14-r4c1") } }
+                                td { { t!("sol-s9-t14-r4c2") } }
+                                td { { t!("sol-s9-t14-r4c3") } }
+                            }
+                        }
+                    }
+                }
+                p { class: "p-muted", { t!("sol-s9-p15") } }
+                p { class: "p-muted", { t!("sol-s9-p16") } }
+            }
+
+        }
+    }
+}

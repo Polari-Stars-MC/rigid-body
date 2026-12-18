@@ -1144,3 +1144,369 @@ vol-java-note = volcanoBodyTemperature suits UI health bars / smoke effects; vol
 vol-det-title = Lazy-refresh pitfalls
 vol-det-lead = Same implementation notes as the disaster module: rigid-body mass properties are lazily computed until the first step.
 vol-det-body = body.mass() reports 0 on the first frame → the mass reference is captured lazily; world_com is a stale origin on the first frame → sampling uses translation(); apply_impulse would lose the first frame → impulses flow through the add_force pipeline. volcano_apply handles all of this internally — Java code needs to know nothing about it.
+
+# ---- Recipes (migrated from the README) ----
+nav-recipes = Recipes
+
+recipes-tag = // recipes
+recipes-title = Recipes
+recipes-desc = Working code written against the current headers and JNI surface: the smallest closed loop, the arena hot loop, per-body change detection, and the field notes that bite.
+recipes-min-title = 1. Smallest closed loop: drop a ball (Java / JNI)
+recipes-min-lead = JNI symbols are Java_org_polaris2023_mps_MPSNative_<method>, so the class declaring the natives must be exactly org.polaris2023.mps.MPSNative; a wrong package only shows up at run time as UnsatisfiedLinkError.
+recipes-min-files = Declarations and program live in two files: MPSNative.java holds declarations only (package line, class, public static native block), and MPSTest.java holds the program and static-imports them. The JNI smoke fixtures under crates/mps-test/java/<scenario>/ have the same shape.
+recipes-min-error = world_step returns void: a rejected step only shows in the error slot (abiLastErrorCode()). That slot is thread-local and per cdylib — with both mps-jni and mps-ffm loaded, read it from the library that produced the error.
+recipes-min-fixture = crates/mps-test/java/quickstart/ is the same loop with no build scaffolding: create a world, lay the ground, drop a cube, step 60 times, read y back, destroy the world and check a second destroy is refused. No Maven or Gradle; run from the repository root (replace <mps.dll> with the absolute path on your machine):
+recipes-min-output = Output (the last digits vary with the build profile and the platform; this is what JDK 21 and JDK 17 both print):
+recipes-min-pose = The pose read goes through rigidBodyGetTranslation and answers a fresh double[3]; a host that reads poses every frame should use the out-parameter entry rigidBodyGetTranslationOut or the shared-memory arena and skip the per-call allocation. The second worldDestroy reports ERR_INVALID_ARGUMENT (2): the JNI layer refuses the destroyed handle before the C entry runs.
+recipes-hot-title = 2. Hot loop: the shared-memory arena (one JNI call per frame)
+recipes-hot-lead = Force writes and state reads touch one block of memory directly; world_step is the only JNI call. The command protocol is v3: a 64-byte slot (cmd_type@0, body_index@4, a0..a6@8..64) and bits 16..32 of flags must declare the protocol version (MPS_CMD_PROTOCOL_VERSION = 3), or the whole batch is rejected and counted.
+recipes-hot-header = Read every offset from the header, never derive it from a capacity or an old version: flags@12, cmd_write@44, body_slot_stride@48, cmd_slot_stride@56, cmd_ring_offset@96, cmd_rejected@124, body_slots@152, body_cold_slots@160, body_cold_slot_stride@168. The mps-core header is 176 bytes.
+recipes-hot-slot = A body slot is 144 bytes (layout version 6): the orientation quaternion was appended at +96..+128, then a flags word at +128 (bit0 = the change bit) and 12 reserved bytes. The rarely read per-body fields (mass, dampings, gravity scale, locked axes, CCD/enabled) live in a separate cold region, 64 bytes per record, with its base and stride published at header 160/168.
+recipes-hot-cmd = Command numbers: 0 AddForce, 2 SetVelocity, 3 SetPose (position + unit quaternion), 4 ApplyImpulse, 6 WakeUp, 12 AddForceAtPoint, 15 ApplyImpulseAtPoint. Both arena flavours share the same numbering and layout.
+recipes-changed-title = 3. Per-body change detection: did this body's payload change since the last frame?
+recipes-changed-lead = flags bit0 (BODY_SLOT_FLAG_CHANGED = 1) says whether the payload published this frame differs from the one the previous published frame carried: any byte differing sets it, a byte-identical payload clears it.
+recipes-changed-why = It costs no extra memory: the arena is one region, and the bytes already in the slot are the payload the previous frame published. The writer reads the old payload into a small stack buffer, compares it with the payload it is about to write, then enters the seqlock. The bit and the payload it describes always publish inside the same generation window.
+recipes-changed-use = The semantics must be stated because the natural reading is wrong: it means "differs from the frame before the one I am reading" — not "moved", and not "changed at some point". A renderer, a physics debug view or a GPU uploader can skip every body whose bit is 0, because the bytes it already holds are the bytes in the slot.
+recipes-notes-title = 4. Field notes (the things that bite)
+recipes-note-1 = world_step has no return value: a rejected step only shows in the error slot. mps-core requires 0 < dt <= 1 s and mps-cosmos 0 < dt <= 10 s; cosmosWorldStep returns milliseconds on success (not 0) and a negative number only on failure.
+recipes-note-2 = The cosmos central body is assumed at the world origin: drag, solar radiation pressure and the post-Newtonian terms build on that; the sun direction is supplied separately through cosmos_world_set_sun_position.
+recipes-note-3 = Handles do not cross worlds: a handle carries a liveness check, so one minted by another world is refused instead of read as freed memory; the arena addresses bodies by index, not by handle.
+recipes-note-4 = Two id families: rigid bodies and colliders use handles (u64); characters, vehicles, sensor zones, fracture pieces, soft bodies and fluids use dense ids (int). Passing a handle where an id is expected returns ERR_NOT_FOUND.
+recipes-note-5 = shape_type is an integer encoding: 0 Ball(a = radius), 1 Cuboid(a,b,c = half extents), 2 CapsuleY(a = half height, b = radius), 3/4 CapsuleX/Z, 5 Cylinder, 6 RoundCylinder, 7 Cone, 8 RoundCone, 9 RoundCuboid (the fourth parameter is the rounding radius).
+recipes-note-6 = Quaternions: an all-zero quaternion in SetPose is the "keep the current rotation" sentinel; a non-unit quaternion or a non-finite parameter is refused, never silently normalized.
+recipes-note-7 = Event rings must be initialized: draining without calling worldInit*EventRing answers 0 events, and that is not an error.
+recipes-note-8 = The default feature set is not empty: the host enables arena by default, while the optional bridges and profiler stay off. anvilkit-bridge / relative-force symbols are absent from the default library, so the build compiles and the load fails; the headers / headers-cc steps of verify exist for exactly this. --no-default-features does not remove the published arena entries, it makes them answer ERR_UNSUPPORTED.
+recipes-note-9 = Never hand-edit generated artefacts: include/*.h and crates/mps-web/src/metrics.rs are regenerated and compared during verify.
+recipes-note-10 = Saves need absolute paths, and an unreadable archive is refused explicitly instead of being restored as a plausible-looking empty world.
+
+# ---- Working examples ----
+ex-s1-title = 2b. Arenas larger than one mapping (segmented arenas)
+ex-s1-p1 = A java.nio.ByteBuffer indexes with an int, so one mapping can never exceed 2 GiB — that is a JDK property, not an engine limit. An arena that needs more is one logical arena split into 1 GiB segments, each mapped separately. The layout does not move: header offsets, slot strides and the command protocol are unchanged, and while the arena fits in one segment worldGetArenaDirectByteBuffer is still the whole thing.
+ex-s1-p3 = Every access unit stays wholly inside one segment: cut points land on region boundaries or on a whole multiple of the region's stride, so a body slot, a command slot, a collider slot, an event slot or a handle-map entry is never split across two mappings. worldGetArenaSegmentBodyBase / ..._BodyCapacity hand a host each segment's body range directly, so it never has to replay that arithmetic. Header flags bit 0 (MPS_CORE_ARENA_FLAG_SEGMENTED) marks a multi-mapping arena, MPS_CORE_ARENA_SEGMENT_BYTES (1 GiB) and MPS_CORE_ARENA_MAX_SEGMENTS (1024) bound it, the capacity caps are 1e8 slots per array, and MPS_CORE_MAX_ARENA_TOTAL_BYTES is now a 1 TiB total instead of a 256 MiB ceiling. The cosmos arena mirrors all of it (cosmos_world_get_shared_arena_segment_* / cosmosWorldGetSharedArenaSegment*).
+ex-s2-title = 2c. Which access mode is installed? (the optional bundle libraries)
+ex-s2-p1 = The bundle is two layers, not one sentence about "no build-time trade-off":
+ex-s2-ol2-1 = Run-time negotiation and refusal (the layer that was always there): a deployment ships mps plus, optionally, one or two mode libraries next to it, and the host asks them at run time — the same shape the GPU stack uses;
+ex-s2-ol2-2 = Build-time removal: mps-core's arena feature (on by default, so every existing build is unchanged) decides whether the host library contains the arena implementation at all. A host built with --no-default-features carries no publisher, no command ring, no segment machinery and no slot writers; the fifteen world_*arena* symbols stay and refuse exactly as documented.
+ex-s2-p3 = This is measured, not asserted (this repository, Windows, release + strip + thin LTO): cargo build -p mps-jni --release = 9,242,624 bytes, cargo build -p mps-jni --release --no-default-features = 9,191,936 bytes, a difference of 50,688 bytes (about 0.55 %); the dev profile goes from 17,486,848 to 17,419,776, a difference of 67,072 bytes. What goes away is not the whole mps-arena crate: that one is the *protocol* two arenas share, and mps-cosmos has an arena of its own, so it stays in the library. What goes away is mps-core's own copy of the implementation (SharedPhysicsArena: the command drain, the body/collider/joint slot writers, the force report, the integration parameters, the segment planner).
+ex-s2-t4-h1 = Shipped next to the host
+ex-s2-t4-h2 = What the host may do
+ex-s2-t4-r1c1 = mps alone
+ex-s2-t4-r1c2 = Classic FFI read-back: one JNI call per value. Complete, works everywhere
+ex-s2-t4-r2c1 = mps + mps-arena
+ex-s2-t4-r2c2 = Arena mode: map one buffer per world and read whole frames out of it
+ex-s2-t4-r3c1 = mps (--no-default-features) + mps-arena
+ex-s2-t4-r3c2 = Still classic FFI read-back only: the library is there but the host was not built with the arena, so it refuses with ERR_UNSUPPORTED instead of pretending
+ex-s2-t4-r4c1 = mps + mps-unsafe
+ex-s2-t4-r4c2 = Unsafe mode: the same arena through sun.misc.Unsafe (no java.lang.foreign)
+ex-s2-p5 = Who actually writes the slots. The library is not only a descriptor and a refusal any more: mps-arena exports mps_arena_publish_frame_v1, which publishes a whole frame - the seqlock window per slot, the changed bit, the body count and the frame generation - from a stream of plain records the host hands it through a callback table. The library never sees a PhysicsWorld; the host keeps ownership of the world and only converts its rigid bodies into those records. That is what makes "strip the publisher out of the host and put it in the library" a packaging choice rather than a rewrite. Two things bound the claim: the contract covers the hot body slots and the body count, not the collider, joint, cold-record, event-ring, force-report or handle-map regions, which the host still publishes itself; and a delegated step opens two publication windows instead of one (PUBLICATION_WINDOWS_PER_STEP), so a reader that wants both regions has to read across both. The two paths are pinned to produce byte-identical body slots by a test, which is what makes the delegation a fact rather than a claim.
+ex-s2-t6-h1 = mps + both
+ex-s2-t6-h2 = Both modes; they are additive, not alternatives
+ex-s2-p7 = A stripped build must give a clear refusal, not a fake success. Inside a host library without the arena:
+ex-s2-t8-h1 = Call
+ex-s2-t8-h2 = Answer
+ex-s2-t8-r1c1 = worldCreateSharedArena
+ex-s2-t8-r1c2 = false, lastErrorCode() = ERR_UNSUPPORTED (5), both out-parameters untouched
+ex-s2-t8-r2c1 = worldDestroySharedArena / worldResetSharedArenaEvents
+ex-s2-t8-r2c2 = void, does nothing, lastErrorCode() = ERR_UNSUPPORTED
+ex-s2-t8-r3c1 = worldGetSharedArenaAddress / ...Size / ...SegmentAddress / ...SegmentSize / ...SegmentLogicalStart
+ex-s2-t8-r3c2 = 0
+ex-s2-t8-r4c1 = worldGetSharedArenaDropped / ...RejectedCommands / ...SegmentCount / ...SegmentBodyCapacity / ...SegmentHandleCapacity
+ex-s2-t8-r4c2 = 0
+ex-s2-t8-r5c1 = worldGetSharedArenaSegmentBodyBase / ...HandleBase
+ex-s2-t8-r5c2 = 0 (not u32::MAX, which stays reserved for "this segment holds no body slot")
+ex-s2-p9 = "Address 0 and segment count 0" is still the ordinary case a host has to handle (that is every host that has not created an arena yet), so what tells "no arena" apart from "no arena compiled in" is lastErrorCode() and the return value of worldCreateSharedArena. A host that wants to know earlier can ask the FFM probe library: abi_supports_arena() is this build fact (1 for a default build, 0 for a stripped one).
+ex-s2-p10 = The same change fixes the mode probe: available = compiled in AND library present. "The library is present" used to be the whole answer, so a stripped host with mps_arena.dll next to it advertised a mode it cannot serve. That combination now leaves the bit clear in modesEnabled(), modeAvailable() answers false, and the report carries a per-mode compiled flag plus a RESOLUTION_NOT_COMPILED (7) that is distinct from "no library found" — "the file is there, this host was not built with it". The probe does not even dlopen the file in that case: it already knows the answer, and running a foreign library's initialisers to change nothing is not free.
+ex-s2-p12 = What the probe does, in order: look for mps-arena.dll / mps_arena.dll (and the mps-unsafe pair) in the directory of the host library itself (GetModuleHandleExW on Windows, dladdr on unix — not current_exe(), which is the JVM), then in every directory listed in MPS_MODE_PATH, and nowhere else. It never passes a bare file name to the loader, because a bare name follows the OS search path and can pair the host with a different build of the engine. A library is accepted only if it exports its own mode's descriptor symbol (mps_arena_mode_descriptor_v1 for the arena library, mps_unsafe_mode_descriptor_v1 for the Unsafe one — two names, so both libraries can be linked into one binary) and that descriptor passes the version/mode/name check (mps-mode-abi); anything else is refused and reported, not guessed. A missing file is not an error: it means the deployment took the classic path, and lastErrorCode() stays untouched.
+ex-s2-p13 = Loading a mode library is additive to a running process: the descriptor's contract version is what a host compares before it trusts a symbol beyond it, and the host keeps the library loaded for the life of the process, so a pointer it handed out can never outlive its code. mps-mode-abi documents the wire layout, the status codes and the bundle model itself.
+ex-s3-title = 3. Space side: one orbit around Earth (Java / JNI)
+ex-s3-p2 = The step return codes carry meaning, and success is not 0: a positive value is the milliseconds actually advanced (dt = 1 s gives 1000, dt = 10 s gives 10000), -1 means the step was split into substeps, -2 dt not finite, -3 dt <= 0, -4 dt above the hard 10 s cap, and i32::MIN is the panic fallback sentinel (the error slot already holds ERR_INTERNAL). So test r < 0, never r != 0.
+ex-s4-title = 4. Formulas only: offline maths in Rust (mps-formula)
+ex-s4-p1 = The formula layer has no world, no Rapier and no handles, so it works as a plain numeric library; invalid input returns None / Err instead of a quiet NaN.
+ex-s4-p3 = The same formulas also export 163 extern "C" entry points, so a JVM can load mps-ffm alone and call them through FFM without the world API; their errors are read from the mps-ffm error slot.
+ex-s5-title = 5. Pipelines: switches before bodies (Java)
+ex-s5-p2 = When one step's authoritative data exceeds the budget, that step runs with the passes off and counts the skip — step cost is capped by configuration rather than by the scene. Both pipelines now have a complete JNI surface (softPipeline*, fluid* / particlePipeline*); the worked project below is built on it.
+ex-s6-title = 6. Queries: cast down to find the ground (and exclude yourself)
+ex-s6-p1 = RayHit is a 48-byte repr(C) record: collider@0 (u64), time_of_impact@8 (f64), normal@16 (3 x f64), feature@40 (u32). The filter you need most often is "exclude the body this ray starts inside", or the first hit is yourself.
+ex-s6-p3 = flags is rapier's QueryFilterFlags bit set (exclude fixed / kinematic / dynamic bodies, sensors, ...); memberships/filter are the collision groups and are ignored while use_groups is 0. The same filter arguments work on queryCastRay, queryCastShape, queryProjectPoint and the queryIntersect* family.
+ex-s7-title = 7. Characters: a third-person controllable body (auto-step, ground snap, slope limits)
+ex-s7-p1 = A character body is the third body type and it is addressed by dense id, not a handle: the long returned by characterBodyCreate *is* that id, and every later call takes an int id.
+ex-s7-p3 = The return value of characterBodyMove *is* "grounded right now"; the out record carries the movement actually applied and whether the body is sliding down a slope. Character motion does not go through the solver: when it has to push other bodies, call characterBodySolveImpulses(world, cid, dt, characterMass) afterwards.
+ex-s8-title = 8. Vehicles: ray-cast car (4 wheels, suspension, engine)
+ex-s8-p2 = vehicleControllerUpdate only injects forces; integration is still worldStep. It is a ray-cast vehicle: the wheels cast rays down to find ground, so it needs real gravity (not gravity_scale = 0) and real terrain colliders — in mid-air it falls back to the static-load tyre model.
+ex-s9-title = 9. Trigger zones: a one-shot "player entered the room"
+ex-s9-p2 = Edge mode plus consume is the only reliable one-shot pattern: without the consume, the same entry stays visible to later polls.
+ex-s10-title = 10. Fracture: Voronoi pre-cut pieces + contact-force auto-break
+ex-s10-p2 = Trigger modes: 0 manual (fractureMeshBodyTrigger), 1 stress intensity, 2 Griffith energy criterion, 3 fatigue (accumulated damage reaches 1.0). Auto-break reads the contact-force queue, which is single-consumer: reading it clears it.
+ex-s11-title = 11. Voxel terrain: a byte[] chunk becomes a static collider
+ex-s11-p2 = The byte[] is length-checked against size_x * size_y * size_z: a short array is rejected (ERR_INVALID_ARGUMENT) instead of being walked past its end. To dig a soft body into voxels use softBodyVoxelDig; the granular/voxel link is softGranularLinkVoxelDig.
+ex-s12-title = 12. Event streams: collisions and contact forces (batched ring drain)
+ex-s12-p2 = CollisionEventRecord is 32 bytes: started@0 (u8), collider1@8, collider2@16, sensor@24, removed@25. A contact-force record is 80 bytes and, besides the two colliders, carries the total force, its magnitude, the direction and magnitude of the peak force — that is the one to use for "did this hit hard enough to break something". Set the threshold with colliderBuilderSetContactForceEventThreshold first so you do not shovel every contact into the JVM.
+ex-s13-title = 13. Recording and replay: capture, export, cold start
+ex-s13-p2 = cosmos_world_save / cosmos_world_load are the other route, and their semantics are "become that world", not merge: loading clears the existing frame graph, bodies and gravity sources, so handles never mix with the old world. On the mps-core side there are only in-memory snapshots (world_body_snapshot / world_dynamic_body_snapshot) plus the recording; file archives live in mps-cosmos. Recording is for deterministic reproduction, archiving for levels and mission saves.
+ex-tag = // examples
+ex-title = Working examples
+ex-desc = From arena segmentation and access modes to cosmos, formulas, queries, characters, vehicles, fracture, voxels, events and replay: one runnable snippet per feature. The smallest loop and the arena hot loop live in the Recipes chapter.
+
+# ---- Eight solar-system simulations ----
+sol-s1-p1 = Eight teaching demos built on mps-cosmos: demo one puts the eight planets into a heliocentric world and runs one day, demo two builds the Earth-Moon system and uses the Hill radius to explain why the Moon is stable while a satellite is not, and demos three and four are a binary and a hierarchical triple star system, each with a slingshot (gravity assist), demo five derives a whole asteroid belt from one 112-byte description, demo six chains two assists in one pass, demo seven previews a ring of N stars, and demo eight is Hou Yi shooting nine of ten suns and letting the planet re-evolve. The first seven use the same handful of calls: set the central body, register gravity sources or n-body masses, insert bodies, advance 10 s at a time, read positions and velocities back.
+sol-s1-p2 = The natives both demos share (the declaring class must be exactly org.polaris2023.mps.MPSNative):
+sol-s2-title = Demo one: eight planets, one day per run
+sol-s2-p1 = Four things this lesson teaches:
+sol-s2-ol2-1 = The central body sits at the origin: cosmosWorldSetCentralBody(world, 0) puts the Sun there and cosmosWorldAddCelestial(world, 0, 0) registers its gravity field (harmonic degree 0 = GM only). The planets orbit the origin, so heliocentric distances cost no f64 precision.
+sol-s2-ol2-2 = Insert from perihelion conditions: given a semi-major axis a and eccentricity e, the perihelion distance is r_p = a(1-e) and vis-viva gives the perihelion speed v_p = sqrt(GM(1+e)/r_p) — the cheapest way to turn real orbital data into an initial state.
+sol-s2-ol2-3 = One step is at most 10 s: the hard cap is 10 s, so "a day" is 8640 calls. To move the loop to the native side use cosmosWorldStepN(world, 10.0, 8640), but note its different convention: 0 = success, 1/2/3 = not finite / <= 0 / over the cap.
+sol-s2-ol2-4 = Success returns milliseconds: cosmosWorldStep returns 10000 for a 10 s step, not 0; only < 0 means the step was skipped.
+sol-s2-p4 = Compare against theory: a day sweeps v*t/r, so Mercury ~4.1 deg, Venus ~1.6 deg, Earth ~1.0 deg, Neptune ~0.006 deg. The printed longitudes are the simulated values, and the gap is that day's numerical error — which is the entry point for the next experiment.
+sol-s2-p5 = Turn it into an experiment: switch argument 4 of cosmosWorldCreate from 2 (Yoshida4) to 0 (RapierForce, first-order semi-implicit) or 4 (ForestRuth8) and compare the day's longitude error, or raise argument 5 (verlet_substeps) from 1 to 8 and watch the error fall.
+sol-s3-title = Demo two: the Earth-Moon system and the Hill radius
+sol-s3-p1 = Four things this lesson teaches:
+sol-s3-ol2-1 = Change the central body: cosmosWorldSetCentralBody(world, 3) puts Earth at the origin and cosmosWorldAddCelestial(world, 3, 4) enables its degree-4 spherical-harmonic field (the J2 term lives there).
+sol-s3-ol2-2 = Several gravity sources: cosmosWorldAddMoon(world, 0) registers the Moon as a source too; the index is the position in the built-in moon table (0 = the Moon) and an out-of-range index returns -1 instead of being clamped.
+sol-s3-ol2-3 = The Hill radius: cosmosHillRadiusFor(world, body, a, e) evaluates r_H = a(1-e)*(m/3M)^(1/3) — how far a satellite can hold its own gravity. It returns NaN with no central body or an unknown body handle, and clamps the eccentricity to 0..=1.
+sol-s3-ol2-4 = Same day, orbits many orders of magnitude apart: the Moon (3.844e8 m) sweeps 13.2 deg a day, a GEO satellite (4.2164e7 m) goes round more than once.
+sol-s3-p4 = Compare against theory: the Moon's phase advances about 13.2 deg a day (360/27.3 d); its Hill radius is ~6.2e7 m — roughly a sixth of its orbital radius, which is why it stays bound — while a 1 t GEO satellite has a Hill radius of only ~1.6 m: satellites are held by station keeping, not by their own gravity. Earth's own Hill sphere around the Sun is the familiar ~1.5e9 m, and the two differ by exactly the cube root of the mass ratio.
+sol-s3-p5 = Turn it into an experiment: swap the Moon for Mars' Phobos (a = 9.376e6 m, v = 2138 m/s, m = 1.06e16 kg) and recompute the Hill radius to see why it is falling onto Mars, or change cosmosWorldAddMoon(world, 0) to (world, 1) (a different moon) and compare the source index.
+sol-s4-title = Demo three: a binary system (circumbinary planet + slingshot)
+sol-s4-p1 = Five things this lesson teaches:
+sol-s4-ol2-1 = Multi-star needs no new API: insert each star as an ordinary dynamic body and call cosmosWorldAddNBody(world, body, mass) once per star; the world then applies Newtonian pairwise attraction between every dynamic body. The last argument of cosmosWorldCreate is the squared softening length ((5e9)^2 here), which keeps a close pass from going singular.
+sol-s4-ol2-2 = The binary orbit: two equal 1 M_sun stars, d = 0.2 AU apart, circular. Each sits d/2 from the barycentre at v = sqrt(G*M/(2d)) = 47.1 km/s, period ~23 days.
+sol-s4-ol2-3 = A P-type (circumbinary) planet: at 1 AU, five binary separations out (the stable zone is usually >= 2.5-3), moving as if the pair were one 2 M_sun star: v = sqrt(2GM/r) = 42.1 km/s.
+sol-s4-ol2-4 = A slingshot is aimed at where the star will be: the star moves, so aiming at its current position misses. On a circular orbit theta = v*t/r, so aim at the point it reaches after t and add an impact parameter — that offset is the flyby distance.
+sol-s4-ol2-5 = Where the energy comes from: the probe is 1000 kg and the star 2e30 kg, 27 orders of magnitude apart, so the star barely changes speed while the probe takes part of the star's orbital energy (+27% measured here).
+sol-s4-p4 = Measured (and asserted by the test in this repository): the probe goes from 214 km/s to 271 km/s (+27%), the binary separation holds to 0.2 AU +/- 0.8%, the circumbinary planet's radius drifts less than 5%, and the total four-body momentum is conserved to within 1e-6.
+sol-s4-p5 = Turn it into an experiment: move the impact parameter from 4e9 to 1e9 and 1e10 to see that a smaller offset buys more speed but is harder to aim; lower the softening from (5e9)^2 to (1e9)^2 and watch the close-pass accuracy change; or launch a twin probe in the opposite direction to verify that meeting a star head-on slows you down while trailing it speeds you up.
+sol-s5-title = Demo four: a three-star system (hierarchical triple + slingshot)
+sol-s5-p1 = Four things this lesson teaches:
+sol-s5-ol2-1 = How to place a hierarchical triple: an inner 0.2 AU binary plus a third star at 5 AU. The outer star does not orbit "the inner pair": the whole system orbits the total barycentre, with v_rel = sqrt(G*3M/d_out), the AB pair taking d_out/3 (it is the 2M side) and C taking 2*d_out/3. That way the initial momentum is zero and the system does not drift.
+sol-s5-ol2-2 = All three need registering: three calls to cosmosWorldAddNBody. Skip one and that star stops pulling on anything.
+sol-s5-ol2-3 = Second slingshot: the outer star moves at only ~15 km/s, so over the encounter it has barely moved and aiming at its position plus an offset is enough — no prediction needed.
+sol-s5-ol2-4 = Why the hierarchy is stable: the outer-to-inner period ratio is far above one (~90:1 here), so the inner pair behaves like a single 2 M_sun point under the third star's tide — which is exactly why P-type planets exist.
+sol-s5-p4 = Measured: both the inner separation and the AB-C distance hold to within 5%, and the probe's speed changes by more than 3% after one pass.
+sol-s5-p5 = Turn it into an experiment: shrink the outer orbit from 5 AU to 1.5 AU and watch the hierarchy fail (the period ratio drops to ~10:1 and the inner pair starts being torn); send the probe past the outer star first and then through the inner pair for a chained slingshot (the classic gravity-assist relay); or reweight the stars 2:1:0.5 and watch the barycentre shift.
+sol-s6-title = Demo five: an asteroid belt (one description, a hundred thousand rocks on demand)
+sol-s6-p1 = Four things this lesson teaches:
+sol-s6-ol2-1 = A belt is not a body list, it is an orbit family plus a seed: CosmosBeltSpec is 112 bytes (semi-major-axis range, eccentricity range, inclination range, true-anomaly range, radius range, nominal population, seed), and cosmosBeltParticle(spec, index, out) derives one body from it. A hundred thousand rocks cost one description, not a hundred thousand rigid bodies.
+sol-s6-ol2-2 = The same index is always the same body, so a save file only has to keep the description and the indices line up on replay; changing seed gives a different belt.
+sol-s6-ol2-3 = The near-field query is a sample, not an enumeration: cosmosBeltParticlesNear(spec, frame, x, y, z, radius, budget, out, capacity, outWritten) costs budget, not the population, and reports COSMOS_SPEC_TRUNCATED with written filled to capacity instead of silently dropping hits.
+sol-s6-ol2-4 = Validate before deriving: cosmosBeltValidate rejects e_max >= 1 or an inverted semi-major-axis range before anything is produced.
+sol-s6-p4 = Measured by the three tests in this repository: the same index derives bit-identical twice, a different seed derives a different belt; 200 sampled bodies all fall inside [a_min(1-e_max), a_max(1+e_max)] with radii in the declared range; a capacity = 16 query with a huge radius reports truncation and fills all 16 slots; and e_max = 1.5 or an inverted range is rejected by cosmosBeltValidate.
+sol-s6-p5 = Turn it into an experiment: change seed from 42 to 43 and watch the same indices land on a different belt; raise radius_max to 1e6 to see how the "big rocks" spread (that is what size-filtered rendering keys on); set count from 100 000 to a million and confirm the cost per derived body does not move, because count only weights the sampling and is never iterated.
+sol-s7-title = Demo six: a chained slingshot (two assists in one pass)
+sol-s7-p1 = Five things this lesson teaches:
+sol-s7-ol2-1 = Keep the system compact: a 0.05 AU inner binary and a 0.3 AU outer star. The hierarchy still roughly holds, but one crossing takes days, which is what the 10 s step cap can afford.
+sol-s7-ol2-2 = A chain is not two aims, it is one aim plus the first deflection steering the probe into the second target: come in along -x from outside the outer star with an 8e9 m offset in y; gravity bends the probe inward, so it points at the inner pair by itself.
+sol-s7-ol2-3 = Measured: closest approach to the outer star 0.82e9 m, speed 200 -> 385 km/s on the way out of that pass; then within 10e9 m of the inner pair, final speed 290 km/s (+45%).
+sol-s7-ol2-4 = The second pass can add or subtract: the kick depends on the inner pair's phase and the flyby geometry. A chain buys two encounters, not two gifts — move the offset to 12e9 / 14e9 and the second approach falls to 20e9+ with the net dropping to +2% / -13%.
+sol-s7-ol2-5 = Test failures with r < 0: cosmosWorldStep returns milliseconds on success.
+sol-s7-p4 = The test asserts exactly those three numbers: the outer pass inside 2e9 m, the inner approach inside 1.5e10 m, the first kick above 1.5x the entry speed, and the final speed more than 20% away from it.
+sol-s7-p5 = Turn it into an experiment: move the offset from 8e9 to 12e9 / 14e9 and watch the second approach retreat past 20e9 m while the net flips negative; tighten the inner binary from 0.05 to 0.02 AU to see whether the second kick gets stronger; or lighten the outer star to 0.5 M_sun and check that the first kick shrinks while the inner pair gets easier to hit.
+sol-s8-title = Demo seven: previewing a ring of N stars
+sol-s8-p1 = Five things this lesson teaches:
+sol-s8-ol2-1 = The ring speed has to come from the real ring force: v = sqrt(G*m/(4R) * sum_(k=1..N-1) csc(pi*k/N)). The enclosed-mass shortcut (sqrt(G*N*M/2R)) gives the wrong initial speed — measured that way a three-star ring wobbles *more* than a five-star one, which is your speed being wrong, not the physics.
+sol-s8-ol2-2 = A preview is "run a few crossing times and record the worst radius deviation", with t_cross = sqrt(R^3/(G*N*M)).
+sol-s8-ol2-3 = Measured (R = 0.02 AU, six crossing times): N=2 -> 1.6%, N=3 -> 2.6%, N=4 -> 3.7%, N=5 -> 4.9%: monotone, and the binary is the steadiest.
+sol-s8-ol2-4 = Rings with N >= 4 are unstable on longer timescales (Maxwell's criterion): at eight crossings the deviation roughly doubles, and after a few dozen the ring tears apart. That is the value of a preview: measure the deviation curve instead of guessing.
+sol-s8-ol2-5 = The same inputs must reproduce: there is no randomness here, so two runs of the same parameters agree bit for bit — which is why the preview can live in a regression test.
+sol-s8-p4 = Turn it into an experiment: push N to 7 and 10 and watch the deviation climb; double R (a longer crossing time, a relatively smaller softening) and see whether the same N gets steadier; or perturb each mass by 10% and verify that breaking the symmetry collapses the ring — the deviation curve turns exponential instead of creeping.
+sol-s9-title = Demo eight: Hou Yi shoots nine suns (ten suns, nine arrows, one planet re-evolving)
+sol-s9-p1 = This is the lesson that puts every earlier piece together, and the only one where the physics and the myth disagree.
+sol-s9-p2 = The myth: ten suns rose at once, scorching the crops and the forests; Hou Yi shot down nine, one remained, and the world calmed. The physics: the planet's speed was matched to the total mass of ten suns. Shoot nine and the field drops to a tenth while the planet's velocity is unchanged — it is no longer bound and simply leaves. So "the world calmed down" needs a second effect to take that energy away (a dust disc's drag, or one more arrow).
+sol-s9-p3 = Six things this lesson teaches:
+sol-s9-ol4-1 = How to place ten suns: one at the barycentre, nine on a 0.05 AU ring. The ring speed is not a guess — it is the centre's pull plus the neighbours': v = sqrt(G*M/R + G*m/(4R) * sum csc(pi k/9)), about 277 km/s here.
+sol-s9-ol4-2 = The planet, relative to the suns: at 0.3 AU with the circular speed for ten solar masses, v = sqrt(G*10M/r) = 172 km/s, a period of 2*pi*r/v around 19 days.
+sol-s9-ol4-3 = "Shooting" is a world rebuild in the ABI: mps-cosmos has no "remove body" and no "set velocity" entry (the published C ABI is additive and frozen). So the nine arrows are written as: read the planet's state, destroy the world, rebuild it with one sun, carry the state across unchanged. The state is continuous, the world is not — which is exactly the break the myth describes.
+sol-s9-ol4-4 = Right after the arrows the planet stops obeying: same position, same speed, but the escape speed is only sqrt(2GM/r) = 77 km/s while it carries 172 km/s — 2.24 times escape. After 5e4 s its radius grows from 4.488e10 m to 4.557e10 m.
+sol-s9-ol4-5 = The planet re-evolves: scale the speed down to the new circular value sqrt(GM/r) = 54 km/s (that is 69% of the kinetic energy gone, i.e. the disc or the second arrow), and at the same radius the orbit now holds to 1% with a period of 61 days — exactly sqrt(10) times the old one (19 x sqrt(10) ~ 60).
+sol-s9-ol4-6 = Temperature goes with it: irradiance scales as (number of suns)/r^2, so ten suns put ten units on the planet and one sun puts one — a tenfold drop at the same radius. That is the quantitative version of "the world calmed down".
+sol-s9-p6 = readState(world, body) is just cosmosBodyTranslationOut plus cosmosBodyLinvelOut, read into six doubles — the same helper the earlier lessons use.
+sol-s9-p7 = The test in this repository pins all three phases: phase one drifts 0.14%, phase two leaves at 2.24 times escape speed with a growing radius, and phase three holds its radius to 1% with a period on the Kepler value for 0.3 AU.
+sol-s9-h4-8 = Extension one: the sqrt(N) law (same radius, only the sun count changes)
+sol-s9-p9 = Make the sun count a parameter, keep the planet at the same 0.5 AU, and the circular speed has to follow v = sqrt(G*N*M/r) with a period following 1/sqrt(N). The tests in this repository run N = 1, 3 and 10 and check the speed to 2%, the radius to 5%, and the period ratios against the analytic values:
+sol-s9-t10-h1 = Suns N
+sol-s9-t10-h2 = circular speed at 0.5 AU
+sol-s9-t10-h3 = period
+sol-s9-t10-r1c1 = 1
+sol-s9-t10-r1c2 = 42.1 km/s
+sol-s9-t10-r1c3 = 129 days
+sol-s9-t10-r2c1 = 3
+sol-s9-t10-r2c2 = 73.0 km/s
+sol-s9-t10-r2c3 = 74.5 days
+sol-s9-t10-r3c1 = 10
+sol-s9-t10-r3c2 = 133.2 km/s
+sol-s9-t10-r3c3 = 40.8 days
+sol-s9-p11 = In other words, one more sun does not mean "a bit faster": it means sqrt(N) times faster and 1/sqrt(N) as long. That is also why the planet laps in 19 days under ten suns versus 61 under one — exactly sqrt(10).
+sol-s9-h4-12 = Extension two: shoot only some of the suns and the planet stays on an ellipse
+sol-s9-p13 = Whether the planet is still bound after the arrows depends on one ratio: its speed divided by the escape speed of the surviving k suns at that radius, which is sqrt(5/k) (the velocity corresponds to a circular orbit around ten suns; escape corresponds to 2k).
+sol-s9-t14-h1 = Suns left, k
+sol-s9-t14-h2 = v / v_esc = sqrt(5/k)
+sol-s9-t14-h3 = Outcome
+sol-s9-t14-r1c1 = 10 (no arrows)
+sol-s9-t14-r1c2 = 0.71
+sol-s9-t14-r1c3 = circular: 0.3 AU, 19 days
+sol-s9-t14-r2c1 = 6 (shoot 4)
+sol-s9-t14-r2c2 = 0.91
+sol-s9-t14-r2c3 = bound ellipse: a ~ 0.90 AU, e ~ 0.67, perihelion 0.3 AU, aphelion 1.5 AU, period ~127 days
+sol-s9-t14-r3c1 = 5 (shoot 5)
+sol-s9-t14-r3c2 = 1.00
+sol-s9-t14-r3c3 = exactly parabolic — the threshold; one more arrow and the planet is lost
+sol-s9-t14-r4c1 = 1 (shoot 9)
+sol-s9-t14-r4c2 = 2.24
+sol-s9-t14-r4c3 = hyperbolic flyout (the main lesson above)
+sol-s9-p15 = For the k = 6 ellipse the test asserts three things: the specific energy is negative (bound), the semi-major axis from vis-viva is larger than the current radius, and the eccentricity lands in 0.5..0.85 — then it runs a little further to confirm the radius is climbing toward aphelion. So "how many suns should Hou Yi shoot" has a physical answer: five is the threshold, and the planet only has a home if six or more survive.
+sol-s9-p16 = Turn it into an experiment: set N_SUNS to 100 and check that the required speed really is sqrt(100) = 10 times larger; or shoot only four and let the planet run the full 127 days, then verify it returns to perihelion at exactly 0.3 AU (a full ellipse is about 1.1e7 s, a million steps at the 10 s cap, so build with --release for that one).
+sol-tag = // tutorial
+sol-title = Eight solar-system simulations
+sol-desc = Eight mps-cosmos teaching demos: heliocentric, Earth-Moon, binary, triple star, asteroid belt, chained slingshot, N-star ring, and Hou Yi shooting the suns.
+
+# ---- A three-stage rocket reaches orbit ----
+rkt-s1-p1 = This is the one demo that is a practical test rather than a lesson. A Saturn-V-class three-stage launcher lifts off from the equator, follows a fixed pitch program, separates twice, and has to insert a bounded low Earth orbit after about 868 s. The ascent is integrated by the real engine — mps-cosmos supplies Earth's zonal field, the exponential atmosphere and the shared-memory command ring — and every number below is asserted on every run by crates/mps-test/src/cosmos/rocket.rs, mirrored through the JNI surface by crates/mps-test/src/jni/jni_rocket.rs.
+rkt-s2-title = The vehicle (real-order, Saturn-V class)
+rkt-s2-t1-h1 = stage
+rkt-s2-t1-h2 = dry mass
+rkt-s2-t1-h3 = propellant
+rkt-s2-t1-h4 = thrust
+rkt-s2-t1-h5 = Isp
+rkt-s2-t1-h6 = mass flow
+rkt-s2-t1-h7 = full burn
+rkt-s2-t1-h8 = ideal Δv
+rkt-s2-t1-r1c1 = 1 (S-IC-like)
+rkt-s2-t1-r1c2 = 130 000 kg
+rkt-s2-t1-r1c3 = 2 150 000 kg
+rkt-s2-t1-r1c4 = 34.5 MN
+rkt-s2-t1-r1c5 = 263 s
+rkt-s2-t1-r1c6 = 13 376.505 kg/s
+rkt-s2-t1-r1c7 = 160.730 s
+rkt-s2-t1-r1c8 = 3 281.195 m/s
+rkt-s2-t1-r2c1 = 2 (S-II-like)
+rkt-s2-t1-r2c2 = 40 000 kg
+rkt-s2-t1-r2c3 = 450 000 kg
+rkt-s2-t1-r2c4 = 5.0 MN
+rkt-s2-t1-r2c5 = 421 s
+rkt-s2-t1-r2c6 = 1 211.064 kg/s
+rkt-s2-t1-r2c7 = 371.574 s
+rkt-s2-t1-r2c8 = 4 177.955 m/s
+rkt-s2-t1-r3c1 = 3 (S-IVB-like)
+rkt-s2-t1-r3c2 = 12 000 kg
+rkt-s2-t1-r3c3 = 105 000 kg
+rkt-s2-t1-r3c4 = 1.0 MN
+rkt-s2-t1-r3c5 = 421 s
+rkt-s2-t1-r3c6 = 242.213 kg/s
+rkt-s2-t1-r3c7 = 433.503 s
+rkt-s2-t1-r3c8 = 2 730.650 m/s
+rkt-s2-t1-r4c1 = payload
+rkt-s2-t1-r4c2 = 100 000 kg
+rkt-s2-t1-r4c3 = —
+rkt-s2-t1-r4c4 = —
+rkt-s2-t1-r4c5 = —
+rkt-s2-t1-r4c6 = —
+rkt-s2-t1-r4c7 = —
+rkt-s2-t1-r4c8 = —
+rkt-s2-p2 = Liftoff mass 2 987 000 kg, stage-1 thrust-to-weight 1.1778, total ideal Δv 10 189.800 m/s. Stacked mass at each ignition is the mass of everything above that stage plus the stage itself, which is what makes the three Tsiolkovsky terms add up.
+rkt-s3-title = Three ABI facts that shape the design
+rkt-s3-ol1-1 = Mass is build-time only. rigid_body_builder_set_additional_mass is the only writer, so a body cannot lose propellant while it burns. The workaround is not to pretend: the stage keeps its ignition mass m0 and the *thrust force* is scaled by m0/m(t), so the acceleration the body actually feels is T/m(t) — exactly the variable-mass answer. The one term that stays wrong is drag, which the engine divides by the constant m0; that under-estimates the drag loss by at most 3.6x (at S-IC cutoff 837/2987 = 0.28), about 48 m/s of ledger uncertainty — small enough to be inside the tolerance, and stated rather than hidden.
+rkt-s3-ol1-2 = There is no "remove body" entry, so a staging event is *read the state, destroy the world, build the next stage's world, carry the state across* — the same trick the Hou Yi demo uses for its arrows. Three stages means three worlds, and the third one survives to fly the coast.
+rkt-s3-ol1-3 = There is no "add force" C entry either. Thrust goes through the shared-memory arena (CommandType 0 = AddForce), one command per step, so the loop looks like the arena example: write a force, commit, step, read the state back.
+rkt-s4-title = The program
+rkt-s4-p2 = The full program (world creation, the arena header at offsets 44/56/96/124, the pose seqlock, the two separations and the closed-loop stage-3 cutoff) is crates/mps-test/src/cosmos/rocket.rs; the Java side is the same sequence of calls, and crates/mps-test/src/jni/jni_rocket.rs proves the wiring from the JNI surface.
+rkt-s5-title = What one run produces
+rkt-s5-t1-h1 = phase
+rkt-s5-t1-h2 = burn
+rkt-s5-t1-h3 = delivered Δv
+rkt-s5-t1-h4 = gravity loss
+rkt-s5-t1-h5 = drag loss
+rkt-s5-t1-h6 = altitude at cutoff
+rkt-s5-t1-r1c1 = stage 1
+rkt-s5-t1-r1c2 = 160.730 s (322 steps)
+rkt-s5-t1-r1c3 = 3 281.189 m/s
+rkt-s5-t1-r1c4 = 494.454 m/s
+rkt-s5-t1-r1c5 = 15.285 m/s
+rkt-s5-t1-r1c6 = 59.518 km
+rkt-s5-t1-r2c1 = stage 2
+rkt-s5-t1-r2c2 = 371.574 s (744 steps)
+rkt-s5-t1-r2c3 = 4 177.955 m/s
+rkt-s5-t1-r2c4 = 400.022 m/s
+rkt-s5-t1-r2c5 = 0.176 m/s
+rkt-s5-t1-r2c6 = 184.143 km
+rkt-s5-t1-r3c1 = stage 3
+rkt-s5-t1-r3c2 = 336.000 s of 433.503 s (672 steps)
+rkt-s5-t1-r3c3 = 1 940.716 m/s
+rkt-s5-t1-r3c4 = -11.809 m/s
+rkt-s5-t1-r3c5 = 0.0004 m/s
+rkt-s5-t1-r3c6 = 173.961 km
+rkt-s5-p2 = Cutoff at t = 868.304 s: altitude 173.961 km, speed 7 836.479 m/s against a local circular speed of 7 799.715 m/s (+0.471 %). The osculating orbit is 171.678 x 301.249 km, e = 0.009794, a = 6 614.600 km, and it holds for one full revolution: 5 353.852 s, 10 708 steps, specific angular momentum drifting by 5.025e-7 relative, specific energy -3.0130379e7 J/kg (negative — bound).
+rkt-s5-p3 = The Δv ledger, which is the point of the test:
+rkt-s5-p5 = ideal >= delivered >= required is asserted, and so is the residual: 1 118.836 m/s of steering gap is what this guidance table costs, which is the honest way to say "a real vehicle spends its margin on steering, not on reaching the number".
+rkt-s6-title = Space weather is a switch, and it is off by default
+rkt-s6-p1 = The atmosphere is static unless you say otherwise: a quiet day and a solar maximum give the same density. cosmosWorldSetSpaceWeather(world, f107, f107Ref, alpha) turns on the F10.7 proxy (density *= exp(alpha * (f10.7 - f10.7Ref)); a host that wants the primitive alone can call space_solar_activity_density_correction). With alpha = 0.018 per sfu a 70 → 200 sfu swing multiplies the density by 10.38, so a 400 km satellite's decay changes by an order of magnitude — and the same switch moves the 50 km drag acceleration by the same factor. Two limits worth knowing: one alpha is height-independent (the real thermosphere responds far more at 400 km than at 120 km), and the setting is a scenario parameter rather than archived state — cosmosWorldSpaceWeatherOut reads it back, restore clears it, and a saved world comes back with it off. The default path is bit-identical to the previous release: the launch test's numbers above are unchanged with the switch unturned.
+rkt-s7-title = Six things this lesson teaches
+rkt-s7-ol1-1 = Staging is a world rebuild, because the published ABI is additive and has no removal entry. The state is continuous across the seam; the world is not.
+rkt-s7-ol1-2 = A constant-mass body plus scaled thrust reproduces variable-mass Δv exactly — 3 281.189 delivered against 3 281.195 ideal, a relative error of 2e-6 — and it is worth knowing exactly which term the trick does *not* fix (drag) instead of pretending the whole model is exact.
+rkt-s7-ol1-3 = Sample the force at the step midpoint. The engine treats one AddForce as constant over the step, so sampling at the step start loses about 0.45 % of the delivered Δv (a left-endpoint quadrature bias, not a physics error). Midpoint sampling brings the first two stages within 2e-6.
+rkt-s7-ol1-4 = A single pitch angle cannot fly this vehicle. Holding 85–90° from vertical for stages 2–3 puts stage 2 at a thrust-to-weight of 0.72 with almost no vertical thrust, which loses to an 8.4 m/s² gravity field; the trajectory re-enters within one burn. The four-point table above closes the nominal orbit. The mirror pins measured apsis limits instead of claiming a parameter sweep for untested pitch variants.
+rkt-s7-ol1-5 = A closed-loop cutoff is not a fuel-limited cutoff. Stage 3 shuts down when the osculating apogee reaches 300 km, which leaves 23 616 kg of its 105 000 kg (22.49 %) unburned. The corrected inertial gravity path shifts the pinned insertion to 171.678 × 301.249 km; the test requires a bound orbit with perigee above 170 km and apogee below 400 km. Asserting "every stage burns dry" would have been a false statement about a real launch profile; the test asserts what is true (stages 1 and 2 burn dry to 1e-9, stage 3 is guided).
+rkt-s7-ol1-6 = One exponential was not an atmosphere. The model is now the US Standard Atmosphere 1976 — seven analytic layers to 86 km, then the standard's own tabulated densities log-interpolated to 1000 km — and the interesting part is that the old curve was wrong in *both* directions: below about 15 km a single H = 8.5 km exponential is thinner than reality (8 % low at 11 km), above that it is far thicker (1.31x at 20 km, 2.09x at 32 km, 3.33x at 50 km, 4.01x at 71 km, 17.0x at 100 km), and in orbit it collapsed to nothing (3.4x too thin at 200 km, nine orders of magnitude at 400 km). So the launch drag line only moved 16 % (18.3 → 15.3 m/s) — the low-altitude deficit and the high-altitude excess partly cancel — while the *orbit* is where the upgrade lands: 200 km went from 7.40e-11 to 2.54e-10 kg/m³ and 400 km from 4.47e-21 to 4.63e-12, which is the difference between enable_drag being dead code in LEO and being a real force. The engine had two perturbation paths (the force injection behind OrbitIntegration::RapierForce and the explicit/Verlet/Yoshida integrator); this upgrade had to move both, and a guard test now fails if they stop sharing one density entry point. One subtlety worth knowing: the eight analytic layer bases are *geopotential* altitudes, so comparing them against published densities quoted at the same *geometric* height shows a 0.2–12 % disagreement that is a unit convention, not a model error.
+rkt-s8-title = Turning it into an experiment
+rkt-s8-p1 = Add a fourth stage and see how much the payload grows for the same 10.19 km/s of ideal Δv; or raise the target apogee to 400 km and watch the stage-3 residual propellant shrink toward zero; or set enable_drag = 0 and confirm the ledger loses exactly the 15.3 m/s drag line while the orbit barely moves — then raise the target orbit to 300 km and watch that stop being true.
+rkt-tag = // tutorial
+rkt-title = A three-stage rocket reaches orbit
+rkt-desc = A Saturn-V-class three-stage vehicle, built from real mass, thrust and specific impulse, flies to a 200 km orbit on the engine's own integrator and drag.
+
+# ---- A dust-cloud spectrum bench ----
+spc-s1-p1 = Everything above glued into something that runs: one JVM program (DustLab.java) drives an SPH dust cloud for 600 steps under ~100k forces per step, turns the GPU pipeline on, and integrates a scattering spectrum along one line of sight every 20 frames. All three pieces go through JNI — the particle pipeline and the Tyndall spectral entries are exactly the JNI mirror added in this round (fluid* / particlePipeline* / tyndall*, 48 entries, guarded by crates/mps-test/src/jni/jni_pipeline_surface.rs).
+spc-s2-title = 1. Scene: one world + one SPH pool + four force fields
+spc-s2-p2 = Each fluidForceFieldAdd* returns a long field id (-1 on failure), managed later with fluidForceFieldSetMask / fluidForceFieldRemove / fluidForceFieldCount; a persistent = 0 field lives one step.
+spc-s3-title = 2. Huge force volume: the force queue (host-side shared memory)
+spc-s3-p1 = The force queue is the real answer for "a huge number": Java is the sole producer writing N forces into one block of memory, and Rust consumes the whole batch in one call.
+spc-s3-p3 = Each frame, fill and publish:
+spc-s3-p5 = Hard rules of the queue: capacity must be a power of two and <= 1 << 20; stride is only 6 or 7; any NaN/Inf in a payload (the body id included) fails the whole call with ERR_INVALID_ARGUMENT; flags bit 0 pauses consumption; the producer must never let head - tail > capacity while Rust is consuming.
+spc-s4-title = 3. Turning the GPU on
+spc-s4-p2 = reason is *why* the GPU was not used — never swallow it:
+spc-s4-t3-h1 = Code
+spc-s4-t3-h2 = Meaning
+spc-s4-t3-r1c1 = 0
+spc-s4-t3-r1c2 = No fallback reason was recorded. The CPU also reports 0 before the first step. Check gpu after stepping to confirm device execution.
+spc-s4-t3-r2c1 = 1
+spc-s4-t3-r2c2 = Explicitly disabled (fluidDisableGpu / worldDisableFluidGpu / particlePipelineDisableGpuGlobally)
+spc-s4-t3-r3c1 = 2
+spc-s4-t3-r3c2 = Reserved: built without GPU support (no longer produced)
+spc-s4-t3-r4c1 = 3
+spc-s4-t3-r4c2 = No usable adapter
+spc-s4-t3-r5c1 = 4
+spc-s4-t3-r5c2 = Reserved: unsupported platform (no longer produced)
+spc-s4-t3-r6c1 = 5
+spc-s4-t3-r6c2 = The device cannot execute f64 (no shaderFloat64; contract v2 has no f32 path)
+spc-s4-t3-r7c1 = 6
+spc-s4-t3-r7c2 = Initialisation failed
+spc-s4-t3-r8c1 = 7
+spc-s4-t3-r8c2 = Device lost
+spc-s4-t3-r9c1 = 8
+spc-s4-t3-r9c2 = Particle count below the threshold
+spc-s4-t3-r10c1 = 9
+spc-s4-t3-r10c2 = Per-step budget exceeded (max_pairs / max_particles)
+spc-s4-t3-r11c1 = 10
+spc-s4-t3-r11c2 = No GPU library loaded (missing, unloadable, or an ABI version mismatch)
+spc-s4-t3-r12c1 = 11
+spc-s4-t3-r12c2 = A GPU library is loaded but this backend cannot run here (no driver, no CUDA runtime)
+spc-s4-p4 = The GPU itself is a loadable library, not a build-time feature: mps links no graphics stack at all. mps-gpu is the dispatcher, and it tries mps-cann (Ascend NPU, f64 emulated by three f32 limbs) before mps-vulkan (Vulkan through ash, native f64), from the directory next to the engine or from MPS_GPU_LIB. MPS_GPU_BACKEND orders the candidates, so vulkan,cann prefers the GPU. Put the library there and a step can use the device; leave it out and every step stays on the CPU with reason = 10 — the same binary, no rebuild. An adapter without shaderFloat64 reports reason = 5, because contract v2 no longer accepts an f32 device. A JVM that keeps the library somewhere else registers them with gpuRegisterLibrary(path) (or gpuRegisterLibraryBytes(bytes, name)), and gpuCopyBackendName says which one won. The reasons above are the whole point of the design: "not compiled in" is no longer an answer, so a missing library has to name itself.
+spc-s4-p5 = The latches are one-way: once fluidDisableGpu (one pool), worldDisableFluidGpu (one world), particlePipelineDisableGpuGlobally (process) or the RAPIER_GPU=off environment variable fires, asking for fluidSetGpuMode(world, fluid, 0) again is refused with ERR_UNSUPPORTED. The soft-body pipeline has the same semantics: softPipelineSetGpuMode / softPipelineSetGpuThreshold, environment variable RAPIER_SOFT_GPU.
+spc-s4-p6 = The Linux CI runner has no adapter, so --all-features only covers the "no device" branch there: reason = 3 (or 10 when no library is shipped with the test binary) is the expected conclusion, not a regression.
+spc-s5-title = 4. Main loop: forces + stepping + spectrum
+spc-s5-p2 = Order matters: fluidStep first, then scatter, or you integrate last frame's cloud. tyndallSourceAbiVersion() is currently 2 — read it before trusting the parameter list. For single scattering only, tyndallSpectralFromWorld is the same call with orders = 1; the scalar form is tyndallInscatterFromWorld (the accelerated variant tyndallInscatterFromWorldAccelerated is bit-identical).
+spc-s6-title = 5. A real spectrum curve (Rust side)
+spc-s6-p1 = The JNI Tyndall entries give three channels plus multiple scattering; for a "wavelength -> cross-section" curve, use the formula layer:
+spc-s6-p3 = That curve is also why step 4 weights sigma_sca towards blue: sigma ~ lambda^-n, so short wavelengths scatter harder — thick media go blue, backlit ones go red. For a stronger "thick media redden" effect raise orders from 3 to 5-8; the cost grows linearly.
+spc-s7-title = 6. The four traps in this project
+spc-s7-ul1-1 = A force lives one step: rigidBodyConsumeForceQueue must run before worldStep; a force written for the next frame is simply gone.
+spc-s7-ul1-2 = The queue is shared memory, not a message queue: power-of-two capacity, stride 6 or 7, f64 slots so the handle is written as a number, one bad value fails the whole batch, and head - tail must not exceed the capacity.
+spc-s7-ul1-3 = The GPU switch is a permission, not a guarantee: AUTO only allows a probe; the answer is reason. A closed latch lasts until the process restarts.
+spc-s7-ul1-4 = The spectrum reads the world's particles: TYNDALL_SOURCE_FLUID plus the fluid id, after the step; an empty cloud reports an error instead of returning zero radiance.
+spc-tag = // project
+spc-title = A dust-cloud spectrum bench
+spc-desc = One world, one SPH pool and four force fields: from the force queue and the GPU switch to the main loop and a real spectrum curve computed on the Rust side.
+
+# ---- Navigation additions for the migrated chapters ----
+nav-examples = Examples
+nav-group-tutorials = Tutorials
+nav-tutorial-solar = Eight solar systems
+nav-tutorial-rocket = Three-stage rocket
+nav-tutorial-spectrum = Spectrum bench

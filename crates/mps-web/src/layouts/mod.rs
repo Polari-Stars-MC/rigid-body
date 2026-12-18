@@ -12,6 +12,8 @@ const NAV: &[(&str, &[(&str, &str)])] = &[
         &[
             ("sec-home", "nav-home"),
             ("sec-quickstart", "nav-quickstart"),
+            ("sec-recipes", "nav-recipes"),
+            ("sec-examples", "nav-examples"),
             ("sec-architecture", "nav-architecture"),
         ],
     ),
@@ -47,6 +49,14 @@ const NAV: &[(&str, &[(&str, &str)])] = &[
             ("sec-cosmos-flight", "nav-cosmos-flight"),
             ("sec-cosmos-arena", "nav-cosmos-arena"),
             ("sec-moons", "nav-moons"),
+        ],
+    ),
+    (
+        "nav-group-tutorials",
+        &[
+            ("sec-tutorial-solar", "nav-tutorial-solar"),
+            ("sec-tutorial-rocket", "nav-tutorial-rocket"),
+            ("sec-tutorial-spectrum", "nav-tutorial-spectrum"),
         ],
     ),
     (

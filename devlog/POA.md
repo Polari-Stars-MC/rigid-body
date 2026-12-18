@@ -94,6 +94,29 @@ proven by a Rust reference that the mirror tests against `f64`.
 - [x] N5 Restore the CANN mirror surface through the dispatcher/contract tests and add 16 emulation parity tests; the guards cover the new crate and the second candidate.
 - [x] N6 Update the READMEs, the reason tables, the design note and the generated metrics. Full mirror: 2,824 passed / 0 failed / 22 ignored; generated `TEST_COUNT` is 2,848 and the workspace crate count is 18.
 
+### GPU: Java zero-copy data plane — 2026-12-18 (design)
+
+The user asked how a Java program can obtain GPU results through Vulkan/GPU calls with zero copies.
+The design is [reports/2026-12-18_gpu-java-zero-copy.md](reports/2026-12-18_gpu-java-zero-copy.md).
+Decisions it takes: the JVM receives a host-visible **GPU region** (header + buffer table + fixed
+capacity, page-aligned) and never device-local memory; the v2 stage contract
+(`MpsFluidStepV2`/`MpsSoftStepV2` and the `_v2` symbols) is unchanged and the region is an optional
+capability behind new optional symbols; the shared arena keeps its protocol and version; extension
+use (`VK_EXT_external_memory_host`, `VK_KHR_external_memory_win32`, timeline semaphores) is gated on
+a per-adapter probe. The machine's GTX 1060 and UHD 630 both report
+`VK_EXT_external_memory_host` and `VK_KHR_external_memory_win32` with a 4096-byte
+`minImportedHostPointerAlignment`.
+
+- [ ] J1 `mps-gpu-abi`: `SHARE_VERSION`, region and buffer-view structs, `BUFFER_*` codes, the optional-symbol list; `DEVICE_SYMBOLS` must not grow.
+- [ ] J2 `mps-vulkan`: region allocation, per-slot buffer carving, `mps_gpu_buffer_view_v1`, and the share-caps probe.
+- [ ] J3 `mps-gpu` and the host loader: resolve the optional symbols, map absence to `STATUS_BACKEND_UNAVAILABLE`, and keep old backends loadable.
+- [ ] J4 `mps-core`: the region lifecycle and publish path plus the additive `gpu_region_*`/`gpu_buffer_view` C entries behind `ffi_guard`.
+- [ ] J5 `mps-jni`: the region entries and the native-declaration ledger.
+- [ ] J6 `GpuRegion.java`, the offset guard, and the `gpu-region` Java smoke test.
+- [ ] J7 Tier C: region-carved stage buffers and region-backed `FluidScratch`/`SoftScratch`, with a bit-identical parity and wall-time comparison against the copy path.
+- [ ] J8 Tier D: `VK_EXT_external_memory_host` import for a host-owned region, with the alignment and coherence refusals.
+- [ ] J9 Tier E: exportable handles plus a timeline semaphore and the documented Java-side import steps; accepted by a Rust import consumer, not a JVM dependency.
+
 ### P0 — Close force-coordinate correctness gaps
 
 - [x] P0.1 **Preserve precision through force construction.** The frame-aware gravity path keeps endpoint frame tags, validates resolvability, and uses the sector-lattice separation before rounding. Mirror coverage checks both directions at `±1.25 m`, celestial and n-body terms, same-frame behavior, rotated probe basis, and the `CosmosWorld::step` wiring.

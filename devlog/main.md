@@ -18,6 +18,8 @@
 
 - [reports/2026-12-18_gpu-f64-vulkan.md](reports/2026-12-18_gpu-f64-vulkan.md) — f64-only GPU contract v2, one raw-Vulkan backend, and the removal of the four f32 backends
 
+- [reports/2026-12-18_gpu-java-zero-copy.md](reports/2026-12-18_gpu-java-zero-copy.md) — a host-visible GPU region for zero-copy Java reads, with import and export gated on probed Vulkan extensions
+
 - [reports/2026-12-12_deep-audit.md](reports/2026-12-12_deep-audit.md) — eight-agent audit of the whole workspace plus six eight-agent fix rounds
 
 # Logs
