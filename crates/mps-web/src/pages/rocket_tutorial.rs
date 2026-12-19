@@ -60,7 +60,7 @@ pub fn RocketTutorial() -> Element {
                 h1 { class: "page-title", { t!("rkt-title") } }
                 p { class: "page-desc", { t!("rkt-desc") } }
             }
-            div { class: "page-index", "T·26" }
+            div { class: "page-index", "T·30" }
         }
 
             div { class: "section-card",

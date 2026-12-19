@@ -178,7 +178,7 @@ pub fn ReentryTutorial() -> Element {
                 h1 { class: "page-title", { t!("re-title") } }
                 p { class: "page-desc", { t!("re-desc") } }
             }
-            div { class: "page-index", "T·22" }
+            div { class: "page-index", "T·26" }
         }
 
             // ── 1. What this page does ─────────────────────────────────────

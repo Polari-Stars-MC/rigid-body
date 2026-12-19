@@ -331,7 +331,7 @@ pub fn PerturbationTutorial() -> Element {
                 h1 { class: "page-title", { t!("pt-title") } }
                 p { class: "page-desc", { t!("pt-desc") } }
             }
-            div { class: "page-index", "T·23" }
+            div { class: "page-index", "T·27" }
         }
 
             // ── Intro ──────────────────────────────────────────────────

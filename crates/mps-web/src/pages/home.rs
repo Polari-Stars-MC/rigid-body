@@ -63,6 +63,7 @@ use crate::pages::architecture::Architecture;
 use crate::pages::arena::Arena;
 use crate::pages::arena_advanced_tutorial::ArenaAdvancedTutorial;
 use crate::pages::batch::Batch;
+use crate::pages::ccd_tutorial::CcdTutorial;
 use crate::pages::changelog::Changelog;
 use crate::pages::character_body::CharacterBody;
 use crate::pages::city_tutorial::CityTutorial;
@@ -86,11 +87,13 @@ use crate::pages::formula::Formula;
 use crate::pages::formula_tutorial::FormulaTutorial;
 use crate::pages::fracture_voxel_tutorial::FractureVoxelTutorial;
 use crate::pages::granular_tutorial::GranularTutorial;
+use crate::pages::hail_tutorial::HailTutorial;
 use crate::pages::gravity::Gravity;
 use crate::pages::integrators::Integrators;
 use crate::pages::jni::Jni;
 use crate::pages::joint_tutorial::JointTutorial;
 use crate::pages::jelly_tutorial::JellyTutorial;
+use crate::pages::jupiter_tutorial::JupiterTutorial;
 use crate::pages::maneuver_tutorial::ManeuverTutorial;
 use crate::pages::material_tutorial::MaterialTutorial;
 use crate::pages::moon_tutorial::MoonTutorial;
@@ -108,11 +111,14 @@ use crate::pages::satellite_tutorial::SatelliteTutorial;
 use crate::pages::scene_tutorial::SceneTutorial;
 use crate::pages::sensor_zone::SensorZone;
 use crate::pages::soft_body::SoftBody;
+use crate::pages::spin_tutorial::SpinTutorial;
 use crate::pages::solar_tutorial::SolarTutorial;
 use crate::pages::spectrum_tutorial::SpectrumTutorial;
+use crate::pages::tear_tutorial::TearTutorial;
 use crate::pages::vehicle_trigger_tutorial::VehicleTriggerTutorial;
 use crate::pages::volcano_tutorial::VolcanoTutorial;
 use crate::pages::weather_tutorial::WeatherTutorial;
+use crate::pages::tornado_tutorial::TornadoTutorial;
 use crate::pages::vehicle_controller::VehicleController;
 use crate::pages::volcano::Volcano;
 use crate::pages::voxel::Voxel;
@@ -227,9 +233,13 @@ pub fn Home() -> Element {
                     RagdollTutorial {}
                     RopeTutorial {}
                     GranularTutorial {}
+                    CcdTutorial {}
+                    TearTutorial {}
                     WeatherTutorial {}
                     VolcanoTutorial {}
                     CityTutorial {}
+                    TornadoTutorial {}
+                    HailTutorial {}
                     ReentryTutorial {}
                     PerturbationTutorial {}
                     SatelliteTutorial {}
@@ -238,6 +248,8 @@ pub fn Home() -> Element {
                     SpectrumTutorial {}
                     ManeuverTutorial {}
                     MoonTutorial {}
+                    SpinTutorial {}
+                    JupiterTutorial {}
                     DebugReplay {}
                     Jni {}
                     Ffm {}

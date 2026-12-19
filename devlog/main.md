@@ -265,3 +265,4 @@ log: 2026-12-19 01:54:52 - [Refresh the mps-web chapters against the current imp
 log: 2026-12-19 11:10:31 - [Add the scene-baking tutorial page to the docs site](logs/2026-12-19_11-10-31.md).
 log: 2026-12-19 11:16:05 - [Split the practical examples chapter into focused tutorial pages and regroup the sidebar](logs/2026-12-19_11-16-05.md).
 log: 2026-12-19 14:56:15 - [Add seven tutorial chapters for rigid, soft, weather and space](logs/2026-12-19_14-56-15.md).
+log: 2026-12-19 15:59:39 - [Add six tutorial chapters for CCD, tearing, hazards and space](logs/2026-12-19_15-59-39.md).
