@@ -65,7 +65,9 @@ use crate::pages::arena_advanced_tutorial::ArenaAdvancedTutorial;
 use crate::pages::batch::Batch;
 use crate::pages::changelog::Changelog;
 use crate::pages::character_body::CharacterBody;
+use crate::pages::city_tutorial::CityTutorial;
 use crate::pages::cloth_tutorial::ClothTutorial;
+use crate::pages::collision_filter_tutorial::CollisionFilterTutorial;
 use crate::pages::cosmos::Cosmos;
 use crate::pages::cosmos_arena::CosmosArena;
 use crate::pages::cosmos_flight::CosmosFlight;
@@ -83,6 +85,7 @@ use crate::pages::force_queue::ForceQueue;
 use crate::pages::formula::Formula;
 use crate::pages::formula_tutorial::FormulaTutorial;
 use crate::pages::fracture_voxel_tutorial::FractureVoxelTutorial;
+use crate::pages::granular_tutorial::GranularTutorial;
 use crate::pages::gravity::Gravity;
 use crate::pages::integrators::Integrators;
 use crate::pages::jni::Jni;
@@ -92,11 +95,15 @@ use crate::pages::maneuver_tutorial::ManeuverTutorial;
 use crate::pages::material_tutorial::MaterialTutorial;
 use crate::pages::moon_tutorial::MoonTutorial;
 use crate::pages::moons::Moons;
+use crate::pages::perturbation_tutorial::PerturbationTutorial;
 use crate::pages::pipeline_tutorial::PipelineTutorial;
 use crate::pages::quickstart::Quickstart;
 use crate::pages::query_character_tutorial::QueryCharacterTutorial;
+use crate::pages::ragdoll_tutorial::RagdollTutorial;
 use crate::pages::recipes::Recipes;
+use crate::pages::reentry_tutorial::ReentryTutorial;
 use crate::pages::rocket_tutorial::RocketTutorial;
+use crate::pages::rope_tutorial::RopeTutorial;
 use crate::pages::satellite_tutorial::SatelliteTutorial;
 use crate::pages::scene_tutorial::SceneTutorial;
 use crate::pages::sensor_zone::SensorZone;
@@ -216,8 +223,15 @@ pub fn Home() -> Element {
                     ClothTutorial {}
                     JellyTutorial {}
                     SceneTutorial {}
+                    CollisionFilterTutorial {}
+                    RagdollTutorial {}
+                    RopeTutorial {}
+                    GranularTutorial {}
                     WeatherTutorial {}
                     VolcanoTutorial {}
+                    CityTutorial {}
+                    ReentryTutorial {}
+                    PerturbationTutorial {}
                     SatelliteTutorial {}
                     SolarTutorial {}
                     RocketTutorial {}

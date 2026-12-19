@@ -1,0 +1,310 @@
+use dioxus::prelude::*;
+use dioxus_i18n::t;
+
+// The code stays in module-level constants, never in an `rsx!` literal: a
+// literal inside `rsx!` is parsed as a format string, so a brace in C would
+// start an interpolation. Interpolating the constant renders it verbatim.
+
+const RE_S2_C1: &str = r##"/* Prograde at (0, R_E + 400 km, 0) runs along -x, so retrograde is +x. */
+struct Vec3 retro = { 1.0, 0.0, 0.0 };
+double m_plan = 0.0;
+struct Vec3 dv = { 0.0, 0.0, 0.0 };
+
+/* Planning twin: a 12 s burn at 18.2 kg/s returns mass and delta-v, no body. */
+if (cosmos_rocket_burn_step(m, M_DRY, ISP, 18.2, retro, 12.0, &m_plan, &dv) != 0)
+    return 1;                    /* m_plan = 5 982.0 kg, dv = (105.3, 0, 0) m/s */
+
+/* Applied twin: the same burn in 24 steps of 0.5 s, written onto the body.
+   No world step between them: the 12 s arc is applied as one impulse in 24
+   mass chunks. Interleave cosmos_world_step to fly it as a finite burn. */
+for (int i = 0; i < 24; i++)
+    if (cosmos_apply_body_burn(world, body, M_DRY, ISP, 18.2, retro, DT, &m) != 0)
+        return 1;"##;
+
+const RE_S3_C2: &str = r##"/* One world, Earth as the central body, the terrestrial profile forced. */
+struct CosmosWorld *world = cosmos_world_create(DT, 8, 1, 1, 1, 0.0);
+cosmos_world_set_central_body(world, 3);          /* 3 = Earth: the datum */
+cosmos_world_set_atmosphere_model(world, COSMOS_ATMOSPHERE_EARTH);
+
+/* Cd and area, not beta: the drag path evaluates the density and the force. */
+uint64_t body = cosmos_world_insert_body(world,
+    cosmos_satellite_builder(M_DRY + M_PROP, 0.0, R_E + 400000.0, 0.0,
+                             -7668.6, 0.0, 0.0, R_NOSE));
+cosmos_world_set_perturbation(world, body, CD, AREA, 1,
+                              0.0, 0.0, 0, 0.0, 0.0, 0.0, 0, 0.0, 0.0, 0);
+
+/* The density the drag path will read, sampled once for the table above. */
+double rho = 0.0;
+struct Bool ok = space_standard_atmosphere_density(400000.0, &rho);
+if (!ok._0) return 1;             /* below -5 000 m or non-finite: rho untouched */"##;
+
+const RE_S4_C3: &str = r##"/* The watch line: the datum, the co-rotating air, q and the flux. */
+struct Vec3 p, v, wind, rel;
+cosmos_body_translation_out(world, body, &p);
+cosmos_body_linvel_out(world, body, &v);
+
+double alt = sqrt(p.x * p.x + p.y * p.y + p.z * p.z) - R_E;
+wind.x = -OMEGA * p.y;            /* the atmosphere turns with the planet */
+wind.y =  OMEGA * p.x;
+wind.z =  0.0;
+rel.x = v.x - wind.x;
+rel.y = v.y - wind.y;
+rel.z = v.z - wind.z;
+
+double v_rel = sqrt(rel.x * rel.x + rel.y * rel.y + rel.z * rel.z);
+space_standard_atmosphere_density(alt, &rho);   /* the drag path's own model */
+double q    = 0.5 * rho * v_rel * v_rel;                            /* Pa */
+double flux = 1.83e-4 * sqrt(rho / R_NOSE) * v_rel * v_rel * v_rel; /* W/m^2 */"##;
+
+const RE_S5_C4: &str = r##"/* Hover-slam: a = v^2/(2h) + g0 keeps the vehicle on v^2 = 2 a h,
+   so h -> 0 and v -> 0 together, whatever the drag did on the way down. */
+if (alt < LAND_H && alt > 0.1 && speed > 0.05) {
+    double a_req = speed * speed / (2.0 * alt) + G0;   /* 24.5 m/s^2 at 200 m */
+    double mdot  = m * a_req / (ISP * G0);             /* 49.8 kg/s at 5 982.0 kg */
+    struct Vec3 up = { -v.x / speed, -v.y / speed, -v.z / speed };
+    cosmos_apply_body_burn(world, body, M_DRY, ISP, mdot, up, DT, &m);
+}"##;
+
+const RE_S6_C5: &str = r##"/* reentry.c - one capsule from a 400 km orbit to rest, on the C ABI alone.
+   Build: cc reentry.c -lm -l:libmps.so   (the mps-jni / mps-ffm cdylib) */
+#include "rigid_body.h"
+#include "cosmos.h"
+#include <math.h>
+#include <stdio.h>
+
+#define MU       3.986004415e14  /* m^3/s^2, EARTH_GM: where the table starts */
+#define R_E      6.3781363e6     /* m, EARTH_EQ_RADIUS = the altitude datum */
+#define OMEGA    7.292115e-5     /* rad/s, EARTH_ROTATION_RATE */
+#define G0       9.80665
+#define DT       0.5             /* s */
+#define M_DRY    5000.0          /* kg */
+#define M_PROP   1200.0          /* kg */
+#define CD       1.3
+#define AREA     12.5664         /* m^2 = pi * 2^2: a 4 m capsule */
+#define R_NOSE   2.0             /* m */
+#define ISP      300.0           /* s */
+#define MDOT_DEO 18.2            /* kg/s for 12 s: 218 kg, 105.3 m/s */
+#define LAND_H   200.0           /* m, the landing-burn trigger */
+
+int main(void) {
+    double m = M_DRY + M_PROP;            /* 6 200.0 kg */
+    double t = 0.0, alt = 0.0, rho = 0.0;
+    double speed = 0.0, v_rel = 0.0;
+    struct Vec3 p, v, wind, rel;
+    int n = 0;
+
+    /* 1. The world: Earth's field, the US Standard Atmosphere 1976, 0.5 s. */
+    struct CosmosWorld *world = cosmos_world_create(DT, 8, 1, 1, 1, 0.0);
+    if (world == NULL) return 1;
+    cosmos_world_set_central_body(world, 3);             /* 3 = Earth */
+    cosmos_world_set_atmosphere_model(world, COSMOS_ATMOSPHERE_EARTH);
+
+    /* 2. The capsule: 400 km circular, prograde along -x at (0, R_E+400 km, 0). */
+    uint64_t body = cosmos_world_insert_body(world,
+        cosmos_satellite_builder(m, 0.0, R_E + 400000.0, 0.0,
+                                 -7668.6, 0.0, 0.0, R_NOSE));
+    if (body == 0) return 1;
+
+    /* 3. Drag: Cd and area; the world measures the altitude against the datum. */
+    cosmos_world_set_perturbation(world, body, CD, AREA, 1,
+                                  0.0, 0.0, 0, 0.0, 0.0, 0.0, 0, 0.0, 0.0, 0);
+
+    /* 4. The deorbit burn: 24 steps of 0.5 s at 18.2 kg/s, one impulse. */
+    struct Vec3 retro = { 1.0, 0.0, 0.0 };
+    for (int i = 0; i < 24; i++)
+        if (cosmos_apply_body_burn(world, body, M_DRY, ISP, MDOT_DEO, retro, DT, &m) != 0)
+            return 1;
+    printf("entry mass %.1f kg, beta %.1f kg/m^2\n", m, m / (CD * AREA));
+
+    /* 5. Descent: read, watch, land, step. */
+    printf("      t        alt        rho        q     flux    v_rel\n");
+    printf("      s         km     kg/m^3      kPa  MW/m^2      m/s\n");
+    for (;;) {
+        if (cosmos_body_translation_out(world, body, &p) != 1) return 1;
+        if (cosmos_body_linvel_out(world, body, &v) != 1) return 1;
+
+        alt   = sqrt(p.x * p.x + p.y * p.y + p.z * p.z) - R_E;
+        speed = sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
+        wind.x = -OMEGA * p.y;
+        wind.y =  OMEGA * p.x;
+        wind.z =  0.0;
+        rel.x = v.x - wind.x;
+        rel.y = v.y - wind.y;
+        rel.z = v.z - wind.z;
+        v_rel = sqrt(rel.x * rel.x + rel.y * rel.y + rel.z * rel.z);
+
+        if (alt <= 0.0 || t > 4000.0) break;
+
+        space_standard_atmosphere_density(alt, &rho);
+        double q    = 0.5 * rho * v_rel * v_rel;
+        double flux = 1.83e-4 * sqrt(rho / R_NOSE) * v_rel * v_rel * v_rel;
+
+        if (++n % 60 == 0 || alt < LAND_H)
+            printf("%7.0f %10.1f %10.3e %9.3f %7.3f %8.1f\n",
+                   t, alt / 1000.0, rho, q / 1000.0, flux / 1.0e6, v_rel);
+
+        if (alt < LAND_H && alt > 0.1 && speed > 0.05) {
+            double a_req = speed * speed / (2.0 * alt) + G0;  /* hover-slam */
+            double mdot  = m * a_req / (ISP * G0);            /* thrust / exhaust */
+            struct Vec3 up = { -v.x / speed, -v.y / speed, -v.z / speed };
+            if (cosmos_apply_body_burn(world, body, M_DRY, ISP, mdot, up, DT, &m) != 0)
+                return 1;
+        }
+
+        int32_t rc = cosmos_world_step(world, DT);  /* 500 = Stepped(0.5 s) */
+        if (rc < -1) return 1;                      /* -2..-4 = skipped */
+        t += DT;
+    }
+
+    printf("landed: t %.1f s, altitude %.2f m, speed %.2f m/s, mass %.1f kg\n",
+           t, alt, speed, m);
+    cosmos_world_destroy(world);
+    return 0;
+}"##;
+
+/// A capsule re-enters from a 400 km orbit and lands — the whole descent on the
+/// published C ABI.
+///
+/// Prose lives in `i18n/locales/*.ftl` (`re-*`); every C name below is the
+/// generated header's (`rigid_body.h`, `cosmos.h`) and every constant is the
+/// engine's (`EARTH_GM`, `EARTH_EQ_RADIUS`, `EARTH_ROTATION_RATE`).
+pub fn ReentryTutorial() -> Element {
+    rsx! {
+        section { id: "sec-tutorial-reentry", class: "doc-section",
+
+        div { class: "page-head",
+            div {
+                div { class: "page-tag", { t!("re-tag") } }
+                h1 { class: "page-title", { t!("re-title") } }
+                p { class: "page-desc", { t!("re-desc") } }
+            }
+            div { class: "page-index", "T·22" }
+        }
+
+            // ── 1. What this page does ─────────────────────────────────────
+            div { class: "section-card",
+                p { class: "p-lead", { t!("re-s1-p1") } }
+            }
+
+            // ── 2. The orbit and the retro burn ────────────────────────────
+            div { class: "section-divider",
+                h2 { class: "section-heading", { t!("re-s2-title") } }
+                p { class: "p-lead", { t!("re-s2-p1") } }
+                div { class: "table-wrap",
+                    table {
+                        thead { tr {
+                            th { { t!("re-s2-t1-h1") } }
+                            th { { t!("re-s2-t1-h2") } }
+                            th { { t!("re-s2-t1-h3") } }
+                        } }
+                        tbody {
+                            tr {
+                                td { { t!("re-s2-t1-r1c1") } }
+                                td { { t!("re-s2-t1-r1c2") } }
+                                td { { t!("re-s2-t1-r1c3") } }
+                            }
+                            tr {
+                                td { { t!("re-s2-t1-r2c1") } }
+                                td { { t!("re-s2-t1-r2c2") } }
+                                td { { t!("re-s2-t1-r2c3") } }
+                            }
+                            tr {
+                                td { { t!("re-s2-t1-r3c1") } }
+                                td { { t!("re-s2-t1-r3c2") } }
+                                td { { t!("re-s2-t1-r3c3") } }
+                            }
+                            tr {
+                                td { { t!("re-s2-t1-r4c1") } }
+                                td { { t!("re-s2-t1-r4c2") } }
+                                td { { t!("re-s2-t1-r4c3") } }
+                            }
+                        }
+                    }
+                }
+                p { class: "p-muted", { t!("re-s2-p2") } }
+                div { class: "code-block",
+                    pre { code { { RE_S2_C1 } } }
+                }
+                p { class: "p-muted", { t!("re-s2-p3") } }
+            }
+
+            // ── 3. Density: table up high, layer chain down low ────────────
+            div { class: "section-divider",
+                h2 { class: "section-heading", { t!("re-s3-title") } }
+                p { class: "p-lead", { t!("re-s3-p1") } }
+                p { class: "p-muted", { t!("re-s3-p2") } }
+                div { class: "table-wrap",
+                    table {
+                        thead { tr {
+                            th { { t!("re-s3-t1-h1") } }
+                            th { { t!("re-s3-t1-h2") } }
+                        } }
+                        tbody {
+                            tr {
+                                td { { t!("re-s3-t1-r1c1") } }
+                                td { { t!("re-s3-t1-r1c2") } }
+                            }
+                            tr {
+                                td { { t!("re-s3-t1-r2c1") } }
+                                td { { t!("re-s3-t1-r2c2") } }
+                            }
+                            tr {
+                                td { { t!("re-s3-t1-r3c1") } }
+                                td { { t!("re-s3-t1-r3c2") } }
+                            }
+                            tr {
+                                td { { t!("re-s3-t1-r4c1") } }
+                                td { { t!("re-s3-t1-r4c2") } }
+                            }
+                            tr {
+                                td { { t!("re-s3-t1-r5c1") } }
+                                td { { t!("re-s3-t1-r5c2") } }
+                            }
+                        }
+                    }
+                }
+                p { class: "p-muted", { t!("re-s3-p3") } }
+                div { class: "code-block",
+                    pre { code { { RE_S3_C2 } } }
+                }
+                p { class: "p-muted", { t!("re-s3-p4") } }
+            }
+
+            // ── 4. Drag, dynamic pressure, heating proxy ───────────────────
+            div { class: "section-divider",
+                h2 { class: "section-heading", { t!("re-s4-title") } }
+                p { class: "p-lead", { t!("re-s4-p1") } }
+                p { class: "p-muted", { t!("re-s4-p2") } }
+                p { class: "p-muted", { t!("re-s4-p3") } }
+                p { class: "p-muted", { t!("re-s4-p4") } }
+                p { class: "p-muted", { t!("re-s4-p5") } }
+                div { class: "code-block",
+                    pre { code { { RE_S4_C3 } } }
+                }
+                p { class: "p-muted", { t!("re-s4-p6") } }
+            }
+
+            // ── 5. The landing burn ────────────────────────────────────────
+            div { class: "section-divider",
+                h2 { class: "section-heading", { t!("re-s5-title") } }
+                p { class: "p-lead", { t!("re-s5-p1") } }
+                p { class: "p-muted", { t!("re-s5-p2") } }
+                div { class: "code-block",
+                    pre { code { { RE_S5_C4 } } }
+                }
+                p { class: "p-muted", { t!("re-s5-p3") } }
+            }
+
+            // ── 6. The complete descent program ────────────────────────────
+            div { class: "section-divider",
+                h2 { class: "section-heading", { t!("re-s6-title") } }
+                p { class: "p-lead", { t!("re-s6-p1") } }
+                div { class: "code-block",
+                    pre { code { { RE_S6_C5 } } }
+                }
+                p { class: "p-muted", { t!("re-s6-p2") } }
+            }
+
+        }
+    }
+}

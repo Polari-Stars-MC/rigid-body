@@ -262,7 +262,7 @@ pub fn VolcanoTutorial() -> Element {
                     h1 { class: "page-title", { t!("vc-title") } }
                     p { class: "page-desc", { t!("vc-desc") } }
                 }
-                div { class: "page-index", "T·16" }
+                div { class: "page-index", "T·20" }
             }
 
             // ── Intro ───────────────────────────────────────────────────

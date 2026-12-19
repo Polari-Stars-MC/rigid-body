@@ -202,7 +202,7 @@ pub fn ManeuverTutorial() -> Element {
                 h1 { class: "page-title", { t!("mn-title") } }
                 p { class: "page-desc", { t!("mn-desc") } }
             }
-            div { class: "page-index", "T·21" }
+            div { class: "page-index", "T·28" }
         }
 
             // ── Page intro ─────────────────────────────────────────────

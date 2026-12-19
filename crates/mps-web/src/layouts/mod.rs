@@ -66,6 +66,10 @@ const NAV: &[(&str, &[(&str, &str)])] = &[
             ("sec-tutorial-cloth", "nav-tutorial-cloth"),
             ("sec-tutorial-jelly", "nav-tutorial-jelly"),
             ("sec-tutorial-scene", "nav-tutorial-scene"),
+            ("sec-tutorial-filters", "nav-tutorial-filters"),
+            ("sec-tutorial-ragdoll", "nav-tutorial-ragdoll"),
+            ("sec-tutorial-rope", "nav-tutorial-rope"),
+            ("sec-tutorial-granular", "nav-tutorial-granular"),
         ],
     ),
     (
@@ -73,11 +77,14 @@ const NAV: &[(&str, &[(&str, &str)])] = &[
         &[
             ("sec-tutorial-weather", "nav-tutorial-weather"),
             ("sec-tutorial-volcano", "nav-tutorial-volcano"),
+            ("sec-tutorial-city", "nav-tutorial-city"),
         ],
     ),
     (
         "nav-group-tutorials-space",
         &[
+            ("sec-tutorial-reentry", "nav-tutorial-reentry"),
+            ("sec-tutorial-perturbations", "nav-tutorial-perturbations"),
             ("sec-tutorial-satellite", "nav-tutorial-satellite"),
             ("sec-tutorial-solar", "nav-tutorial-solar"),
             ("sec-tutorial-rocket", "nav-tutorial-rocket"),
