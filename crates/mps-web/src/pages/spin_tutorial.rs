@@ -156,6 +156,125 @@ step 50  |w| 0.001260 rad/s  pointing error 0.0000 deg
 step 60  |w| 0.000332 rad/s  pointing error 0.0000 deg
 step 64  |w| 0.000194 rad/s  pointing error 0.0000 deg"##;
 
+const SCENE_FFM: &str = r##"// SpinFfm.java -- the same despin loop with no binding layer: every cosmos
+// entry is looked up by its C name, and struct Vec3 is three f64 in a row.
+package org.polaris2023.mps;
+
+import java.lang.foreign.*;
+import java.lang.invoke.MethodHandle;
+import java.nio.file.Path;
+
+import static java.lang.foreign.ValueLayout.*;
+
+public final class SpinFfm {
+    static final Linker LINKER = Linker.nativeLinker();
+    static final MemoryLayout VEC3  = MemoryLayout.structLayout(C_DOUBLE, C_DOUBLE, C_DOUBLE);
+    static final MemoryLayout SEVEN = MemoryLayout.sequenceLayout(7, JAVA_DOUBLE);
+    static final MemoryLayout BOOL  = MemoryLayout.structLayout(JAVA_BYTE);   // struct Bool
+
+    static final double SAT_MASS   = 500.0;
+    static final double SAT_RADIUS = 2.0;
+    static final double I_AXIS     = 0.4 * SAT_MASS * SAT_RADIUS * SAT_RADIUS;  // 800 kg*m^2
+    static final double DT         = 0.25;
+    static final double SPIN       = 1.0;     // rad/s, about the boresight
+    static final double GAIN       = 0.5;     // 1/s, the despin loop
+    static final int    STEPS      = 65;
+
+    static MethodHandle fn(SymbolLookup lib, String name, FunctionDescriptor descriptor) {
+        return LINKER.downcallHandle(lib.find(name).orElseThrow(), descriptor);
+    }
+
+    public static void main(String[] args) throws Throwable {
+        String probeLib = args[0];                  // mps_ffm.dll / libmps_ffm.so
+        String worldLib = args[1];                  // the mps-jni cdylib: mps.dll / libmps.so
+
+        try (Arena arena = Arena.ofConfined()) {
+            SymbolLookup probe = SymbolLookup.libraryLookup(Path.of(probeLib), arena);
+            SymbolLookup lib   = SymbolLookup.libraryLookup(Path.of(worldLib), arena);
+
+            // Probe first: struct Bool is one byte, so a probe call returns a group
+            // layout and the handle takes the arena as its first argument.
+            MethodHandle supportsFfm = fn(probe, "abi_supports_ffm",
+                    FunctionDescriptor.of(BOOL));
+            if (((MemorySegment) supportsFfm.invokeExact((SegmentAllocator) arena)).get(JAVA_BYTE, 0L) == 0)
+                throw new IllegalStateException("cdylib reports no FFM surface");
+
+            MethodHandle worldCreate = fn(lib, "cosmos_world_create",
+                    FunctionDescriptor.of(ADDRESS, JAVA_DOUBLE, JAVA_INT, JAVA_INT,
+                            JAVA_INT, JAVA_INT, JAVA_DOUBLE));
+            MethodHandle satelliteBuilder = fn(lib, "cosmos_satellite_builder",
+                    FunctionDescriptor.of(ADDRESS, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE,
+                            JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE));
+            MethodHandle setAngularDamping = fn(lib, "cosmos_builder_set_angular_damping",
+                    FunctionDescriptor.ofVoid(ADDRESS, JAVA_DOUBLE));
+            MethodHandle insertBody = fn(lib, "cosmos_world_insert_body",
+                    FunctionDescriptor.of(JAVA_LONG, ADDRESS, ADDRESS));
+            MethodHandle setAngvel = fn(lib, "cosmos_body_set_angvel",
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_LONG,
+                            JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE));
+            MethodHandle angvelOut = fn(lib, "cosmos_body_angvel_out",
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS));
+            MethodHandle addTorqueImpulse = fn(lib, "cosmos_body_add_torque_impulse",
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_LONG,
+                            JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE));
+            MethodHandle worldStep = fn(lib, "cosmos_world_step",
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_DOUBLE));
+            MethodHandle snapshot = fn(lib, "cosmos_world_dynamic_body_snapshot",
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS, JAVA_INT));
+            MethodHandle worldDestroy = fn(lib, "cosmos_world_destroy",
+                    FunctionDescriptor.ofVoid(ADDRESS));
+
+            // dt, solver iterations, ccd substeps, 2 = Yoshida4, verlet substeps, softening.
+            MemorySegment world = (MemorySegment) worldCreate.invokeExact(DT, 8, 1, 2, 1, 0.0);
+            MemorySegment b = (MemorySegment) satelliteBuilder.invokeExact(
+                    SAT_MASS, 7.0e6, 0.0, 0.0, 0.0, 7.546e3, 0.0, SAT_RADIUS);
+            setAngularDamping.invokeExact(b, 0.0);   // the despin is commanded, not decayed
+            long sat = (long) insertBody.invokeExact(world, b);
+            if (sat == 0L) throw new IllegalStateException("insert refused");   // uint64: 0 = failure
+
+            // Acquire: the spin axis is the boresight, so spinning it up moves the target nowhere.
+            if ((int) setAngvel.invokeExact(world, sat, 0.0, 0.0, SPIN) != 0)
+                throw new IllegalStateException("set_angvel");
+
+            MemorySegment w = arena.allocate(VEC3);
+            MemorySegment handles = arena.allocate(JAVA_LONG);   // uint64_t handles[1]
+            MemorySegment poses = arena.allocate(SEVEN);         // double poses[7]
+
+            for (int step = 0; step < STEPS; step++) {
+                if ((int) angvelOut.invokeExact(world, sat, w) != 1)
+                    throw new IllegalStateException("angvel_out");
+                double wx = w.get(C_DOUBLE, 0L);
+                double wy = w.get(C_DOUBLE, 8L);
+                double wz = w.get(C_DOUBLE, 16L);
+                double speed = Math.sqrt(wx * wx + wy * wy + wz * wz);
+                if (speed > 0.0) {
+                    // Minus the measured spin: 800 * 0.5 * 0.25 = 100 N*m*s per rad/s.
+                    double k = I_AXIS * GAIN * DT;
+                    if ((int) addTorqueImpulse.invokeExact(world, sat,
+                            -k * wx, -k * wy, -k * wz) != 0)
+                        throw new IllegalStateException("add_torque_impulse");
+                }
+                if ((int) worldStep.invokeExact(world, DT) < 0)
+                    throw new IllegalStateException("step rejected");   // < 0 = skipped
+
+                if (step % 10 == 0 || step == STEPS - 1) {
+                    if ((int) snapshot.invokeExact(world, handles, poses, 1) != 1)
+                        throw new IllegalStateException("snapshot");
+                    // Quaternion i, j, k, w: the third column of the rotation is the boresight.
+                    double qx = poses.get(C_DOUBLE, 24L);
+                    double qy = poses.get(C_DOUBLE, 32L);
+                    double bz = 1.0 - 2.0 * (qx * qx + qy * qy);
+                    double error = Math.toDegrees(Math.acos(Math.min(1.0, Math.max(-1.0, bz))));
+                    System.out.printf("step %2d  |w| %.6f rad/s  pointing error %.4f deg%n",
+                            step, speed, error);
+                }
+            }
+
+            worldDestroy.invokeExact(world);
+        }
+    }
+}"##;
+
 /// Spin stabilisation and attitude control — giving a body spin, the torque-free
 /// response it gets, the damping that removes it and the impulse that changes it,
 /// ending in a spin-stabilised observation satellite.
@@ -335,8 +454,11 @@ pub fn SpinTutorial() -> Element {
             p { class: "p-muted", { t!("sp-s5-p2") } }
             p { class: "p-muted", { t!("sp-s5-p3") } }
 
-            div { class: "code-block",
-                pre { code { { SCENE_C } } }
+            div { class: "code-lang-group",
+                pre { "data-lang": "c", code { { SCENE_C } } }
+                // No jni frame: cosmos_body_set_angvel, cosmos_body_angvel_out and
+                // cosmos_body_add_torque_impulse have no MPSNative entry.
+                pre { "data-lang": "ffm", code { { SCENE_FFM } } }
             }
 
             p { class: "p-muted", { t!("sp-s5-p4") } }

@@ -26,6 +26,113 @@ fluidSetPipelineLimits(world, fluid,
 fluidSetStackMode(world, fluid, 1);              // 1 = one stack per cell
 fluidSetStepOptions(world, fluid, 1, 1, 1, 0);   // stack / SIMD / parallel / keep the sweep"##;
 
+const FL_S1_FFM: &str = r##"// The same pool through java.lang.foreign. The u32 handles are ints here and
+// the refusal is 0xFFFFFFFF, which reads as -1.
+import java.lang.foreign.*;
+import java.lang.invoke.MethodHandle;
+import java.nio.file.Path;
+
+import static java.lang.foreign.ValueLayout.*;
+
+public final class FluidPoolFfm {
+    static final MemoryLayout BOOL = MemoryLayout.structLayout(JAVA_BYTE);
+    static final MemoryLayout VEC3 = MemoryLayout.structLayout(C_DOUBLE, C_DOUBLE, C_DOUBLE);
+
+    public static void main(String[] args) throws Throwable {
+        Linker linker = Linker.nativeLinker();
+        try (Arena arena = Arena.ofConfined()) {
+            // A struct return makes the handle take a SegmentAllocator first;
+            // invokeExact matches the static type, so bind it as that type.
+            SegmentAllocator alloc = arena;
+            SymbolLookup probe = SymbolLookup.libraryLookup(Path.of(args[0]), arena);  // mps_ffm
+            SymbolLookup lib = SymbolLookup.libraryLookup(Path.of(args[1]), arena);    // libmps
+
+            MethodHandle supportsFfm = linker.downcallHandle(
+                    probe.find("abi_supports_ffm").orElseThrow(), FunctionDescriptor.of(BOOL));
+            if (((MemorySegment) supportsFfm.invokeExact(alloc)).get(JAVA_BYTE, 0L) == 0) {
+                throw new IllegalStateException("probe: no FFM surface");
+            }
+
+            MethodHandle worldCreate = linker.downcallHandle(lib.find("world_create").orElseThrow(),
+                    FunctionDescriptor.of(ADDRESS, VEC3));
+            MethodHandle fluidCreate = linker.downcallHandle(lib.find("fluid_create").orElseThrow(),
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, C_DOUBLE, C_DOUBLE, C_DOUBLE,
+                            C_DOUBLE, C_DOUBLE, C_DOUBLE, C_DOUBLE, C_DOUBLE));
+            MethodHandle addParticle = linker.downcallHandle(
+                    lib.find("fluid_add_particle").orElseThrow(),
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, C_DOUBLE, C_DOUBLE,
+                            C_DOUBLE, C_DOUBLE, C_DOUBLE, C_DOUBLE, C_DOUBLE));
+            MethodHandle setLimits = linker.downcallHandle(
+                    lib.find("fluid_set_pipeline_limits").orElseThrow(),
+                    FunctionDescriptor.of(BOOL, ADDRESS, JAVA_INT, JAVA_INT, JAVA_INT,
+                            JAVA_INT, JAVA_INT));
+            MethodHandle setStackMode = linker.downcallHandle(
+                    lib.find("fluid_set_stack_mode").orElseThrow(),
+                    FunctionDescriptor.of(BOOL, ADDRESS, JAVA_INT, JAVA_INT));
+            MethodHandle setStepOptions = linker.downcallHandle(
+                    lib.find("fluid_set_step_options").orElseThrow(),
+                    FunctionDescriptor.of(BOOL, ADDRESS, JAVA_INT, JAVA_INT, BOOL, BOOL, BOOL));
+            MethodHandle particleCount = linker.downcallHandle(
+                    lib.find("fluid_particle_count").orElseThrow(),
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT));
+            MethodHandle worldDestroy = linker.downcallHandle(
+                    lib.find("world_destroy").orElseThrow(), FunctionDescriptor.ofVoid(ADDRESS));
+
+            MemorySegment world = (MemorySegment) worldCreate.invokeExact(vec(arena, 0.0, -9.81, 0.0));
+
+            // h = 0.25 m, k = 2000, rho0 = 1000, mu = 0.01, sigma = 0.02.
+            int fluid = (int) fluidCreate.invokeExact(world, 0.0, -9.81, 0.0,
+                    0.25, 2000.0, 1000.0, 0.01, 0.02);
+            if (fluid == -1) throw new IllegalStateException("fluid_create refused");
+
+            // Fill the cloud before the first step; every call returns the index or -1.
+            for (int x = 0; x < 32; x++) {
+                for (int y = 0; y < 32; y++) {
+                    for (int z = 0; z < 8; z++) {
+                        int index = (int) addParticle.invokeExact(world, fluid,
+                                x * 0.2, 2.0 + z * 0.2, y * 0.2,
+                                0.0, 0.0, 0.0, 1.0e-3);
+                        if (index == -1) throw new IllegalStateException("particle refused");
+                    }
+                }
+            }
+
+            // The pipeline re-reads these on every step, so they can change while it runs.
+            requireTrue((MemorySegment) setLimits.invokeExact(alloc, world, fluid,
+                    1 << 20 /* particle cap, 0 = no cap */,
+                    256 /* cells per axis */, 1 << 20 /* cells */, 1 << 22 /* pairs */),
+                    "limits");
+            requireTrue((MemorySegment) setStackMode.invokeExact(alloc, world, fluid, 1),
+                    "stack mode");                          // 1 = one stack per cell
+            requireTrue((MemorySegment) setStepOptions.invokeExact(alloc, world, fluid,
+                    1, bool(arena, true), bool(arena, true), bool(arena, false)),
+                    "step options");                        // stack / SIMD / parallel / no sweep
+
+            System.out.printf("pool ready: %d particles%n",
+                    (int) particleCount.invokeExact(world, fluid));
+            worldDestroy.invokeExact(world);
+        }
+    }
+
+    static void requireTrue(MemorySegment bool, String what) {
+        if (bool.get(JAVA_BYTE, 0L) == 0) throw new IllegalStateException(what);
+    }
+
+    static MemorySegment vec(Arena arena, double x, double y, double z) {
+        MemorySegment v = arena.allocate(VEC3);
+        v.set(C_DOUBLE, 0L, x);
+        v.set(C_DOUBLE, 8L, y);
+        v.set(C_DOUBLE, 16L, z);
+        return v;
+    }
+
+    static MemorySegment bool(Arena arena, boolean value) {
+        MemorySegment b = arena.allocate(BOOL);
+        b.set(JAVA_BYTE, 0L, (byte) (value ? 1 : 0));
+        return b;
+    }
+}"##;
+
 const FL_S2_C1: &str = r##"// The world owns the frame: bodies, then every fluid, then the proxy read-back
 long world = worldCreate(0, -9.81, 0);
 // ... create the pool and add its particles ...
@@ -144,8 +251,10 @@ pub fn FluidTutorial() -> Element {
             h2 { class: "section-heading", { t!("fl-s1-title") } }
             p { class: "p-lead", { t!("fl-s1-p1") } }
             p { class: "p-muted", { t!("fl-s1-p2") } }
-            div { class: "code-block",
-                pre { code { { FL_S1_C1 } } }
+            // No C surface: the complete pool program here is the Java/JNI original.
+            div { class: "code-lang-group",
+                pre { "data-lang": "jni", code { { FL_S1_C1 } } }
+                pre { "data-lang": "ffm", code { { FL_S1_FFM } } }
             }
             p { class: "p-muted", { t!("fl-s1-p3") } }
         }

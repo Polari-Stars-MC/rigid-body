@@ -204,6 +204,184 @@ public final class Flag {
     }
 }"##;
 
+const CL_S6_SCENE_FFM: &str = r##"// FlagFfm.java — the same flag with no binding layer: every entry is a C symbol
+// looked up at run time, and abi_supports_ffm comes from the mps_ffm probe.
+package org.polaris2023.mps;
+
+import java.lang.foreign.*;
+import java.lang.invoke.MethodHandle;
+import java.nio.file.Path;
+
+import static java.lang.foreign.ValueLayout.*;
+
+public final class FlagFfm {
+    private static final int    COLS = 12;
+    private static final int    ROWS = 10;
+    private static final double SPACING = 0.25;
+    private static final double MASS = 0.1;
+    private static final double TOP_Y = 3.0;
+
+    private static final MemoryLayout VEC3 = MemoryLayout.structLayout(
+            C_DOUBLE.withName("x"), C_DOUBLE.withName("y"), C_DOUBLE.withName("z"));
+    private static final MemoryLayout BOOL = MemoryLayout.structLayout(JAVA_BYTE);  // struct Bool
+
+    private static final Linker LINKER = Linker.nativeLinker();
+
+    private static MethodHandle fn(SymbolLookup lib, String name, FunctionDescriptor fd) {
+        return LINKER.downcallHandle(lib.find(name).orElseThrow(), fd);
+    }
+
+    // A struct return arrives in a segment the allocator hands back.
+    private static boolean ok(MemorySegment group) {
+        return group.get(JAVA_BYTE, 0L) != 0;
+    }
+
+    private static MemorySegment vec(Arena arena, double x, double y, double z) {
+        MemorySegment v = arena.allocate(VEC3);
+        v.set(C_DOUBLE, 0L, x);
+        v.set(C_DOUBLE, 8L, y);
+        v.set(C_DOUBLE, 16L, z);
+        return v;
+    }
+
+    public static void main(String[] args) throws Throwable {
+        // args[0] = mps_ffm probe cdylib, args[1] = world cdylib (libmps / mps.dll).
+        try (Arena arena = Arena.ofConfined()) {
+            SymbolLookup probe = SymbolLookup.libraryLookup(Path.of(args[0]), arena);
+            SymbolLookup lib = SymbolLookup.libraryLookup(Path.of(args[1]), arena);
+
+            MethodHandle supportsFfm = fn(probe, "abi_supports_ffm", FunctionDescriptor.of(BOOL));
+            if (!ok((MemorySegment) supportsFfm.invokeExact((SegmentAllocator) arena)))
+                throw new IllegalStateException("cdylib reports no FFM surface");
+
+            MethodHandle worldCreate = fn(lib, "world_create", FunctionDescriptor.of(ADDRESS, VEC3));
+            MethodHandle worldStep = fn(lib, "world_step", FunctionDescriptor.ofVoid(ADDRESS, C_DOUBLE));
+            MethodHandle worldDestroy = fn(lib, "world_destroy", FunctionDescriptor.ofVoid(ADDRESS));
+            MethodHandle lastCode = fn(lib, "last_error_code", FunctionDescriptor.of(JAVA_INT));
+
+            MethodHandle bodyCreate = fn(lib, "soft_body_create",
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, VEC3));
+            MethodHandle configure = fn(lib, "soft_body_configure_solver",
+                    FunctionDescriptor.of(BOOL, ADDRESS, JAVA_INT, JAVA_INT, JAVA_INT, C_DOUBLE));
+            MethodHandle addParticle = fn(lib, "soft_body_add_particle",
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT,
+                            C_DOUBLE, C_DOUBLE, C_DOUBLE, C_DOUBLE, BOOL));
+            MethodHandle addDistance = fn(lib, "soft_body_add_distance_constraint",
+                    FunctionDescriptor.of(BOOL, ADDRESS, JAVA_INT, JAVA_INT, JAVA_INT, C_DOUBLE));
+            MethodHandle addBending = fn(lib, "soft_body_add_bending",
+                    FunctionDescriptor.of(BOOL, ADDRESS, JAVA_INT, JAVA_INT, JAVA_INT));
+            MethodHandle addTriangle = fn(lib, "soft_body_add_triangle",
+                    FunctionDescriptor.of(BOOL, ADDRESS, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT));
+            MethodHandle applyWind = fn(lib, "soft_body_apply_wind",
+                    FunctionDescriptor.of(BOOL, ADDRESS, JAVA_INT, VEC3, C_DOUBLE));
+            MethodHandle setSelfCollision = fn(lib, "soft_body_set_self_collision",
+                    FunctionDescriptor.of(BOOL, ADDRESS, JAVA_INT, C_DOUBLE, C_DOUBLE));
+            MethodHandle setDamping = fn(lib, "soft_body_set_damping",
+                    FunctionDescriptor.of(BOOL, ADDRESS, JAVA_INT, C_DOUBLE));
+            MethodHandle setSubsteps = fn(lib, "soft_body_set_substeps",
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, JAVA_INT));
+            MethodHandle readParticles = fn(lib, "soft_body_read_particles",
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, ADDRESS, ADDRESS, JAVA_INT));
+            MethodHandle getParticle = fn(lib, "soft_body_get_particle",
+                    FunctionDescriptor.of(BOOL, ADDRESS, JAVA_INT, JAVA_INT, ADDRESS, ADDRESS));
+
+            MemorySegment world = (MemorySegment) worldCreate.invokeExact(vec(arena, 0.0, -9.81, 0.0));
+            try {
+                int cloth = (int) bodyCreate.invokeExact(vec(arena, 0.0, -9.81, 0.0));
+                if (cloth < 0)
+                    throw new IllegalStateException("softBodyCreate: " + (int) lastCode.invokeExact());
+                if (!ok((MemorySegment) configure.invokeExact(
+                        (SegmentAllocator) arena, world, cloth, 1, 8, 0.0)))
+                    throw new IllegalStateException("configureSolver: " + (int) lastCode.invokeExact());
+
+                MemorySegment free = arena.allocate(BOOL);
+                free.set(JAVA_BYTE, 0L, (byte) 0);
+                MemorySegment pinned = arena.allocate(BOOL);
+                pinned.set(JAVA_BYTE, 0L, (byte) 1);
+
+                for (int row = 0; row < ROWS; row++) {
+                    for (int col = 0; col < COLS; col++) {
+                        boolean pin = row == 0 && (col == 0 || col == COLS - 1);
+                        int particle = (int) addParticle.invokeExact(world, cloth,
+                                col * SPACING, TOP_Y - row * SPACING, 0.0, MASS,
+                                pin ? pinned : free);
+                        if (particle < 0)
+                            throw new IllegalStateException("addParticle: " + (int) lastCode.invokeExact());
+                    }
+                }
+
+                for (int row = 0; row < ROWS; row++) {
+                    for (int col = 0; col < COLS; col++) {
+                        int i = row * COLS + col;
+                        if (col + 1 < COLS && !ok((MemorySegment) addDistance.invokeExact(
+                                (SegmentAllocator) arena, world, cloth, i, i + 1, 0.0)))
+                            throw new IllegalStateException("right edge: " + (int) lastCode.invokeExact());
+                        if (row + 1 < ROWS && !ok((MemorySegment) addDistance.invokeExact(
+                                (SegmentAllocator) arena, world, cloth, i, i + COLS, 0.0)))
+                            throw new IllegalStateException("down edge: " + (int) lastCode.invokeExact());
+                    }
+                }
+
+                for (int row = 0; row + 1 < ROWS; row++) {
+                    for (int col = 0; col + 1 < COLS; col++) {
+                        int i = row * COLS + col;
+                        if (!ok((MemorySegment) addBending.invokeExact(
+                                (SegmentAllocator) arena, world, cloth, i, i + COLS + 1)))
+                            throw new IllegalStateException("bend: " + (int) lastCode.invokeExact());
+                        if (!ok((MemorySegment) addBending.invokeExact(
+                                (SegmentAllocator) arena, world, cloth, i + 1, i + COLS)))
+                            throw new IllegalStateException("bend: " + (int) lastCode.invokeExact());
+                        if (!ok((MemorySegment) addTriangle.invokeExact(
+                                (SegmentAllocator) arena, world, cloth, i, i + COLS + 1, i + 1)))
+                            throw new IllegalStateException("face: " + (int) lastCode.invokeExact());
+                        if (!ok((MemorySegment) addTriangle.invokeExact(
+                                (SegmentAllocator) arena, world, cloth, i, i + COLS, i + COLS + 1)))
+                            throw new IllegalStateException("face: " + (int) lastCode.invokeExact());
+                    }
+                }
+
+                if (!ok((MemorySegment) applyWind.invokeExact(
+                        (SegmentAllocator) arena, world, cloth, vec(arena, 0.0, 0.0, 8.0), 0.2)))
+                    throw new IllegalStateException("wind: " + (int) lastCode.invokeExact());
+                if (!ok((MemorySegment) setSelfCollision.invokeExact(
+                        (SegmentAllocator) arena, world, cloth, 0.1, 0.0)))
+                    throw new IllegalStateException("selfCollision: " + (int) lastCode.invokeExact());
+                if (!ok((MemorySegment) setDamping.invokeExact(
+                        (SegmentAllocator) arena, world, cloth, 0.02)))
+                    throw new IllegalStateException("damping: " + (int) lastCode.invokeExact());
+                if ((int) setSubsteps.invokeExact(world, cloth, 2) == 0)
+                    throw new IllegalStateException("substeps: " + (int) lastCode.invokeExact());
+
+                for (int frame = 0; frame < 240; frame++) {
+                    worldStep.invokeExact(world, 1.0 / 60.0);
+                    int code = (int) lastCode.invokeExact();
+                    if (code != 0)
+                        throw new IllegalStateException("step " + frame + ": " + code);
+                }
+
+                int n = (int) readParticles.invokeExact(world, cloth,
+                        MemorySegment.NULL, MemorySegment.NULL, 0);
+                MemorySegment pos = arena.allocate(24L * n, 8);
+                MemorySegment inv = arena.allocate(8L * n, 8);
+                if ((int) readParticles.invokeExact(world, cloth, pos, inv, n) != n)
+                    throw new IllegalStateException("readParticles: " + (int) lastCode.invokeExact());
+
+                MemorySegment anchor = arena.allocate(24);
+                if (!ok((MemorySegment) getParticle.invokeExact(
+                        (SegmentAllocator) arena, world, cloth, 0, anchor, MemorySegment.NULL)))
+                    throw new IllegalStateException("particle 0: " + (int) lastCode.invokeExact());
+                int freeCorner = (ROWS - 1) * COLS + (COLS - 1);
+                System.out.printf("pinned corner (%.3f, %.3f), inv mass %.1f%n",
+                        anchor.get(C_DOUBLE, 0L), anchor.get(C_DOUBLE, 8L), inv.get(C_DOUBLE, 0L));
+                System.out.printf("free bottom corner z %.3f m%n",
+                        pos.get(C_DOUBLE, 24L * freeCorner + 16));
+            } finally {
+                worldDestroy.invokeExact(world);
+            }
+        }
+    }
+}"##;
+
 /// Cloth tutorial — a particle grid, XPBD distance constraints, wind, read-back.
 ///
 /// Prose lives in `i18n/locales/*.ftl` (`cl-*`); the Java snippets live in the
@@ -313,8 +491,10 @@ pub fn ClothTutorial() -> Element {
                 h2 { class: "section-heading", { t!("cl-s6-title") } }
                 p { class: "p-lead", { t!("cl-s6-p1") } }
                 p { class: "p-muted", { t!("cl-s6-p2") } }
-                div { class: "code-block",
-                    pre { code { { CL_S6_SCENE } } }
+                // No C frame: the complete program is the Java JNI surface itself.
+                div { class: "code-lang-group",
+                    pre { "data-lang": "jni", code { { CL_S6_SCENE } } }
+                    pre { "data-lang": "ffm", code { { CL_S6_SCENE_FFM } } }
                 }
                 p { class: "p-muted", { t!("cl-s6-p3") } }
             }

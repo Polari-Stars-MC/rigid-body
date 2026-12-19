@@ -276,6 +276,201 @@ public final class TerrainSlump {
     }
 }"##;
 
+const TN_S6_SCENE_FFM: &str = r##"// TerrainSlumpFfm.java -- the same scene through java.lang.foreign: every entry
+// is a downcall to its C symbol, and every struct is a group layout.
+package org.polaris2023.mps;
+
+import java.lang.foreign.Arena;
+import java.lang.foreign.FunctionDescriptor;
+import java.lang.foreign.Linker;
+import java.lang.foreign.MemoryLayout;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.SymbolLookup;
+import java.lang.invoke.MethodHandle;
+import java.nio.file.Path;
+
+import static java.lang.foreign.ValueLayout.*;
+
+public final class TerrainSlumpFfm {
+    private static final Linker LINKER = Linker.nativeLinker();
+
+    // struct Vec3 { double x, y, z; } and struct Bool { uint8_t _0; }.
+    private static final MemoryLayout VEC3 = MemoryLayout.structLayout(C_DOUBLE, C_DOUBLE, C_DOUBLE);
+    private static final MemoryLayout BOOL = MemoryLayout.structLayout(JAVA_BYTE);
+    // VoxelColliderOptions: u32 mode, one-byte dynamic_body, three pad bytes,
+    // then the two u32 limits.
+    private static final MemoryLayout VOXEL = MemoryLayout.structLayout(
+            JAVA_INT, JAVA_BYTE, MemoryLayout.paddingLayout(3), JAVA_INT, JAVA_INT);
+
+    private static final int    SIZE_XZ = 16, SIZE_Y = 8, SOLID_LAYERS = 2, BLOB = 4;
+    private static final double CELL = 0.25;
+    private static final double ORIGIN_X = -2.0, ORIGIN_Y = 0.0, ORIGIN_Z = -2.0;
+    private static final double BLOB_Y = 1.5, BLOB_RADIUS = 0.1;
+
+    private static MethodHandle down(SymbolLookup lib, String name, FunctionDescriptor fd) {
+        return LINKER.downcallHandle(lib.find(name).orElseThrow(
+                () -> new IllegalStateException("missing export: " + name)), fd);
+    }
+
+    private static MemorySegment vec(Arena arena, double x, double y, double z) {
+        MemorySegment v = arena.allocate(VEC3);
+        v.set(C_DOUBLE, 0, x);
+        v.set(C_DOUBLE, 8, y);
+        v.set(C_DOUBLE, 16, z);
+        return v;
+    }
+
+    public static void main(String[] args) throws Throwable {
+        try (Arena arena = Arena.ofConfined()) {
+            SymbolLookup probe = SymbolLookup.libraryLookup(Path.of(args[0]), arena);  // mps_ffm
+            MethodHandle supports = down(probe, "abi_supports_ffm", FunctionDescriptor.of(BOOL));
+            if (((MemorySegment) supports.invokeExact((SegmentAllocator) arena)).get(JAVA_BYTE, 0) == 0)
+                throw new IllegalStateException("cdylib reports no FFM surface");
+
+            SymbolLookup lib = SymbolLookup.libraryLookup(Path.of(args[1]), arena);    // libmps
+            MethodHandle worldCreate  = down(lib, "world_create", FunctionDescriptor.of(ADDRESS, VEC3));
+            MethodHandle worldStep    = down(lib, "world_step", FunctionDescriptor.ofVoid(ADDRESS, C_DOUBLE));
+            MethodHandle worldDestroy = down(lib, "world_destroy", FunctionDescriptor.ofVoid(ADDRESS));
+            MethodHandle lastCode     = down(lib, "last_error_code", FunctionDescriptor.of(JAVA_INT));
+
+            // The C entry takes the grid as a byte pointer plus the three sizes,
+            // and an options struct where Java passes four separate ints.
+            MethodHandle createVoxels = down(lib, "collider_builder_create_voxels",
+                    FunctionDescriptor.of(ADDRESS, ADDRESS,
+                            JAVA_INT, JAVA_INT, JAVA_INT,
+                            C_DOUBLE, C_DOUBLE, C_DOUBLE,
+                            VEC3, VOXEL));
+            MethodHandle setFriction    = down(lib, "collider_builder_set_friction",
+                    FunctionDescriptor.ofVoid(ADDRESS, C_DOUBLE));
+            MethodHandle colliderBuild  = down(lib, "collider_builder_build",
+                    FunctionDescriptor.of(ADDRESS, ADDRESS));
+            MethodHandle insertCollider = down(lib, "world_insert_collider",
+                    FunctionDescriptor.of(JAVA_LONG, ADDRESS, ADDRESS));
+
+            MethodHandle softVoxelBuild = down(lib, "soft_body_voxel_build",
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, JAVA_INT,
+                            JAVA_INT, JAVA_INT, JAVA_INT, C_DOUBLE, VEC3,
+                            C_DOUBLE, C_DOUBLE, C_DOUBLE, BOOL));
+            MethodHandle softCouple = down(lib, "soft_body_enable_collision",
+                    FunctionDescriptor.of(BOOL, ADDRESS, JAVA_INT, C_DOUBLE, BOOL));
+            MethodHandle granularCreate = down(lib, "granular_create",
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, VEC3,
+                            C_DOUBLE, C_DOUBLE, C_DOUBLE, C_DOUBLE, C_DOUBLE));
+            MethodHandle granularCouple = down(lib, "granular_enable_collision",
+                    FunctionDescriptor.of(BOOL, ADDRESS, JAVA_INT, C_DOUBLE, BOOL));
+            MethodHandle linkDig = down(lib, "granular_link_voxel_dig",
+                    FunctionDescriptor.of(BOOL, ADDRESS, JAVA_INT, C_DOUBLE, C_DOUBLE));
+            // The cell coordinate is int64_t in the C ABI, not the Java int.
+            MethodHandle voxelEdit = down(lib, "collider_voxel_edit",
+                    FunctionDescriptor.of(BOOL, ADDRESS, JAVA_LONG,
+                            JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_INT));
+            MethodHandle readAabb = down(lib, "soft_body_read_aabb",
+                    FunctionDescriptor.of(BOOL, ADDRESS, JAVA_INT, ADDRESS, ADDRESS, ADDRESS));
+            MethodHandle softCount = down(lib, "soft_body_particle_count",
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT));
+            MethodHandle grainCount = down(lib, "granular_particle_count",
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT));
+
+            MemorySegment world = (MemorySegment) worldCreate.invokeExact(vec(arena, 0.0, -9.81, 0.0));
+            if (world.address() == 0L) throw new IllegalStateException("world_create refused");
+            try {
+                // ---- terrain: 16 x 8 x 16 cells, the bottom two layers solid ----
+                MemorySegment chunk = arena.allocate(SIZE_XZ * SIZE_Y * SIZE_XZ);
+                for (int y = 0; y < SIZE_Y; y++)
+                    for (int z = 0; z < SIZE_XZ; z++)
+                        for (int x = 0; x < SIZE_XZ; x++)
+                            if (y < SOLID_LAYERS)
+                                chunk.set(JAVA_BYTE, x + SIZE_XZ * (z + SIZE_XZ * y), (byte) 1);
+
+                MemorySegment options = arena.allocate(VOXEL);
+                options.set(JAVA_INT, 0, 2);           // mode 2: greedy cuboids
+                options.set(JAVA_BYTE, 4, (byte) 0);   // dynamic_body: static chunk
+                options.set(JAVA_INT, 8, 0);           // small_voxel_limit
+                options.set(JAVA_INT, 12, 0);          // mesh_voxel_limit
+
+                MemorySegment builder = (MemorySegment) createVoxels.invokeExact(
+                        chunk, SIZE_XZ, SIZE_Y, SIZE_XZ, CELL, CELL, CELL,
+                        vec(arena, ORIGIN_X, ORIGIN_Y, ORIGIN_Z), options);
+                if (builder.address() == 0L)
+                    throw new IllegalStateException("terrain builder: " + (int) lastCode.invokeExact());
+                setFriction.invokeExact(builder, 0.9);
+                long terrain = (long) insertCollider.invokeExact(
+                        world, (MemorySegment) colliderBuild.invokeExact(builder));
+
+                // ---- the soft blob: 4^3 solid cells, one particle each ----
+                MemorySegment cells = arena.allocate(BLOB * BLOB * BLOB);
+                cells.fill((byte) 1);
+                MemorySegment pin = arena.allocate(BOOL);       // pin_boundary 0: free particles
+                pin.set(JAVA_BYTE, 0, (byte) 0);
+                int blob = (int) softVoxelBuild.invokeExact(world, cells, BLOB * BLOB * BLOB,
+                        BLOB, BLOB, BLOB, CELL, vec(arena, -0.5, BLOB_Y, -0.5),
+                        0.2, 100.0, 2.0, pin);                 // u32 id, -1 on refusal
+                if (blob < 0)
+                    throw new IllegalStateException("softBodyVoxelBuild: " + (int) lastCode.invokeExact());
+
+                MemorySegment on = arena.allocate(BOOL);
+                on.set(JAVA_BYTE, 0, (byte) 1);
+                if (((MemorySegment) softCouple.invokeExact(arena, world, blob, BLOB_RADIUS, on))
+                        .get(JAVA_BYTE, 0) == 0)
+                    throw new IllegalStateException("blob coupling: " + (int) lastCode.invokeExact());
+
+                // ---- the grains: created, coupled, then linked to the digging ----
+                int grains = (int) granularCreate.invokeExact(world, vec(arena, 0.0, -9.81, 0.0),
+                        0.05, 900.0, 0.6, 0.7, 0.3);
+                if (grains < 0)
+                    throw new IllegalStateException("granularCreate: " + (int) lastCode.invokeExact());
+                if (((MemorySegment) granularCouple.invokeExact(arena, world, grains, 0.05, on))
+                        .get(JAVA_BYTE, 0) == 0)
+                    throw new IllegalStateException("grain coupling: " + (int) lastCode.invokeExact());
+                if (((MemorySegment) linkDig.invokeExact(arena, world, grains, 0.02, 0.05))
+                        .get(JAVA_BYTE, 0) == 0)
+                    throw new IllegalStateException("dig link: " + (int) lastCode.invokeExact());
+
+                // Let the blob land on the terrain collider.
+                for (int frame = 0; frame < 180; frame++) {
+                    worldStep.invokeExact(world, 1.0 / 60.0);
+                    if ((int) lastCode.invokeExact() != 0)
+                        throw new IllegalStateException("step " + frame + ": " + (int) lastCode.invokeExact());
+                }
+
+                // Dig the top solid layer under the blob, one cell per call.
+                for (int z = 6; z <= 9; z++)
+                    for (int x = 6; x <= 9; x++)
+                        if (((MemorySegment) voxelEdit.invokeExact(arena, world, terrain,
+                                (long) x, (long) (SOLID_LAYERS - 1), (long) z, 0)).get(JAVA_BYTE, 0) == 0)
+                            throw new IllegalStateException("dig: " + (int) lastCode.invokeExact());
+
+                // One grain was spawned per dug cell; re-sync the proxy set.
+                if (((MemorySegment) granularCouple.invokeExact(arena, world, grains, 0.05, on))
+                        .get(JAVA_BYTE, 0) == 0)
+                    throw new IllegalStateException("grain re-sync: " + (int) lastCode.invokeExact());
+
+                // The blob settles into the crater and the grains fall in with it.
+                for (int frame = 0; frame < 120; frame++) {
+                    worldStep.invokeExact(world, 1.0 / 60.0);
+                    if ((int) lastCode.invokeExact() != 0)
+                        throw new IllegalStateException("step " + frame + ": " + (int) lastCode.invokeExact());
+                }
+
+                // ---- where the blob ended up, and how many particles each body has ----
+                MemorySegment min = arena.allocate(VEC3);
+                MemorySegment max = arena.allocate(VEC3);
+                MemorySegment centre = arena.allocate(VEC3);
+                if (((MemorySegment) readAabb.invokeExact(arena, world, blob, min, max, centre))
+                        .get(JAVA_BYTE, 0) == 0)
+                    throw new IllegalStateException("aabb: " + (int) lastCode.invokeExact());
+                System.out.printf("blob centre y %.3f m, lowest y %.3f m%n",
+                        centre.get(C_DOUBLE, 8), min.get(C_DOUBLE, 8));
+                System.out.printf("blob particles %d, grains %d%n",
+                        (int) softCount.invokeExact(world, blob),
+                        (int) grainCount.invokeExact(world, grains));
+            } finally {
+                worldDestroy.invokeExact(world);
+            }
+        }
+    }
+}"##;
+
 /// Terrain tutorial — a voxel chunk as terrain, a soft body dropped onto it, a
 /// dug crater it slumps into, and the dug cells routed into a granular body.
 ///
@@ -419,8 +614,11 @@ pub fn TerrainTutorial() -> Element {
                 h2 { class: "section-heading", { t!("tn-s6-title") } }
                 p { class: "p-lead", { t!("tn-s6-p1") } }
                 p { class: "p-muted", { t!("tn-s6-p2") } }
-                div { class: "code-block",
-                    pre { code { { TN_S6_SCENE } } }
+                // No C frame: this program is already the JNI host, so the original
+                // stays in the jni frame and only the FFM variant is added.
+                div { class: "code-lang-group",
+                    pre { "data-lang": "jni", code { { TN_S6_SCENE } } }
+                    pre { "data-lang": "ffm", code { { TN_S6_SCENE_FFM } } }
                 }
                 p { class: "p-muted", { t!("tn-s6-p3") } }
             }

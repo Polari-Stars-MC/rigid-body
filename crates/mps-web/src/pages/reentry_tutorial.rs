@@ -162,6 +162,184 @@ int main(void) {
     return 0;
 }"##;
 
+// Java 22 FFM: the same descent, each cosmos entry looked up by its C symbol.
+const RE_S6_C5_FFM: &str = r##"package org.polaris2023.mps;
+
+import java.lang.foreign.*;
+import java.lang.invoke.MethodHandle;
+import java.nio.file.Path;
+
+import static java.lang.foreign.ValueLayout.*;
+
+/** One capsule from a 400 km orbit to rest, with no binding layer. */
+public final class ReentryFfm {
+    private static final double MU    = 3.986004415e14;
+    private static final double R_E   = 6.3781363e6;
+    private static final double OMEGA = 7.292115e-5;
+    private static final double G0    = 9.80665;
+    private static final double DT    = 0.5;
+    private static final double M_DRY = 5000.0;
+    private static final double M_PROP = 1200.0;
+    private static final double CD    = 1.3;
+    private static final double AREA  = 12.5664;
+    private static final double R_NOSE = 2.0;
+    private static final double ISP   = 300.0;
+    private static final double MDOT_DEO = 18.2;
+    private static final double LAND_H = 200.0;
+
+    private static final Linker LINKER = Linker.nativeLinker();
+    private static final MemoryLayout VEC3 = MemoryLayout.structLayout(
+            JAVA_DOUBLE.withName("x"), JAVA_DOUBLE.withName("y"), JAVA_DOUBLE.withName("z"));
+
+    private static MethodHandle fn(SymbolLookup lib, String name, FunctionDescriptor fd) {
+        return LINKER.downcallHandle(lib.find(name).orElseThrow(), fd);
+    }
+
+    private static MemorySegment vec(Arena arena, double x, double y, double z) {
+        MemorySegment v = arena.allocate(VEC3);
+        v.set(JAVA_DOUBLE, 0, x);
+        v.set(JAVA_DOUBLE, 8, y);
+        v.set(JAVA_DOUBLE, 16, z);
+        return v;
+    }
+
+    public static void main(String[] args) throws Throwable {
+        try (Arena arena = Arena.ofConfined()) {
+            SymbolLookup lib = SymbolLookup.libraryLookup(Path.of(args[0]), arena);
+
+            MethodHandle supports = fn(lib, "abi_supports_ffm", FunctionDescriptor.of(JAVA_BYTE));
+            if ((byte) supports.invokeExact() != 1)
+                throw new IllegalStateException("cdylib reports no FFM surface");
+
+            MethodHandle worldCreate = fn(lib, "cosmos_world_create",
+                    FunctionDescriptor.of(ADDRESS, JAVA_DOUBLE, JAVA_INT, JAVA_INT,
+                            JAVA_INT, JAVA_INT, JAVA_DOUBLE));
+            MethodHandle setCentral = fn(lib, "cosmos_world_set_central_body",
+                    FunctionDescriptor.of(JAVA_BYTE, ADDRESS, JAVA_INT));
+            MethodHandle setAtmosphere = fn(lib, "cosmos_world_set_atmosphere_model",
+                    FunctionDescriptor.of(JAVA_BYTE, ADDRESS, JAVA_INT));
+            MethodHandle satellite = fn(lib, "cosmos_satellite_builder",
+                    FunctionDescriptor.of(ADDRESS, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE,
+                            JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE));
+            MethodHandle insertBody = fn(lib, "cosmos_world_insert_body",
+                    FunctionDescriptor.of(JAVA_LONG, ADDRESS, ADDRESS));
+            MethodHandle setPerturbation = fn(lib, "cosmos_world_set_perturbation",
+                    FunctionDescriptor.of(JAVA_BYTE, ADDRESS, JAVA_LONG,
+                            JAVA_DOUBLE, JAVA_DOUBLE, JAVA_INT, JAVA_DOUBLE, JAVA_DOUBLE,
+                            JAVA_INT, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_INT,
+                            JAVA_DOUBLE, JAVA_DOUBLE, JAVA_INT));
+            // struct Vec3 travels by value: the direction is a 24-byte group.
+            MethodHandle burn = fn(lib, "cosmos_apply_body_burn",
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_LONG, JAVA_DOUBLE,
+                            JAVA_DOUBLE, JAVA_DOUBLE, VEC3, JAVA_DOUBLE, ADDRESS));
+            MethodHandle translationOut = fn(lib, "cosmos_body_translation_out",
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS));
+            MethodHandle linvelOut = fn(lib, "cosmos_body_linvel_out",
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS));
+            MethodHandle density = fn(lib, "space_standard_atmosphere_density",
+                    FunctionDescriptor.of(JAVA_BYTE, JAVA_DOUBLE, ADDRESS));
+            MethodHandle step = fn(lib, "cosmos_world_step",
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_DOUBLE));
+            MethodHandle lastError = fn(lib, "last_error_code", FunctionDescriptor.of(JAVA_INT));
+            MethodHandle destroy = fn(lib, "cosmos_world_destroy",
+                    FunctionDescriptor.ofVoid(ADDRESS));
+
+            double m = M_DRY + M_PROP;
+            double t = 0.0, alt = 0.0, rho = 0.0, speed = 0.0, vRel = 0.0;
+            int n = 0;
+
+            // 1. The world: Earth's field, the US Standard Atmosphere 1976, 0.5 s.
+            MemorySegment world = (MemorySegment) worldCreate.invokeExact(
+                    DT, 8, 1, 1, 1, 0.0);
+            if (world.address() == 0) throw new IllegalStateException("world");
+            if ((byte) setCentral.invokeExact(world, 3) == 0)
+                throw new IllegalStateException("no Earth");
+            if ((byte) setAtmosphere.invokeExact(world, 0) == 0)   // COSMOS_ATMOSPHERE_EARTH
+                throw new IllegalStateException("atmosphere");
+
+            // 2. The capsule: 400 km circular, prograde along -x at (0, R_E+400 km, 0).
+            long body = (long) insertBody.invokeExact(world,
+                    (MemorySegment) satellite.invokeExact(m, 0.0, R_E + 400000.0, 0.0,
+                            -7668.6, 0.0, 0.0, R_NOSE));
+            if (body == 0L) throw new IllegalStateException("insert");
+
+            // 3. Drag: Cd and area; the world measures the altitude against the datum.
+            if ((byte) setPerturbation.invokeExact(world, body,
+                    CD, AREA, 1, 0.0, 0.0, 0, 0.0, 0.0, 0.0, 0, 0.0, 0.0, 0) == 0)
+                throw new IllegalStateException("perturbation");
+
+            // 4. The deorbit burn: 24 steps of 0.5 s at 18.2 kg/s, one impulse.
+            MemorySegment retro = vec(arena, 1.0, 0.0, 0.0);
+            MemorySegment massOut = arena.allocate(8);
+            for (int i = 0; i < 24; i++) {
+                if ((int) burn.invokeExact(world, body, M_DRY, ISP, MDOT_DEO,
+                        retro, DT, massOut) != 0)
+                    throw new IllegalStateException("deorbit burn");
+                m = massOut.get(JAVA_DOUBLE, 0);
+            }
+            System.out.printf("entry mass %.1f kg, beta %.1f kg/m^2%n", m, m / (CD * AREA));
+
+            // 5. Descent: read, watch, land, step.
+            MemorySegment p = arena.allocate(24, 8);
+            MemorySegment v = arena.allocate(24, 8);
+            MemorySegment rhoOut = arena.allocate(8);
+            System.out.println("      t        alt        rho        q     flux    v_rel");
+            System.out.println("      s         km     kg/m^3      kPa  MW/m^2      m/s");
+            while (true) {
+                if ((int) translationOut.invokeExact(world, body, p) != 1)
+                    throw new IllegalStateException("translation");
+                if ((int) linvelOut.invokeExact(world, body, v) != 1)
+                    throw new IllegalStateException("velocity");
+
+                double px = p.get(JAVA_DOUBLE, 0);
+                double py = p.get(JAVA_DOUBLE, 8);
+                double pz = p.get(JAVA_DOUBLE, 16);
+                double vx = v.get(JAVA_DOUBLE, 0);
+                double vy = v.get(JAVA_DOUBLE, 8);
+                double vz = v.get(JAVA_DOUBLE, 16);
+
+                alt = Math.sqrt(px * px + py * py + pz * pz) - R_E;
+                speed = Math.sqrt(vx * vx + vy * vy + vz * vz);
+                double wx = -OMEGA * py;
+                double wy = OMEGA * px;
+                double relX = vx - wx, relY = vy - wy, relZ = vz;
+                vRel = Math.sqrt(relX * relX + relY * relY + relZ * relZ);
+
+                if (alt <= 0.0 || t > 4000.0) break;
+
+                // struct Bool is one byte; a refused altitude leaves rho untouched.
+                if ((byte) density.invokeExact(alt, rhoOut) != 0)
+                    rho = rhoOut.get(JAVA_DOUBLE, 0);
+                double q = 0.5 * rho * vRel * vRel;
+                double flux = 1.83e-4 * Math.sqrt(rho / R_NOSE) * vRel * vRel * vRel;
+
+                if (++n % 60 == 0 || alt < LAND_H)
+                    System.out.printf("%7.0f %10.1f %10.3e %9.3f %7.3f %8.1f%n",
+                            t, alt / 1000.0, rho, q / 1000.0, flux / 1.0e6, vRel);
+
+                if (alt < LAND_H && alt > 0.1 && speed > 0.05) {
+                    double aReq = speed * speed / (2.0 * alt) + G0;   // hover-slam
+                    double mdot = m * aReq / (ISP * G0);
+                    MemorySegment up = vec(arena, -vx / speed, -vy / speed, -vz / speed);
+                    if ((int) burn.invokeExact(world, body, M_DRY, ISP, mdot,
+                            up, DT, massOut) != 0)
+                        throw new IllegalStateException("landing burn");
+                    m = massOut.get(JAVA_DOUBLE, 0);
+                }
+
+                int rc = (int) step.invokeExact(world, DT);   // 500 = Stepped(0.5 s)
+                if (rc < -1) throw new IllegalStateException("step " + rc
+                        + " (" + (int) lastError.invokeExact() + ")");
+                t += DT;
+            }
+
+            System.out.printf("landed: t %.1f s, altitude %.2f m, speed %.2f m/s, mass %.1f kg%n",
+                    t, alt, speed, m);
+            destroy.invokeExact(world);
+        }
+    }
+}"##;
+
 /// A capsule re-enters from a 400 km orbit and lands — the whole descent on the
 /// published C ABI.
 ///
@@ -299,8 +477,10 @@ pub fn ReentryTutorial() -> Element {
             div { class: "section-divider",
                 h2 { class: "section-heading", { t!("re-s6-title") } }
                 p { class: "p-lead", { t!("re-s6-p1") } }
-                div { class: "code-block",
-                    pre { code { { RE_S6_C5 } } }
+                div { class: "code-lang-group",
+                    pre { "data-lang": "c", code { { RE_S6_C5 } } }
+                    // No JNI frame: cosmos_apply_body_burn and space_standard_atmosphere_density have no MPSNative entry.
+                    pre { "data-lang": "ffm", code { { RE_S6_C5_FFM } } }
                 }
                 p { class: "p-muted", { t!("re-s6-p2") } }
             }

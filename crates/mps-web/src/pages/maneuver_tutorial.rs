@@ -60,6 +60,168 @@ int main(void) {
     *(uint32_t *)(a + 12) = (flags & 0xFFFFu) | (3u << 16);
 "##;
 
+const MN_SETUP_JNI: &str = r##"// ManeuverSetupJni.java -- the same orbit setup through the JNI surface.
+package org.polaris2023.mps;
+
+import java.lang.foreign.Arena;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+
+import static org.polaris2023.mps.MPSNative.*;
+
+public final class ManeuverSetupJni {
+    public static void main(String[] args) {
+        System.load(args[0]);                       // libmps / mps.dll / libmps.dylib
+
+        final double MU = 3.986004415e14;           // EARTH_GM, m^3/s^2
+        final double R_LEO = 7.0e6;                 // 7 000 km radius, 622 km altitude
+        final double MASS = 5000.0;                 // kg at departure
+        final double DT = 1.0;                      // s, one world step and one burn step
+
+        // dt, solver iterations, ccd substeps, 2 = Yoshida4, verlet substeps, softening
+        long world = cosmosWorldCreate(DT, 8, 0, 2, 1, 0.0);
+        if (world == -1L) throw new IllegalStateException("world creation failed");
+
+        if (!cosmosWorldSetCentralBody(world, 3)) throw new IllegalStateException("central body");
+        if (cosmosWorldAddCelestial(world, 3, 0) < 0) throw new IllegalStateException("celestial");
+
+        double vLeo = Math.sqrt(MU / R_LEO);        // 7 546.05 m/s
+        long sat = cosmosWorldInsertBody(world,
+                cosmosSatelliteBuilder(MASS, R_LEO, 0.0, 0.0, 0.0, vLeo, 0.0, 10.0));
+        if (sat == -1L) throw new IllegalStateException("insert failed");
+
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment base = arena.allocate(8);  // uint64_t out_address
+            MemorySegment size = arena.allocate(8);  // uint64_t out_size
+            if (!cosmosWorldCreateSharedArena(world, 4, 64, base.address(), size.address())) {
+                throw new IllegalStateException("arena: " + abiLastErrorCode());
+            }
+            // The arena is host memory: map it once and keep the segment.
+            MemorySegment a = MemorySegment.ofAddress(base.get(ValueLayout.JAVA_LONG, 0))
+                    .reinterpret(size.get(ValueLayout.JAVA_LONG, 0));
+
+            // Mandatory handshake: flags bits 16..32 must declare command protocol 3.
+            int flags = a.get(ValueLayout.JAVA_INT, 12L);
+            a.set(ValueLayout.JAVA_INT, 12L, (flags & 0xFFFF) | (3 << 16));
+
+            System.out.printf("probe at %.3f km, arena %d bytes%n",
+                    R_LEO / 1e3, size.get(ValueLayout.JAVA_LONG, 0));
+        }
+        cosmosWorldDestroy(world);
+    }
+
+    // CommandType 4 = ApplyImpulse: a0..a2 are N s at the centre of mass.
+    private static void writeImpulse(MemorySegment a, int bodyIndex,
+                                     double jx, double jy, double jz) {
+        long ring = a.get(ValueLayout.JAVA_LONG, 96L);      // cmd_ring_offset
+        int stride = a.get(ValueLayout.JAVA_INT, 56L);      // cmd_slot_stride
+        int cap = a.get(ValueLayout.JAVA_INT, 28L);         // max_commands
+        int n = a.get(ValueLayout.JAVA_INT, 44L);           // cmd_write = pending commands
+        long slot = ring + (long) (n % cap) * stride;
+        a.set(ValueLayout.JAVA_INT, slot, 4);               // ApplyImpulse
+        a.set(ValueLayout.JAVA_INT, slot + 4L, bodyIndex);  // arena index, not the handle
+        a.set(ValueLayout.JAVA_DOUBLE, slot + 8L, jx);
+        a.set(ValueLayout.JAVA_DOUBLE, slot + 16L, jy);
+        a.set(ValueLayout.JAVA_DOUBLE, slot + 24L, jz);
+        a.set(ValueLayout.JAVA_INT, 44L, n + 1);            // commit: the next step drains it
+    }
+}"##;
+
+const MN_SETUP_FFM: &str = r##"// ManeuverSetupFfm.java -- the same orbit setup with the C entries as downcalls.
+package org.polaris2023.mps;
+
+import java.lang.foreign.Arena;
+import java.lang.foreign.FunctionDescriptor;
+import java.lang.foreign.Linker;
+import java.lang.foreign.MemoryLayout;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.SymbolLookup;
+import java.lang.invoke.MethodHandle;
+
+import static java.lang.foreign.ValueLayout.*;
+
+public final class ManeuverSetupFfm {
+    // struct Bool is one byte, so the probe returns a group, not a scalar.
+    private static final MemoryLayout BOOL = MemoryLayout.structLayout(JAVA_BYTE);
+    private static final Linker LINKER = Linker.nativeLinker();
+
+    private static MethodHandle fn(SymbolLookup lib, String name, FunctionDescriptor fd) {
+        return LINKER.downcallHandle(lib.find(name).orElseThrow(), fd);
+    }
+
+    public static void main(String[] args) throws Throwable {
+        System.load(args[0]);                       // the mps-jni cdylib
+        SymbolLookup lib = SymbolLookup.loaderLookup();
+
+        final double MU = 3.986004415e14;           // EARTH_GM, m^3/s^2
+        final double R_LEO = 7.0e6;                 // 7 000 km radius
+        final double MASS = 5000.0;                 // kg at departure
+        final double DT = 1.0;                      // s, one world step
+
+        try (Arena arena = Arena.ofConfined()) {
+            MethodHandle supportsFfm = fn(lib, "abi_supports_ffm", FunctionDescriptor.of(BOOL));
+            if (((MemorySegment) supportsFfm.invokeExact((SegmentAllocator) arena)).get(JAVA_BYTE, 0L) == 0) {
+                throw new IllegalStateException("not an FFM-capable build");
+            }
+
+            MethodHandle worldCreate = fn(lib, "cosmos_world_create", FunctionDescriptor.of(
+                    ADDRESS, C_DOUBLE, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, C_DOUBLE));
+            MethodHandle setCentral = fn(lib, "cosmos_world_set_central_body",
+                    FunctionDescriptor.of(JAVA_BYTE, ADDRESS, JAVA_INT));
+            MethodHandle addCelestial = fn(lib, "cosmos_world_add_celestial",
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, JAVA_INT));
+            MethodHandle satellite = fn(lib, "cosmos_satellite_builder", FunctionDescriptor.of(
+                    ADDRESS, C_DOUBLE, C_DOUBLE, C_DOUBLE, C_DOUBLE,
+                    C_DOUBLE, C_DOUBLE, C_DOUBLE, C_DOUBLE));
+            MethodHandle insert = fn(lib, "cosmos_world_insert_body",
+                    FunctionDescriptor.of(JAVA_LONG, ADDRESS, ADDRESS));
+            MethodHandle createArena = fn(lib, "cosmos_world_create_shared_arena",
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, JAVA_INT, ADDRESS, ADDRESS));
+            MethodHandle worldDestroy = fn(lib, "cosmos_world_destroy",
+                    FunctionDescriptor.ofVoid(ADDRESS));
+
+            MemorySegment world = (MemorySegment) worldCreate.invokeExact(DT, 8, 0, 2, 1, 0.0);
+            if (world.address() == 0L) throw new IllegalStateException("world creation failed");
+            if ((byte) setCentral.invokeExact(world, 3) == 0) throw new IllegalStateException("central body");
+            if ((int) addCelestial.invokeExact(world, 3, 0) < 0) throw new IllegalStateException("celestial");
+
+            double vLeo = Math.sqrt(MU / R_LEO);    // 7 546.05 m/s
+            long sat = (long) insert.invokeExact(world, (MemorySegment) satellite.invokeExact(
+                    MASS, R_LEO, 0.0, 0.0, 0.0, vLeo, 0.0, 10.0));
+            if (sat == 0L) throw new IllegalStateException("insert failed");
+
+            MemorySegment base = arena.allocate(JAVA_LONG), bytes = arena.allocate(JAVA_LONG);
+            if ((int) createArena.invokeExact(world, 4, 64, base, bytes) != 1) {
+                throw new IllegalStateException("arena create failed");
+            }
+            MemorySegment a = MemorySegment.ofAddress(base.get(JAVA_LONG, 0L))
+                    .reinterpret(bytes.get(JAVA_LONG, 0L));
+
+            // Mandatory handshake: flags bits 16..32 must declare command protocol 3.
+            a.set(JAVA_INT, 12L, (a.get(JAVA_INT, 12L) & 0xFFFF) | (3 << 16));
+            System.out.printf("probe at %.3f km, arena %d bytes%n", R_LEO / 1e3, a.byteSize());
+
+            worldDestroy.invokeExact(world);
+        }
+    }
+
+    // CommandType 4 = ApplyImpulse: a0..a2 are N s at the centre of mass.
+    private static void writeImpulse(MemorySegment a, int bodyIndex,
+                                     double jx, double jy, double jz) {
+        long ring = a.get(JAVA_LONG, 96L);                  // cmd_ring_offset
+        int stride = a.get(JAVA_INT, 56L);                  // cmd_slot_stride
+        int cap = a.get(JAVA_INT, 28L);                     // max_commands
+        int n = a.get(JAVA_INT, 44L);                       // cmd_write = pending commands
+        long slot = ring + (long) (n % cap) * stride;
+        a.set(JAVA_INT, slot, 4);                           // ApplyImpulse
+        a.set(JAVA_INT, slot + 4L, bodyIndex);              // arena index, not the handle
+        a.set(C_DOUBLE, slot + 8L, jx);
+        a.set(C_DOUBLE, slot + 16L, jy);
+        a.set(C_DOUBLE, slot + 24L, jz);
+        a.set(JAVA_INT, 44L, n + 1);                        // commit: the next step drains it
+    }
+}"##;
+
 const MN_BUDGET_C: &str = r##"// budget.c -- its own translation unit, rigid_body.h only: the formula exits
 // live there, and this header cannot be mixed with cosmos.h.
 #include "rigid_body.h"
@@ -213,8 +375,10 @@ pub fn ManeuverTutorial() -> Element {
             // ── 1. Orbit setup ─────────────────────────────────────────
             div { class: "section-divider",
                 h2 { class: "section-heading", { t!("mn-s1-title") } }
-                div { class: "code-block",
-                    pre { code { { MN_SETUP_C } } }
+                div { class: "code-lang-group",
+                    pre { "data-lang": "c", code { { MN_SETUP_C } } }
+                    pre { "data-lang": "jni", code { { MN_SETUP_JNI } } }
+                    pre { "data-lang": "ffm", code { { MN_SETUP_FFM } } }
                 }
                 p { class: "p-muted", { t!("mn-s1-p2") } }
                 p { class: "p-muted", { t!("mn-s1-p3") } }

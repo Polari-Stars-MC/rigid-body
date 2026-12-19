@@ -409,6 +409,266 @@ System.out.printf("phase three: radius %.4e -> %.4e m, period %.1f days (Kepler 
         r3, Math.hypot(after[0], after[1]), 2 * Math.PI * r3 / vCirc / 86400.0);
 cosmosWorldDestroy(w3);"##;
 
+const SOL_S9_C5_C: &str = r##"/* SOL_S9_C5 in C: ten suns, the planet's escape, and the disc that catches it. */
+#include "cosmos.h"
+#include <math.h>
+#include <stdio.h>
+
+#define G           6.6743e-11
+#define M_SUN       1.98892e30
+#define AU          1.495978707e11
+#define N_SUNS      10
+#define RING_R      (0.05 * AU)
+#define PLANET_R    (0.3 * AU)
+#define PLANET_MASS 5.972e24
+
+/* The correct ring speed: the centre's pull plus the ring neighbours'. */
+static double ring_speed(int ring, double radius) {
+    double sum = 0.0;
+    for (int k = 1; k < ring; k++) sum += 1.0 / sin(3.141592653589793 * k / ring);
+    double central = G * M_SUN / radius;
+    double neighbours = G * M_SUN / (4.0 * radius) * sum;
+    return sqrt(central + neighbours);
+}
+
+static uint64_t insert_sun(struct CosmosWorld *world, double mass,
+                           double px, double py, double pz,
+                           double vx, double vy, double vz) {
+    uint64_t b = cosmos_world_insert_body(world,
+            cosmos_satellite_builder(mass, px, py, pz, vx, vy, vz, 7.0e8));
+    cosmos_world_add_n_body(world, b, mass);       /* every sun needs its n-body mass */
+    return b;
+}
+
+/* {x, y, z, vx, vy, vz}: two out entries, one call each. */
+static void read_state(struct CosmosWorld *world, uint64_t body, double state[6]) {
+    struct Vec3 p, v;
+    cosmos_body_translation_out(world, body, &p);
+    cosmos_body_linvel_out(world, body, &v);
+    state[0] = p.x; state[1] = p.y; state[2] = p.z;
+    state[3] = v.x; state[4] = v.y; state[5] = v.z;
+}
+
+int main(void) {
+    double state[6], drifting[6], after[6];
+
+    /* -- Phase one: ten suns -- */
+    struct CosmosWorld *w1 = cosmos_world_create(10.0, 1 /* solver */, 0 /* ccd */,
+            2 /* Yoshida4 */, 1, (2.0e9) * (2.0e9));
+    insert_sun(w1, M_SUN, 0, 0, 0, 0, 0, 0);       /* the sun at the barycentre */
+    double v_ring = ring_speed(N_SUNS - 1, RING_R);
+    for (int i = 0; i < N_SUNS - 1; i++) {
+        double th = 2.0 * 3.141592653589793 * i / (N_SUNS - 1);
+        insert_sun(w1, M_SUN, RING_R * cos(th), RING_R * sin(th), 0,
+                   -v_ring * sin(th), v_ring * cos(th), 0);
+    }
+    double v10 = sqrt(G * N_SUNS * M_SUN / PLANET_R);   /* 172 km/s */
+    uint64_t planet = cosmos_world_insert_body(w1, cosmos_satellite_builder(
+            PLANET_MASS, PLANET_R, 0, 0, 0, v10, 0, 7.0e7));
+
+    for (int s = 0; s < 5000; s++) cosmos_world_step(w1, 10.0);   /* 5e4 s */
+    read_state(w1, planet, state);
+    cosmos_world_destroy(w1);
+
+    /* -- The nine arrows: carry the state into a world that only has one sun -- */
+    struct CosmosWorld *w2 = cosmos_world_create(10.0, 1, 0, 2, 1, (2.0e9) * (2.0e9));
+    insert_sun(w2, M_SUN, 0, 0, 0, 0, 0, 0);
+    uint64_t survivor = cosmos_world_insert_body(w2, cosmos_satellite_builder(PLANET_MASS,
+            state[0], state[1], state[2], state[3], state[4], state[5], 7.0e7));
+
+    double r0 = hypot(state[0], state[1]);
+    double v0 = hypot(state[3], state[4]);
+    printf("after the arrows: v = %.1f km/s, escape = %.1f km/s (%.2fx)\n",
+           v0 / 1e3, sqrt(2 * G * M_SUN / r0) / 1e3, v0 / sqrt(2 * G * M_SUN / r0));
+
+    for (int s = 0; s < 5000; s++) cosmos_world_step(w2, 10.0);
+    read_state(w2, survivor, drifting);
+    printf("after 5e4 s: radius %.4e -> %.4e m (leaving)\n",
+           r0, hypot(drifting[0], drifting[1]));
+    cosmos_world_destroy(w2);
+
+    /* -- Phase three: the disc (or one more arrow) takes the excess energy away -- */
+    struct CosmosWorld *w3 = cosmos_world_create(10.0, 1, 0, 2, 1, (2.0e9) * (2.0e9));
+    insert_sun(w3, M_SUN, 0, 0, 0, 0, 0, 0);
+    double r3 = hypot(drifting[0], drifting[1]);
+    double v_circ = sqrt(G * M_SUN / r3);
+    double k = v_circ / hypot(drifting[3], drifting[4]);   /* ~0.314 */
+    uint64_t settled = cosmos_world_insert_body(w3, cosmos_satellite_builder(PLANET_MASS,
+            drifting[0], drifting[1], drifting[2],
+            drifting[3] * k, drifting[4] * k, drifting[5] * k, 7.0e7));
+
+    for (int s = 0; s < 5000; s++) cosmos_world_step(w3, 10.0);
+    read_state(w3, settled, after);
+    printf("phase three: radius %.4e -> %.4e m, period %.1f days (Kepler at 0.3 AU ~ 61)\n",
+           r3, hypot(after[0], after[1]), 2 * 3.141592653589793 * r3 / v_circ / 86400.0);
+    cosmos_world_destroy(w3);
+    return 0;
+}"##;
+
+const SOL_S9_C5_FFM: &str = r##"// SolarNineFfm.java -- the same three phases with no binding layer: every entry by
+// its C symbol name.
+package org.polaris2023.mps;
+
+import java.lang.foreign.Arena;
+import java.lang.foreign.FunctionDescriptor;
+import java.lang.foreign.Linker;
+import java.lang.foreign.MemoryLayout;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.SymbolLookup;
+import java.lang.invoke.MethodHandle;
+
+import static java.lang.foreign.ValueLayout.*;
+
+public final class SolarNineFfm {
+    private static final double G = 6.6743e-11, M_SUN = 1.98892e30, AU = 1.495978707e11;
+    private static final int N_SUNS = 10;
+    private static final double RING_R = 0.05 * AU, PLANET_R = 0.3 * AU, PLANET_MASS = 5.972e24;
+
+    private static final MemoryLayout VEC3 = MemoryLayout.structLayout(C_DOUBLE, C_DOUBLE, C_DOUBLE);
+    // struct Bool is one byte, so a Bool return is a group, not a scalar.
+    private static final MemoryLayout BOOL = MemoryLayout.structLayout(JAVA_BYTE);
+    private static final Linker LINKER = Linker.nativeLinker();
+
+    private static MethodHandle fn(SymbolLookup lib, String name, FunctionDescriptor fd) {
+        return LINKER.downcallHandle(lib.find(name).orElseThrow(), fd);
+    }
+
+    // The correct ring speed: the centre's pull plus the ring neighbours'.
+    private static double ringSpeed(int ring, double radius) {
+        double sum = 0.0;
+        for (int k = 1; k < ring; k++) sum += 1.0 / Math.sin(Math.PI * k / ring);
+        double central = G * M_SUN / radius;
+        double neighbours = G * M_SUN / (4.0 * radius) * sum;
+        return Math.sqrt(central + neighbours);
+    }
+
+    public static void main(String[] args) throws Throwable {
+        System.load(args[0]);                        // the mps-jni cdylib
+        SymbolLookup lib = SymbolLookup.loaderLookup();
+
+        try (Arena arena = Arena.ofConfined()) {
+            MethodHandle supportsFfm = fn(lib, "abi_supports_ffm", FunctionDescriptor.of(BOOL));
+            if (((MemorySegment) supportsFfm.invokeExact((SegmentAllocator) arena)).get(JAVA_BYTE, 0L) == 0) {
+                throw new IllegalStateException("not an FFM-capable build");
+            }
+
+            MethodHandle worldCreate = fn(lib, "cosmos_world_create", FunctionDescriptor.of(
+                    ADDRESS, C_DOUBLE, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, C_DOUBLE));
+            MethodHandle satellite = fn(lib, "cosmos_satellite_builder", FunctionDescriptor.of(
+                    ADDRESS, C_DOUBLE, C_DOUBLE, C_DOUBLE, C_DOUBLE,
+                    C_DOUBLE, C_DOUBLE, C_DOUBLE, C_DOUBLE));
+            MethodHandle insert = fn(lib, "cosmos_world_insert_body",
+                    FunctionDescriptor.of(JAVA_LONG, ADDRESS, ADDRESS));
+            MethodHandle addNBody = fn(lib, "cosmos_world_add_n_body",
+                    FunctionDescriptor.of(JAVA_BYTE, ADDRESS, JAVA_LONG, C_DOUBLE));
+            MethodHandle step = fn(lib, "cosmos_world_step",
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, C_DOUBLE));
+            MethodHandle translation = fn(lib, "cosmos_body_translation_out",
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS));
+            MethodHandle linvel = fn(lib, "cosmos_body_linvel_out",
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS));
+            MethodHandle worldDestroy = fn(lib, "cosmos_world_destroy",
+                    FunctionDescriptor.ofVoid(ADDRESS));
+
+            MemorySegment p = arena.allocate(VEC3), v = arena.allocate(VEC3);
+
+            // -- Phase one: ten suns --
+            MemorySegment w1 = (MemorySegment) worldCreate.invokeExact(
+                    10.0, 1, 0, 2, 1, 2.0e9 * 2.0e9);
+            if (w1.address() == 0L) throw new IllegalStateException("world creation failed");
+            insertSun(insert, satellite, addNBody, w1, M_SUN, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+            double vRing = ringSpeed(N_SUNS - 1, RING_R);
+            for (int i = 0; i < N_SUNS - 1; i++) {
+                double th = 2.0 * Math.PI * i / (N_SUNS - 1);
+                insertSun(insert, satellite, addNBody, w1, M_SUN,
+                        RING_R * Math.cos(th), RING_R * Math.sin(th), 0.0,
+                        -vRing * Math.sin(th), vRing * Math.cos(th), 0.0);
+            }
+            double v10 = Math.sqrt(G * N_SUNS * M_SUN / PLANET_R);   // 172 km/s
+            long planet = (long) insert.invokeExact(w1, (MemorySegment) satellite.invokeExact(
+                    PLANET_MASS, PLANET_R, 0.0, 0.0, 0.0, v10, 0.0, 7.0e7));
+            if (planet == 0L) throw new IllegalStateException("planet insert failed");
+
+            for (int s = 0; s < 5000; s++) {         // 5e4 s
+                if ((int) step.invokeExact(w1, 10.0) < 0) break;
+            }
+            double[] state = readState(translation, linvel, w1, planet, p, v);
+            worldDestroy.invokeExact(w1);
+
+            // -- The nine arrows: carry the state into a world that only has one sun --
+            MemorySegment w2 = (MemorySegment) worldCreate.invokeExact(
+                    10.0, 1, 0, 2, 1, 2.0e9 * 2.0e9);
+            if (w2.address() == 0L) throw new IllegalStateException("world creation failed");
+            insertSun(insert, satellite, addNBody, w2, M_SUN, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+            long survivor = (long) insert.invokeExact(w2, (MemorySegment) satellite.invokeExact(
+                    PLANET_MASS, state[0], state[1], state[2], state[3], state[4], state[5], 7.0e7));
+            if (survivor == 0L) throw new IllegalStateException("survivor insert failed");
+
+            double r0 = Math.hypot(state[0], state[1]);
+            double v0 = Math.hypot(state[3], state[4]);
+            System.out.printf("after the arrows: v = %.1f km/s, escape = %.1f km/s (%.2fx)%n",
+                    v0 / 1e3, Math.sqrt(2 * G * M_SUN / r0) / 1e3,
+                    v0 / Math.sqrt(2 * G * M_SUN / r0));
+
+            for (int s = 0; s < 5000; s++) {
+                if ((int) step.invokeExact(w2, 10.0) < 0) break;
+            }
+            double[] drifting = readState(translation, linvel, w2, survivor, p, v);
+            System.out.printf("after 5e4 s: radius %.4e -> %.4e m (leaving)%n",
+                    r0, Math.hypot(drifting[0], drifting[1]));
+            worldDestroy.invokeExact(w2);
+
+            // -- Phase three: the disc (or one more arrow) takes the excess energy away --
+            MemorySegment w3 = (MemorySegment) worldCreate.invokeExact(
+                    10.0, 1, 0, 2, 1, 2.0e9 * 2.0e9);
+            if (w3.address() == 0L) throw new IllegalStateException("world creation failed");
+            insertSun(insert, satellite, addNBody, w3, M_SUN, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+            double r3 = Math.hypot(drifting[0], drifting[1]);
+            double vCirc = Math.sqrt(G * M_SUN / r3);
+            double k = vCirc / Math.hypot(drifting[3], drifting[4]);   // ~0.314
+            long settled = (long) insert.invokeExact(w3, (MemorySegment) satellite.invokeExact(
+                    PLANET_MASS, drifting[0], drifting[1], drifting[2],
+                    drifting[3] * k, drifting[4] * k, drifting[5] * k, 7.0e7));
+            if (settled == 0L) throw new IllegalStateException("settled insert failed");
+
+            for (int s = 0; s < 5000; s++) {
+                if ((int) step.invokeExact(w3, 10.0) < 0) break;
+            }
+            double[] after = readState(translation, linvel, w3, settled, p, v);
+            System.out.printf("phase three: radius %.4e -> %.4e m, period %.1f days (Kepler at 0.3 AU ~ 61)%n",
+                    r3, Math.hypot(after[0], after[1]),
+                    2 * Math.PI * r3 / vCirc / 86400.0);
+            worldDestroy.invokeExact(w3);
+        }
+    }
+
+    private static void insertSun(MethodHandle insert, MethodHandle satellite, MethodHandle addNBody,
+                                  MemorySegment world, double mass,
+                                  double px, double py, double pz,
+                                  double vx, double vy, double vz) throws Throwable {
+        long b = (long) insert.invokeExact(world,
+                (MemorySegment) satellite.invokeExact(mass, px, py, pz, vx, vy, vz, 7.0e8));
+        // Every sun needs its n-body mass, or the ring is decoration.
+        byte added = (byte) addNBody.invokeExact(world, b, mass);
+        if (b == 0L || added == 0) throw new IllegalStateException("sun insert failed");
+    }
+
+    private static double[] readState(MethodHandle translation, MethodHandle linvel,
+                                      MemorySegment world, long body,
+                                      MemorySegment p, MemorySegment v) throws Throwable {
+        if ((int) translation.invokeExact(world, body, p) != 1) {
+            throw new IllegalStateException("translation");
+        }
+        if ((int) linvel.invokeExact(world, body, v) != 1) {
+            throw new IllegalStateException("linvel");
+        }
+        return new double[] {
+                p.get(C_DOUBLE, 0L), p.get(C_DOUBLE, 8L), p.get(C_DOUBLE, 16L),
+                v.get(C_DOUBLE, 0L), v.get(C_DOUBLE, 8L), v.get(C_DOUBLE, 16L)
+        };
+    }
+}"##;
+
 /// Eight solar-system simulations — migrated from the README.
 ///
 /// Prose lives in `i18n/locales/*.ftl`; code lives in the constants above so a
@@ -561,8 +821,10 @@ pub fn SolarTutorial() -> Element {
                     li { { t!("sol-s9-ol4-5") } }
                     li { { t!("sol-s9-ol4-6") } }
                 }
-                div { class: "code-block",
-                    pre { code { { SOL_S9_C5 } } }
+                div { class: "code-lang-group",
+                    pre { "data-lang": "c", code { { SOL_S9_C5_C } } }
+                    pre { "data-lang": "jni", code { { SOL_S9_C5 } } }
+                    pre { "data-lang": "ffm", code { { SOL_S9_C5_FFM } } }
                 }
                 p { class: "p-muted", { t!("sol-s9-p6") } }
                 p { class: "p-muted", { t!("sol-s9-p7") } }

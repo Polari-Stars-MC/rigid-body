@@ -64,6 +64,159 @@ public final class MPSTest {
     }
 }"##;
 
+const MAIN_JAVA_C: &str = r##"// MPSTest.c -- the same loop against the generated header.
+#include <stdint.h>
+#include <stdio.h>
+
+#include "rigid_body.h"
+
+int main(void) {
+    struct WorldHandle *world = world_create((struct Vec3){ 0.0, -9.81, 0.0 });
+    if (world == NULL) {
+        fprintf(stderr, "world: %s\n", last_error_message());
+        return 1;
+    }
+
+    struct RigidBodyBuilderHandle *builder =
+        rigid_body_builder_create(0 /* BodyStatus_Dynamic */);
+    rigid_body_builder_set_translation(builder, (struct Vec3){ 0.0, 10.0, 0.0 });
+    RigidBodyHandleRaw body =
+        world_insert_rigid_body(world, rigid_body_builder_build(builder));
+    if (body == 0) {
+        fprintf(stderr, "insert: %s\n", last_error_message());
+        world_destroy(world);
+        return 1;
+    }
+
+    struct Sphere ball = { { 0.0, 0.0, 0.0 }, 0.5 };   /* Vec3 centre, radius */
+    world_insert_collider_with_parent(
+        world, collider_builder_build(collider_builder_create_sphere(ball)), body);
+
+    for (int step = 0; step < 240; step++) {
+        world_step(world, 1.0 / 60.0);
+        if (last_error_code() != 0) {                  /* dt outside (0, 1] is refused */
+            fprintf(stderr, "step %d: %s\n", step, last_error_message());
+            world_destroy(world);
+            return 1;
+        }
+    }
+
+    struct Vec3 p;
+    rigid_body_get_translation_out(world, body, &p);
+    printf("y = %.3f m\n", p.y);
+
+    world_destroy(world);
+    return 0;
+}"##;
+
+const MAIN_JAVA_FFM: &str = r##"package org.polaris2023.mps;
+
+import java.lang.foreign.*;
+import java.lang.invoke.MethodHandle;
+import java.nio.file.Path;
+
+import static java.lang.foreign.ValueLayout.*;
+
+/** The same program with no JNI declarations: every entry is a C symbol. */
+public final class RecipesFfm {
+    static final MemoryLayout VEC3   = MemoryLayout.structLayout(C_DOUBLE, C_DOUBLE, C_DOUBLE);
+    static final MemoryLayout SPHERE = MemoryLayout.structLayout(C_DOUBLE, C_DOUBLE, C_DOUBLE, C_DOUBLE);
+    static final MemoryLayout BOOL   = MemoryLayout.structLayout(JAVA_BYTE);
+
+    public static void main(String[] args) throws Throwable {
+        String probeLib = args[0];                  // mps_ffm.dll / libmps_ffm.so
+        String worldLib = args[1];                  // mps.dll / libmps.so
+        Linker linker = Linker.nativeLinker();
+
+        try (Arena arena = Arena.ofConfined()) {
+            SymbolLookup probe = SymbolLookup.libraryLookup(Path.of(probeLib), arena);
+            SymbolLookup lib = SymbolLookup.libraryLookup(Path.of(worldLib), arena);
+
+            // The probe is the capability statement; it is not the world library.
+            MethodHandle supportsFfm = linker.downcallHandle(
+                    probe.find("abi_supports_ffm").orElseThrow(), FunctionDescriptor.of(BOOL));
+            boolean ffm = ((MemorySegment) supportsFfm.invokeExact((SegmentAllocator) arena)).get(JAVA_BYTE, 0L) != 0;
+            if (!ffm) throw new IllegalStateException("cdylib reports no FFM surface");
+
+            MethodHandle create = linker.downcallHandle(lib.find("world_create").orElseThrow(),
+                    FunctionDescriptor.of(ADDRESS, VEC3));                // struct by value in
+            MethodHandle builderCreate = linker.downcallHandle(
+                    lib.find("rigid_body_builder_create").orElseThrow(),
+                    FunctionDescriptor.of(ADDRESS, JAVA_INT));
+            MethodHandle setTranslation = linker.downcallHandle(
+                    lib.find("rigid_body_builder_set_translation").orElseThrow(),
+                    FunctionDescriptor.ofVoid(ADDRESS, VEC3));
+            MethodHandle builderBuild = linker.downcallHandle(
+                    lib.find("rigid_body_builder_build").orElseThrow(),
+                    FunctionDescriptor.of(ADDRESS, ADDRESS));
+            MethodHandle insertBody = linker.downcallHandle(
+                    lib.find("world_insert_rigid_body").orElseThrow(),
+                    FunctionDescriptor.of(JAVA_LONG, ADDRESS, ADDRESS));
+            MethodHandle sphereBuilder = linker.downcallHandle(
+                    lib.find("collider_builder_create_sphere").orElseThrow(),
+                    FunctionDescriptor.of(ADDRESS, SPHERE));
+            MethodHandle colliderBuild = linker.downcallHandle(
+                    lib.find("collider_builder_build").orElseThrow(),
+                    FunctionDescriptor.of(ADDRESS, ADDRESS));
+            MethodHandle insertCollider = linker.downcallHandle(
+                    lib.find("world_insert_collider_with_parent").orElseThrow(),
+                    FunctionDescriptor.of(JAVA_LONG, ADDRESS, ADDRESS, JAVA_LONG));
+            MethodHandle step = linker.downcallHandle(lib.find("world_step").orElseThrow(),
+                    FunctionDescriptor.ofVoid(ADDRESS, C_DOUBLE));
+            MethodHandle readOut = linker.downcallHandle(
+                    lib.find("rigid_body_get_translation_out").orElseThrow(),
+                    FunctionDescriptor.ofVoid(ADDRESS, JAVA_LONG, ADDRESS));
+            MethodHandle lastCode = linker.downcallHandle(
+                    lib.find("last_error_code").orElseThrow(), FunctionDescriptor.of(JAVA_INT));
+            MethodHandle destroy = linker.downcallHandle(lib.find("world_destroy").orElseThrow(),
+                    FunctionDescriptor.ofVoid(ADDRESS));
+
+            MemorySegment gravity = arena.allocate(VEC3);
+            gravity.set(C_DOUBLE, 0L, 0.0);
+            gravity.set(C_DOUBLE, 8L, -9.81);
+            gravity.set(C_DOUBLE, 16L, 0.0);
+            MemorySegment world = (MemorySegment) create.invokeExact(gravity);
+            if (world.address() == 0L) throw new IllegalStateException("world_create refused");
+
+            MemorySegment builder = (MemorySegment) builderCreate.invokeExact(0);
+            MemorySegment at = arena.allocate(VEC3);
+            at.set(C_DOUBLE, 0L, 0.0);
+            at.set(C_DOUBLE, 8L, 10.0);
+            at.set(C_DOUBLE, 16L, 0.0);
+            setTranslation.invokeExact(builder, at);
+
+            MemorySegment built = (MemorySegment) builderBuild.invokeExact(builder);
+            long body = (long) insertBody.invokeExact(world, built);
+            if (body == 0L) {
+                throw new IllegalStateException("insert: " + (int) lastCode.invokeExact());
+            }
+
+            MemorySegment sphere = arena.allocate(SPHERE);              // centre, radius
+            sphere.set(C_DOUBLE, 0L, 0.0);
+            sphere.set(C_DOUBLE, 8L, 0.0);
+            sphere.set(C_DOUBLE, 16L, 0.0);
+            sphere.set(C_DOUBLE, 24L, 0.5);
+            MemorySegment colliderBuilder = (MemorySegment) sphereBuilder.invokeExact(sphere);
+            MemorySegment collider = (MemorySegment) colliderBuild.invokeExact(colliderBuilder);
+            long inserted = (long) insertCollider.invokeExact(world, collider, body);
+            if (inserted == 0L) throw new IllegalStateException("collider refused");
+
+            for (int i = 0; i < 240; i++) {
+                step.invokeExact(world, 1.0 / 60.0);
+                if ((int) lastCode.invokeExact() != 0) {
+                    throw new IllegalStateException("step " + i + " refused");
+                }
+            }
+
+            MemorySegment p = arena.allocate(VEC3, 8);
+            readOut.invokeExact(world, body, p);
+            System.out.printf("y = %.3f m%n", p.get(C_DOUBLE, 8L));
+
+            destroy.invokeExact(world);
+        }
+    }
+}"##;
+
 const BUILD_SHELL: &str = r##"cargo fetch --locked                         # populate the cache for offline resolution
 cargo build --release --locked -p mps-jni     # artifact: [lib] name = "mps"
 javac -d out MPSNative.java MPSTest.java      # both files, same package and directory
@@ -160,8 +313,10 @@ pub fn Recipes() -> Element {
             div { class: "code-block",
                 pre { code { { MPSNATIVE_JAVA } } }
             }
-            div { class: "code-block",
-                pre { code { { MAIN_JAVA } } }
+            div { class: "code-lang-group",
+                pre { "data-lang": "c", code { { MAIN_JAVA_C } } }
+                pre { "data-lang": "jni", code { { MAIN_JAVA } } }
+                pre { "data-lang": "ffm", code { { MAIN_JAVA_FFM } } }
             }
             div { class: "code-block",
                 pre { code { { BUILD_SHELL } } }

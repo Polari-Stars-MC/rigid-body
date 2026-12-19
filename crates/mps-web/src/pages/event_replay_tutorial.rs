@@ -16,6 +16,80 @@ for (int i = 0; i < n; i++) {
     long c2 = ev.get(ValueLayout.JAVA_LONG, base + 16);
     boolean sensor = ev.get(ValueLayout.JAVA_BYTE, base + 24) != 0;
 }"##;
+
+// EX_S12_C1 is the JNI program, so it is the jni frame of the group; the two
+// constants below are the same drain loop on the C and the FFM surface.
+const EX_S12_C1_C: &str = r##"#include "rigid_body.h"
+
+/* The rings are init-time-only: allocate them before the first world_step. */
+world_init_collision_event_ring(world, 4096);
+world_init_contact_force_event_ring(world, 1024);
+
+/* each frame */
+world_step(world, dt);
+
+/* CollisionEventRecord is 32 bytes: Bool started at 0, the two handles at 8 and
+   16, Bool sensor at 24, and Bool removed follows at 25. */
+struct CollisionEventRecord ev[256];
+uint32_t n = world_drain_collision_event_ring(world, ev, 256);
+for (uint32_t i = 0; i < n; i++) {
+    int started = ev[i].started._0 != 0;    /* started / stopped */
+    ColliderHandleRaw c1 = ev[i].collider1;
+    ColliderHandleRaw c2 = ev[i].collider2;
+    int sensor = ev[i].sensor._0 != 0;
+}"##;
+
+const EX_S12_C1_FFM: &str = r##"// CollisionEventRecord is 32 B: Bool started at 0, the two handles at 8 and 16,
+// Bool sensor at 24 and Bool removed at 25, then padding to the 8-byte align.
+MemoryLayout EVENT = MemoryLayout.structLayout(JAVA_BYTE, MemoryLayout.paddingLayout(7),
+        JAVA_LONG, JAVA_LONG, JAVA_BYTE, JAVA_BYTE, MemoryLayout.paddingLayout(6));
+MemoryLayout BOOL = MemoryLayout.structLayout(JAVA_BYTE);   // struct Bool
+Linker linker = Linker.nativeLinker();
+
+try (Arena arena = Arena.ofConfined()) {
+    SymbolLookup probe = SymbolLookup.libraryLookup(Path.of(probeLib), arena);
+    MethodHandle supportsFfm = linker.downcallHandle(
+            probe.find("abi_supports_ffm").orElseThrow(), FunctionDescriptor.of(BOOL));
+    if (((MemorySegment) supportsFfm.invokeExact((SegmentAllocator) arena)).get(JAVA_BYTE, 0) == 0) {
+        throw new IllegalStateException("cdylib reports no FFM surface");
+    }
+    SymbolLookup lib = SymbolLookup.libraryLookup(Path.of(worldLib), arena);
+
+    MethodHandle initCollision = linker.downcallHandle(
+            lib.find("world_init_collision_event_ring").orElseThrow(),
+            FunctionDescriptor.of(BOOL, ADDRESS, JAVA_INT));
+    MethodHandle initContactForce = linker.downcallHandle(
+            lib.find("world_init_contact_force_event_ring").orElseThrow(),
+            FunctionDescriptor.of(BOOL, ADDRESS, JAVA_INT));
+    MethodHandle step = linker.downcallHandle(lib.find("world_step").orElseThrow(),
+            FunctionDescriptor.ofVoid(ADDRESS, C_DOUBLE));
+    MethodHandle drain = linker.downcallHandle(
+            lib.find("world_drain_collision_event_ring").orElseThrow(),
+            FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, JAVA_INT));
+
+    // Init-time only: both rings must exist before the first world_step.
+    if (!ok((MemorySegment) initCollision.invokeExact(arena, world, 4096)))
+        throw new IllegalStateException("collision ring refused");
+    if (!ok((MemorySegment) initContactForce.invokeExact(arena, world, 1024)))
+        throw new IllegalStateException("contact-force ring refused");
+
+    // each frame
+    step.invokeExact(world, dt);
+
+    MemorySegment ev = arena.allocate(EVENT, 256);           // 32 B x 256
+    int n = (int) drain.invokeExact(world, ev, 256);
+    for (int i = 0; i < n; i++) {
+        long base = i * 32L;
+        boolean started = ev.get(JAVA_BYTE, base) != 0;      // started / stopped
+        long c1 = ev.get(JAVA_LONG, base + 8);
+        long c2 = ev.get(JAVA_LONG, base + 16);
+        boolean sensor = ev.get(JAVA_BYTE, base + 24) != 0;
+    }
+}
+
+static boolean ok(MemorySegment answer) {
+    return answer.get(JAVA_BYTE, 0L) != 0;
+}"##;
 const EX_S13_C1: &str = r##"debugRecordingStart(world, 600);       // ring buffer; the oldest frame is dropped when full
 // after each step:
 debugRecordingCapture(world);          // no-op when not recording, so call it unconditionally
@@ -41,8 +115,10 @@ pub fn EventReplayTutorial() -> Element {
 
             div { class: "section-card",
                 h2 { class: "section-heading", { t!("ex-s12-title") } }
-                div { class: "code-block",
-                    pre { code { { EX_S12_C1 } } }
+                div { class: "code-lang-group",
+                    pre { "data-lang": "c", code { { EX_S12_C1_C } } }
+                    pre { "data-lang": "jni", code { { EX_S12_C1 } } }
+                    pre { "data-lang": "ffm", code { { EX_S12_C1_FFM } } }
                 }
                 p { class: "p-muted", { t!("ex-s12-p2") } }
             }

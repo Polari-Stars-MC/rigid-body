@@ -268,3 +268,4 @@ log: 2026-12-19 14:56:15 - [Add seven tutorial chapters for rigid, soft, weather
 log: 2026-12-19 15:59:39 - [Add six tutorial chapters for CCD, tearing, hazards and space](logs/2026-12-19_15-59-39.md).
 log: 2026-12-19 18:38:19 - [Add the star-to-black-hole tutorial chapter](logs/2026-12-19_18-38-19.md).
 log: 2026-12-19 19:31:43 - [Split the tutorial sidebar into four groups and add four chapters](logs/2026-12-19_19-31-43.md).
+log: 2026-12-19 22:10:46 - [Add fifteen chapters and a multi-language code switch](logs/2026-12-19_22-10-46.md).

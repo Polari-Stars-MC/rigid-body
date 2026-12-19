@@ -34,6 +34,152 @@ MemorySegment mv = arena.allocate(32);               // EffectiveCharacterMoveme
 boolean grounded = characterBodyMove(world, cid, dx, dy, dz, dt, mv.address());
 if (grounded && jumpPressed) characterBodyMove(world, cid, 0, 0.45, 0, dt, mv.address());"##;
 
+const EX_S7_C2_C: &str = r##"#include <stdint.h>
+#include <stdio.h>
+
+#include "rigid_body.h"
+
+int main(void) {
+    struct WorldHandle *world = world_create((struct Vec3){ 0.0, -9.81, 0.0 });
+    if (world == NULL) {
+        fprintf(stderr, "world: %s\n", last_error_message());
+        return 1;
+    }
+
+    /* CapsuleY: a 1.8 m character, 0.9 m half height and 0.35 m radius. */
+    struct ShapeDesc capsule = { 2 /* ShapeType_CapsuleY */, 0.9, 0.35, 0.0, 0.0 };
+    uint32_t cid = character_body_create(world, capsule, (struct Vec3){ 0.0, 1.0, 0.0 });
+    if (cid == UINT32_MAX) {
+        fprintf(stderr, "character: %s\n", last_error_message());
+        world_destroy(world);
+        return 1;
+    }
+
+    character_body_set_autostep(world, cid, Bool_TRUE, 0.35, 0.2, Bool_FALSE);
+    character_body_set_snap_to_ground(world, cid, Bool_TRUE, 0.5);
+    character_body_set_slope_angles(world, cid,
+            50.0 * 3.141592653589793 / 180.0,   /* max climb */
+            40.0 * 3.141592653589793 / 180.0);  /* min slide */
+    character_body_set_slide(world, cid, Bool_TRUE);
+
+    struct EffectiveCharacterMovement mv =
+            character_body_move(world, cid, (struct Vec3){ 0.1, 0.0, 0.0 }, 1.0 / 60.0);
+    if (mv.grounded._0) {                       /* jump only while on the ground */
+        mv = character_body_move(world, cid, (struct Vec3){ 0.0, 0.45, 0.0 }, 1.0 / 60.0);
+    }
+
+    printf("character %u at %.3f %.3f %.3f (grounded %u, sliding %u)\n",
+           cid, mv.translation.x, mv.translation.y, mv.translation.z,
+           mv.grounded._0, mv.is_sliding_down_slope._0);
+
+    world_destroy(world);
+    return 0;
+}"##;
+
+const EX_S7_C2_FFM: &str = r##"package org.polaris2023.mps;
+
+import java.lang.foreign.*;
+import java.lang.invoke.MethodHandle;
+import java.nio.file.Path;
+
+import static java.lang.foreign.ValueLayout.*;
+
+/** The character controller through C symbols: the movement record comes back by value. */
+public final class CharacterFfm {
+    static final MemoryLayout VEC3 = MemoryLayout.structLayout(C_DOUBLE, C_DOUBLE, C_DOUBLE);
+    // struct ShapeDesc: u32 shape_type, four bytes of padding, then a..d.
+    static final MemoryLayout SHAPE = MemoryLayout.structLayout(
+            JAVA_INT, MemoryLayout.paddingLayout(4), C_DOUBLE, C_DOUBLE, C_DOUBLE, C_DOUBLE);
+    static final MemoryLayout BOOL = MemoryLayout.structLayout(JAVA_BYTE);
+    // EffectiveCharacterMovement: Vec3, grounded, sliding, then six bytes of padding.
+    static final MemoryLayout MOVEMENT = MemoryLayout.structLayout(
+            VEC3, JAVA_BYTE, JAVA_BYTE, MemoryLayout.paddingLayout(6));
+
+    public static void main(String[] args) throws Throwable {
+        Linker linker = Linker.nativeLinker();
+        try (Arena arena = Arena.ofConfined()) {
+            SymbolLookup probe = SymbolLookup.libraryLookup(Path.of(args[0]), arena);
+            SymbolLookup lib = SymbolLookup.libraryLookup(Path.of(args[1]), arena);
+
+            MethodHandle supportsFfm = linker.downcallHandle(
+                    probe.find("abi_supports_ffm").orElseThrow(), FunctionDescriptor.of(BOOL));
+            if (((MemorySegment) supportsFfm.invokeExact((SegmentAllocator) arena)).get(JAVA_BYTE, 0L) == 0) {
+                throw new IllegalStateException("cdylib reports no FFM surface");
+            }
+
+            MethodHandle createWorld = linker.downcallHandle(lib.find("world_create").orElseThrow(),
+                    FunctionDescriptor.of(ADDRESS, VEC3));
+            MethodHandle createCharacter = linker.downcallHandle(
+                    lib.find("character_body_create").orElseThrow(),
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, SHAPE, VEC3));   // uint32_t id
+            MethodHandle setAutostep = linker.downcallHandle(
+                    lib.find("character_body_set_autostep").orElseThrow(),
+                    FunctionDescriptor.of(BOOL, ADDRESS, JAVA_INT, BOOL, C_DOUBLE, C_DOUBLE, BOOL));
+            MethodHandle setSnap = linker.downcallHandle(
+                    lib.find("character_body_set_snap_to_ground").orElseThrow(),
+                    FunctionDescriptor.of(BOOL, ADDRESS, JAVA_INT, BOOL, C_DOUBLE));
+            MethodHandle setSlope = linker.downcallHandle(
+                    lib.find("character_body_set_slope_angles").orElseThrow(),
+                    FunctionDescriptor.of(BOOL, ADDRESS, JAVA_INT, C_DOUBLE, C_DOUBLE));
+            MethodHandle setSlide = linker.downcallHandle(
+                    lib.find("character_body_set_slide").orElseThrow(),
+                    FunctionDescriptor.of(BOOL, ADDRESS, JAVA_INT, BOOL));
+            MethodHandle move = linker.downcallHandle(
+                    lib.find("character_body_move").orElseThrow(),
+                    FunctionDescriptor.of(MOVEMENT, ADDRESS, JAVA_INT, VEC3, C_DOUBLE));
+            MethodHandle destroy = linker.downcallHandle(lib.find("world_destroy").orElseThrow(),
+                    FunctionDescriptor.ofVoid(ADDRESS));
+
+            MemorySegment gravity = arena.allocate(VEC3);
+            gravity.set(C_DOUBLE, 0L, 0.0);
+            gravity.set(C_DOUBLE, 8L, -9.81);
+            gravity.set(C_DOUBLE, 16L, 0.0);
+            MemorySegment world = (MemorySegment) createWorld.invokeExact(gravity);
+            if (world.address() == 0L) throw new IllegalStateException("world_create refused");
+
+            MemorySegment shape = arena.allocate(SHAPE);
+            shape.set(JAVA_INT, 0L, 2);              // ShapeType_CapsuleY
+            shape.set(C_DOUBLE, 8L, 0.9);            // half_height
+            shape.set(C_DOUBLE, 16L, 0.35);          // radius
+            int cid = (int) createCharacter.invokeExact(world, shape, vec(arena, 0.0, 1.0, 0.0));
+            if (cid == -1) throw new IllegalStateException("character_body_create refused");
+
+            MemorySegment on = arena.allocate(BOOL);
+            on.set(JAVA_BYTE, 0L, (byte) 1);
+            MemorySegment off = arena.allocate(BOOL);
+            off.set(JAVA_BYTE, 0L, (byte) 0);
+
+            setAutostep.invokeExact(arena, world, cid, on, 0.35, 0.2, off);
+            setSnap.invokeExact(arena, world, cid, on, 0.5);
+            setSlope.invokeExact(arena, world, cid,
+                    Math.toRadians(50.0), Math.toRadians(40.0));
+            setSlide.invokeExact(arena, world, cid, on);
+
+            MemorySegment mv = (MemorySegment) move.invokeExact(
+                    arena, world, cid, vec(arena, 0.1, 0.0, 0.0), 1.0 / 60.0);
+            if (mv.get(JAVA_BYTE, 24L) != 0) {       // grounded at offset 24
+                mv = (MemorySegment) move.invokeExact(
+                        arena, world, cid, vec(arena, 0.0, 0.45, 0.0), 1.0 / 60.0);
+            }
+
+            System.out.printf("character %d at %.3f %.3f %.3f (grounded %d, sliding %d)%n",
+                    cid,
+                    mv.get(C_DOUBLE, 0L), mv.get(C_DOUBLE, 8L), mv.get(C_DOUBLE, 16L),
+                    mv.get(JAVA_BYTE, 24L), mv.get(JAVA_BYTE, 25L));
+
+            destroy.invokeExact(world);
+        }
+    }
+
+    static MemorySegment vec(Arena arena, double x, double y, double z) {
+        MemorySegment v = arena.allocate(VEC3);
+        v.set(C_DOUBLE, 0L, x);
+        v.set(C_DOUBLE, 8L, y);
+        v.set(C_DOUBLE, 16L, z);
+        return v;
+    }
+}"##;
+
 /// Queries and characters — a focused tutorial split out of the old examples chapter.
 pub fn QueryCharacterTutorial() -> Element {
     rsx! {
@@ -60,8 +206,10 @@ pub fn QueryCharacterTutorial() -> Element {
             div { class: "section-divider",
                 h2 { class: "section-heading", { t!("ex-s7-title") } }
                 p { class: "p-lead", { t!("ex-s7-p1") } }
-                div { class: "code-block",
-                    pre { code { { EX_S7_C2 } } }
+                div { class: "code-lang-group",
+                    pre { "data-lang": "c", code { { EX_S7_C2_C } } }
+                    pre { "data-lang": "jni", code { { EX_S7_C2 } } }
+                    pre { "data-lang": "ffm", code { { EX_S7_C2_FFM } } }
                 }
                 p { class: "p-muted", { t!("ex-s7-p3") } }
             }

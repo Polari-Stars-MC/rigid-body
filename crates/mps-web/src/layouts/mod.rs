@@ -66,6 +66,10 @@ const NAV: &[(&str, &[(&str, &str)])] = &[
             ("sec-tutorial-filters", "nav-tutorial-filters"),
             ("sec-tutorial-ragdoll", "nav-tutorial-ragdoll"),
             ("sec-tutorial-ccd", "nav-tutorial-ccd"),
+            ("sec-tutorial-force-field", "nav-tutorial-force-field"),
+            ("sec-tutorial-servo", "nav-tutorial-servo"),
+            ("sec-tutorial-trajectory", "nav-tutorial-trajectory"),
+            ("sec-tutorial-tire", "nav-tutorial-tire"),
         ],
     ),
     (
@@ -78,6 +82,10 @@ const NAV: &[(&str, &[(&str, &str)])] = &[
             ("sec-tutorial-granular", "nav-tutorial-granular"),
             ("sec-tutorial-tear", "nav-tutorial-tear"),
             ("sec-tutorial-terrain", "nav-tutorial-terrain"),
+            ("sec-tutorial-hair", "nav-tutorial-hair"),
+            ("sec-tutorial-rope-knot", "nav-tutorial-rope-knot"),
+            ("sec-tutorial-balloon", "nav-tutorial-balloon"),
+            ("sec-tutorial-soft-rigid", "nav-tutorial-soft-rigid"),
         ],
     ),
     (
@@ -94,6 +102,10 @@ const NAV: &[(&str, &[(&str, &str)])] = &[
             ("sec-tutorial-spin", "nav-tutorial-spin"),
             ("sec-tutorial-jupiter", "nav-tutorial-jupiter"),
             ("sec-tutorial-star-blackhole", "nav-tutorial-star-blackhole"),
+            ("sec-tutorial-black-hole-merger", "nav-tutorial-black-hole-merger"),
+            ("sec-tutorial-exoplanet", "nav-tutorial-exoplanet"),
+            ("sec-tutorial-roche", "nav-tutorial-roche"),
+            ("sec-tutorial-lambert", "nav-tutorial-lambert"),
             ("sec-tutorial-rendezvous", "nav-tutorial-rendezvous"),
             ("sec-tutorial-mars", "nav-tutorial-mars"),
         ],
@@ -107,6 +119,14 @@ const NAV: &[(&str, &[(&str, &str)])] = &[
             ("sec-tutorial-tornado", "nav-tutorial-tornado"),
             ("sec-tutorial-hail", "nav-tutorial-hail"),
             ("sec-tutorial-timeline", "nav-tutorial-timeline"),
+        ],
+    ),
+    (
+        "nav-group-tutorials-host",
+        &[
+            ("sec-tutorial-ffm-host", "nav-tutorial-ffm-host"),
+            ("sec-tutorial-sleep", "nav-tutorial-sleep"),
+            ("sec-tutorial-command-ring", "nav-tutorial-command-ring"),
         ],
     ),
     (
@@ -413,18 +433,42 @@ const CLIENT_JS: &str = r##"
     }
 
     var LANG_LABEL = { c: 'C', rust: 'Rust', java: 'Java', shell: 'Shell' };
+    var CODE_LABEL = { c: 'C', jni: 'Java JNI', ffm: 'Java FFM', rust: 'Rust' };
+    var codeLang = 'c';
+    try { codeLang = localStorage.getItem('mps-code-lang') || 'c'; } catch (e) {}
+    if (!CODE_LABEL[codeLang]) { codeLang = 'c'; }
+
+    function applyCodeLang() {
+      var groups = document.querySelectorAll('.code-lang-group');
+      Array.prototype.forEach.call(groups, function (group) {
+        var frames = group.querySelectorAll('.code-frame[data-lang]');
+        var match = null, first = null;
+        Array.prototype.forEach.call(frames, function (frame) {
+          if (!first) { first = frame; }
+          if (frame.getAttribute('data-lang') === codeLang) { match = frame; }
+        });
+        var active = match || first;
+        Array.prototype.forEach.call(frames, function (frame) {
+          frame.classList.toggle('is-active', frame === active);
+        });
+      });
+    }
+
     Array.prototype.forEach.call(document.querySelectorAll('pre'), function (pre) {
       var code = pre.querySelector('code') || pre;
       var text = code.textContent || '';
       if (!text.trim()) { return; }
-      var lang = detectLang(text);
+      var declared = pre.getAttribute('data-lang');
+      var lang = declared || detectLang(text);
+      var hl = (declared === 'jni' || declared === 'ffm') ? 'java' : lang;
+      var group = pre.closest ? pre.closest('.code-lang-group') : null;
       var frame = document.createElement('div');
       frame.className = 'code-frame';
       var head = document.createElement('div');
       head.className = 'code-head';
       var label = document.createElement('span');
       label.className = 'code-lang';
-      label.textContent = LANG_LABEL[lang] || ui.codeText || 'Text';
+      label.textContent = CODE_LABEL[declared] || LANG_LABEL[lang] || ui.codeText || 'Text';
       var btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'copy-btn';
@@ -434,7 +478,11 @@ const CLIENT_JS: &str = r##"
       frame.appendChild(head);
       pre.parentNode.insertBefore(frame, pre);
       frame.appendChild(pre);
-      if (lang !== 'text') { code.innerHTML = highlight(text, lang); }
+      if (declared) {
+        frame.setAttribute('data-lang', declared);
+        if (group) { frame.classList.toggle('is-active', declared === codeLang); }
+      }
+      if (hl !== 'text') { code.innerHTML = highlight(text, hl); }
       btn.addEventListener('click', function () {
         copyText(text, function () {
           btn.textContent = ui.copied || 'Copied';
@@ -446,6 +494,17 @@ const CLIENT_JS: &str = r##"
         });
       });
     });
+
+    var codePick = document.getElementById('code-lang');
+    if (codePick) {
+      codePick.value = codeLang;
+      codePick.addEventListener('change', function () {
+        codeLang = codePick.value;
+        try { localStorage.setItem('mps-code-lang', codeLang); } catch (e) {}
+        applyCodeLang();
+      });
+    }
+    applyCodeLang();
 
     // ---- Search -----------------------------------------------------------
     var modal = document.getElementById('search-modal');
@@ -676,6 +735,15 @@ pub fn TopBar() -> Element {
                     span { class: "search-ico", "aria-hidden": "true" }
                     span { class: "search-btn-text", { t!("ui-search") } }
                     kbd { class: "kbd", "Ctrl K" }
+                }
+                label { class: "code-lang-pick", title: t!("ui-code-lang"),
+                    span { { t!("ui-code-lang") } }
+                    select { id: "code-lang", "aria-label": t!("ui-code-lang"),
+                        option { value: "c", "C" }
+                        option { value: "jni", "Java JNI" }
+                        option { value: "ffm", "Java FFM" }
+                        option { value: "rust", "Rust" }
+                    }
                 }
                 LangMenu {}
                 button { class: "top-btn", id: "top-btn", r#type: "button", "aria-label": t!("ui-top"), title: t!("ui-top"),

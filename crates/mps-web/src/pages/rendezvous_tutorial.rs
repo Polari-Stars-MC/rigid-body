@@ -485,6 +485,346 @@ int main(void)
 }
 "##;
 
+const RZ_FULL_FFM: &str = r##"// RendezvousFfm.java -- the same chaser, the same four burns, with every cosmos
+// entry looked up by its C name. The Hill frame and the Clohessy-Wiltshire plan
+// are host arithmetic in both languages; only the calls change.
+package org.polaris2023.mps;
+
+import java.lang.foreign.*;
+import java.lang.invoke.MethodHandle;
+import java.nio.file.Path;
+
+import static java.lang.foreign.ValueLayout.*;
+
+public final class RendezvousFfm {
+    static final Linker LINKER = Linker.nativeLinker();
+    static final MemoryLayout VEC3 = MemoryLayout.structLayout(C_DOUBLE, C_DOUBLE, C_DOUBLE);
+    static final MemoryLayout BOOL = MemoryLayout.structLayout(JAVA_BYTE);   // struct Bool
+
+    static final double MU       = 3.986004415e14;      // m^3/s^2, EARTH_GM
+    static final double R_T      = 7.0e6;               // m, the target's circle
+    static final double R_C      = 6.9e6;               // m, the chaser's insertion circle
+    static final double PHASE    = 0.17453292519943295; // rad, 10 deg behind the target
+    static final double DT       = 1.0;                 // s, one world step and one burn step
+    static final double ISP      = 300.0;               // s
+    static final double G0       = 9.80665;             // m/s^2, standard gravity
+    static final double M_DRY    = 800.0;               // kg
+    static final double M_PROP   = 200.0;               // kg
+    static final double M_TGT    = 4000.0;              // kg
+    static final double STANDOFF = 30.0;                // m behind the target
+    static final double T_APP    = 900.0;               // s, the approach flight time
+
+    // The entries the helpers call, bound once in main.
+    static MethodHandle worldStep, translationOut, linvelOut, bodyMass, applyBurn, meanMotion;
+
+    static final class Hill {
+        double ux, uy, uz;   // out along the radius
+        double tx, ty, tz;   // along the target's velocity
+        double hx, hy, hz;   // across the orbit plane
+    }
+
+    static MethodHandle fn(SymbolLookup lib, String name, FunctionDescriptor descriptor) {
+        return LINKER.downcallHandle(lib.find(name).orElseThrow(), descriptor);
+    }
+
+    static double at(MemorySegment s, long offset) {
+        return s.get(C_DOUBLE, offset);
+    }
+
+    static double[] read(MemorySegment v) {
+        return new double[] { at(v, 0), at(v, 8), at(v, 16) };
+    }
+
+    static MemorySegment vec(Arena arena, double x, double y, double z) {
+        MemorySegment v = arena.allocate(VEC3);
+        v.set(C_DOUBLE, 0L, x);
+        v.set(C_DOUBLE, 8L, y);
+        v.set(C_DOUBLE, 16L, z);
+        return v;
+    }
+
+    static boolean hillFrame(double[] pt, double[] vt, Hill f) {
+        double rl = Math.sqrt(pt[0] * pt[0] + pt[1] * pt[1] + pt[2] * pt[2]);
+        double vl = Math.sqrt(vt[0] * vt[0] + vt[1] * vt[1] + vt[2] * vt[2]);
+        if (!(rl > 0.0) || !(vl > 0.0)) return false;
+        f.ux = pt[0] / rl; f.uy = pt[1] / rl; f.uz = pt[2] / rl;
+        f.tx = vt[0] / vl; f.ty = vt[1] / vl; f.tz = vt[2] / vl;
+        f.hx = f.uy * f.tz - f.uz * f.ty;
+        f.hy = f.uz * f.tx - f.ux * f.tz;
+        f.hz = f.ux * f.ty - f.uy * f.tx;
+        return true;
+    }
+
+    // The relative state in the Hill frame: x out, y along, z across. The frame
+    // turns at n, so the world velocity difference loses omega x rho first.
+    static void relativeState(double[] pc, double[] vc, double[] pt, double[] vt,
+                              double n, Hill f, double[] out) {
+        double rx = pc[0] - pt[0], ry = pc[1] - pt[1], rz = pc[2] - pt[2];
+        double dx = vc[0] - vt[0], dy = vc[1] - vt[1], dz = vc[2] - vt[2];
+        double wx = n * f.hx, wy = n * f.hy, wz = n * f.hz;
+        double cx = wy * rz - wz * ry;      // omega x rho
+        double cy = wz * rx - wx * rz;
+        double cz = wx * ry - wy * rx;
+        dx -= cx; dy -= cy; dz -= cz;
+        out[0] = rx * f.ux + ry * f.uy + rz * f.uz;
+        out[1] = rx * f.tx + ry * f.ty + rz * f.tz;
+        out[2] = rx * f.hx + ry * f.hy + rz * f.hz;
+        out[3] = dx * f.ux + dy * f.uy + dz * f.uz;
+        out[4] = dx * f.tx + dy * f.ty + dz * f.tz;
+        out[5] = dx * f.hx + dy * f.hy + dz * f.hz;
+    }
+
+    static double rangeOf(double[] pc, double[] pt) {
+        double rx = pc[0] - pt[0], ry = pc[1] - pt[1], rz = pc[2] - pt[2];
+        return Math.sqrt(rx * rx + ry * ry + rz * rz);
+    }
+
+    // Positive when the range shrinks. The frame rotation drops out of it: omega
+    // x rho has no component along rho.
+    static double closingRate(double[] pc, double[] vc, double[] pt, double[] vt) {
+        double rx = pc[0] - pt[0], ry = pc[1] - pt[1], rz = pc[2] - pt[2];
+        double dx = vc[0] - vt[0], dy = vc[1] - vt[1], dz = vc[2] - vt[2];
+        double r = Math.sqrt(rx * rx + ry * ry + rz * rz);
+        if (!(r > 0.0)) return 0.0;
+        return -(rx * dx + ry * dy + rz * dz) / r;
+    }
+
+    // One impulse of (dvx, dvy, dvz). The burn step is inverted so that its
+    // average-mass rule buys exactly this delta-v: consumed = m dv / (Isp g0 +
+    // dv / 2), and the mass flow over one step is that over dt.
+    static boolean burn(Arena arena, MemorySegment w, long body,
+                        double dvx, double dvy, double dvz, double[] mass) throws Throwable {
+        double dv = Math.sqrt(dvx * dvx + dvy * dvy + dvz * dvz);
+        if (dv <= 0.0) return true;                       // C returns 1: nothing to do
+        double m = (double) bodyMass.invokeExact(w, body);
+        if (!(m > M_DRY)) return false;                   // C returns 0: dry
+        double consumed = m * dv / (ISP * G0 + 0.5 * dv);
+        if (consumed > m - M_DRY) consumed = m - M_DRY;
+        // struct Vec3 by value in (normalised inside the entry), one f64 out.
+        MemorySegment dir = vec(arena, dvx, dvy, dvz);
+        MemorySegment outMass = arena.allocate(JAVA_DOUBLE);
+        int rc = (int) applyBurn.invokeExact(w, body, M_DRY, ISP, consumed / DT, dir, DT, outMass);
+        if (rc == 0) mass[0] = outMass.get(JAVA_DOUBLE, 0L);
+        return rc == 0;
+    }
+
+    public static void main(String[] args) throws Throwable {
+        String probeLib = args[0];                  // mps_ffm.dll / libmps_ffm.so
+        String worldLib = args[1];                  // the mps-jni cdylib: mps.dll / libmps.so
+
+        try (Arena arena = Arena.ofConfined()) {
+            SymbolLookup probe = SymbolLookup.libraryLookup(Path.of(probeLib), arena);
+            SymbolLookup lib   = SymbolLookup.libraryLookup(Path.of(worldLib), arena);
+
+            // Probe first: struct Bool is one byte, so a probe call returns a group
+            // layout and the handle takes the arena as its first argument.
+            MethodHandle supportsFfm = fn(probe, "abi_supports_ffm",
+                    FunctionDescriptor.of(BOOL));
+            if (((MemorySegment) supportsFfm.invokeExact((SegmentAllocator) arena)).get(JAVA_BYTE, 0L) == 0)
+                throw new IllegalStateException("cdylib reports no FFM surface");
+
+            MethodHandle worldCreate = fn(lib, "cosmos_world_create",
+                    FunctionDescriptor.of(ADDRESS, JAVA_DOUBLE, JAVA_INT, JAVA_INT,
+                            JAVA_INT, JAVA_INT, JAVA_DOUBLE));
+            MethodHandle setCentralBody = fn(lib, "cosmos_world_set_central_body",
+                    FunctionDescriptor.of(JAVA_BYTE, ADDRESS, JAVA_INT));
+            MethodHandle addCelestial = fn(lib, "cosmos_world_add_celestial",
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, JAVA_INT));
+            MethodHandle satelliteBuilder = fn(lib, "cosmos_satellite_builder",
+                    FunctionDescriptor.of(ADDRESS, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE,
+                            JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE));
+            MethodHandle insertBody = fn(lib, "cosmos_world_insert_body",
+                    FunctionDescriptor.of(JAVA_LONG, ADDRESS, ADDRESS));
+            MethodHandle hohmann = fn(lib, "cosmos_hohmann_departure_velocity",
+                    FunctionDescriptor.of(JAVA_INT, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE,
+                            VEC3, ADDRESS));
+            MethodHandle worldDestroy = fn(lib, "cosmos_world_destroy",
+                    FunctionDescriptor.ofVoid(ADDRESS));
+            worldStep = fn(lib, "cosmos_world_step",
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_DOUBLE));
+            translationOut = fn(lib, "cosmos_body_translation_out",
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS));
+            linvelOut = fn(lib, "cosmos_body_linvel_out",
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS));
+            bodyMass = fn(lib, "cosmos_body_mass",
+                    FunctionDescriptor.of(JAVA_DOUBLE, ADDRESS, JAVA_LONG));
+            applyBurn = fn(lib, "cosmos_apply_body_burn",
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_LONG, JAVA_DOUBLE,
+                            JAVA_DOUBLE, JAVA_DOUBLE, VEC3, JAVA_DOUBLE, ADDRESS));
+            meanMotion = fn(lib, "cosmos_mean_motion",
+                    FunctionDescriptor.of(JAVA_INT, JAVA_DOUBLE, JAVA_DOUBLE, ADDRESS));
+
+            // 1. One world, Earth as the only field: degree 0 is a point mass.
+            MemorySegment w = (MemorySegment) worldCreate.invokeExact(DT, 8, 0, 2, 1, 0.0);
+            if (w.address() == 0L) throw new IllegalStateException("world");
+            if ((byte) setCentralBody.invokeExact(w, 3) == 0)
+                throw new IllegalStateException("central body");
+            if ((int) addCelestial.invokeExact(w, 3, 0) < 0)
+                throw new IllegalStateException("celestial");
+
+            // 2. The target runs the 7 000 km circle; the chaser is 100 km lower and
+            //    10 deg behind it, so its shorter period closes the angle.
+            double vT = Math.sqrt(MU / R_T), vC = Math.sqrt(MU / R_C);
+            MemorySegment targetBuilder = (MemorySegment) satelliteBuilder.invokeExact(
+                    M_TGT, R_T, 0.0, 0.0, 0.0, vT, 0.0, 5.0);
+            MemorySegment chaserBuilder = (MemorySegment) satelliteBuilder.invokeExact(
+                    M_DRY + M_PROP, R_C * Math.cos(PHASE), -R_C * Math.sin(PHASE), 0.0,
+                    vC * Math.sin(PHASE), vC * Math.cos(PHASE), 0.0, 5.0);
+            long target = (long) insertBody.invokeExact(w, targetBuilder);
+            long chaser = (long) insertBody.invokeExact(w, chaserBuilder);
+            if (target == 0L || chaser == 0L) throw new IllegalStateException("insert");
+            double[] mass = { M_DRY + M_PROP };
+
+            // 3. The lead angle the transfer needs, then wait for the phase.
+            double aT = 0.5 * (R_C + R_T);
+            double tTr = Math.PI * Math.sqrt(aT * aT * aT / MU);
+            MemorySegment nTBuf = arena.allocate(JAVA_DOUBLE);
+            if ((int) meanMotion.invokeExact(MU, R_T, nTBuf) != 0)
+                throw new IllegalStateException("mean motion");
+            double nT = nTBuf.get(JAVA_DOUBLE, 0L);
+            double lead = Math.PI - nT * tTr;              // 0.0335997 rad
+
+            MemorySegment pcBuf = arena.allocate(VEC3);
+            MemorySegment ptBuf = arena.allocate(VEC3);
+            MemorySegment vpcBuf = arena.allocate(VEC3);
+            MemorySegment vptBuf = arena.allocate(VEC3);
+
+            double phi = 0.0;
+            int steps = 0;
+            for (; steps < 40000; steps++) {
+                if ((int) translationOut.invokeExact(w, chaser, pcBuf) != 1)
+                    throw new IllegalStateException("chaser position");
+                if ((int) translationOut.invokeExact(w, target, ptBuf) != 1)
+                    throw new IllegalStateException("target position");
+                double[] pcNow = read(pcBuf);
+                double[] ptNow = read(ptBuf);
+                phi = Math.atan2(ptNow[1], ptNow[0]) - Math.atan2(pcNow[1], pcNow[0]);
+                if (phi < 0.0) phi += 6.283185307179586;
+                if (phi <= lead) break;
+                if ((int) worldStep.invokeExact(w, DT) < 0)
+                    throw new IllegalStateException("phase step");
+            }
+            if (steps >= 40000) throw new IllegalStateException("phase never reached");
+            System.out.printf("phase %d steps, %.0f s, target lead %.4f deg%n",
+                    steps, steps * DT, phi * 57.29577951308232);
+
+            // 4. Departure: the engine's own transfer entry adds dv1 along v.
+            if ((int) linvelOut.invokeExact(w, chaser, vpcBuf) != 1)
+                throw new IllegalStateException("chaser velocity");
+            MemorySegment departure = arena.allocate(VEC3);
+            if ((int) hohmann.invokeExact(MU, R_C, R_T, vpcBuf, departure) != 0)
+                throw new IllegalStateException("hohmann departure");
+            double ddx = at(departure, 0) - at(vpcBuf, 0);
+            double ddy = at(departure, 8) - at(vpcBuf, 8);
+            double ddz = at(departure, 16) - at(vpcBuf, 16);
+            double dv1 = Math.sqrt(ddx * ddx + ddy * ddy + ddz * ddz);
+            if (!burn(arena, w, chaser, ddx, ddy, ddz, mass))
+                throw new IllegalStateException("departure burn");
+            System.out.printf("departure %.3f m/s, mass %.2f kg%n", dv1, mass[0]);
+
+            // 5. Coast half the transfer ellipse, then match the velocity vector.
+            int coast = (int) (tTr + 0.5);              // 2 883 steps of 1 s
+            for (int i = 0; i < coast; i++)
+                if ((int) worldStep.invokeExact(w, DT) < 0)
+                    throw new IllegalStateException("coast step");
+            if ((int) linvelOut.invokeExact(w, chaser, vpcBuf) != 1)
+                throw new IllegalStateException("chaser velocity");
+            if ((int) linvelOut.invokeExact(w, target, vptBuf) != 1)
+                throw new IllegalStateException("target velocity");
+            ddx = at(vptBuf, 0) - at(vpcBuf, 0);
+            ddy = at(vptBuf, 8) - at(vpcBuf, 8);
+            ddz = at(vptBuf, 16) - at(vpcBuf, 16);
+            double dv2 = Math.sqrt(ddx * ddx + ddy * ddy + ddz * ddz);
+            if (!burn(arena, w, chaser, ddx, ddy, ddz, mass))
+                throw new IllegalStateException("arrival burn");
+            System.out.printf("arrival %.3f m/s, mass %.2f kg%n", dv2, mass[0]);
+
+            // 6. The approach: plan in the Hill frame with the CW state matrix.
+            if ((int) translationOut.invokeExact(w, target, ptBuf) != 1)
+                throw new IllegalStateException("target position");
+            if ((int) linvelOut.invokeExact(w, target, vptBuf) != 1)
+                throw new IllegalStateException("target velocity");
+            if ((int) translationOut.invokeExact(w, chaser, pcBuf) != 1)
+                throw new IllegalStateException("chaser position");
+            if ((int) linvelOut.invokeExact(w, chaser, vpcBuf) != 1)
+                throw new IllegalStateException("chaser velocity");
+            double[] pt = read(ptBuf);
+            double[] vpt = read(vptBuf);
+            double[] pc = read(pcBuf);
+            double[] vpc = read(vpcBuf);
+            Hill f = new Hill();
+            if (!hillFrame(pt, vpt, f)) throw new IllegalStateException("hill frame");
+            double[] s0 = new double[6];
+            double[] s1 = new double[6];
+            relativeState(pc, vpc, pt, vpt, nT, f, s0);
+            System.out.printf("after the transfer: range %.1f m, x %.1f y %.1f z %.1f%n",
+                    rangeOf(pc, pt), s0[0], s0[1], s0[2]);
+
+            double th = nT * T_APP, c = Math.cos(th), s = Math.sin(th);
+            double r00 = 4.0 - 3.0 * c;                 // Phi_rr row 1, column 1
+            double r10 = 6.0 * (s - th);                // Phi_rr row 2, column 1
+            double b0 = 0.0 - r00 * s0[0];
+            double b1 = -STANDOFF - (r10 * s0[0] + s0[1]);
+            double p00 = s / nT;                        // Phi_rv row 1, column 1
+            double p01 = 2.0 * (1.0 - c) / nT;          // Phi_rv row 1, column 2
+            double p10 = -p01;
+            double p11 = 4.0 * s / nT - 3.0 * T_APP;    // Phi_rv row 2, column 2
+            double det = p00 * p11 - p01 * p10;
+            double v0x = (b0 * p11 - p01 * b1) / det;
+            double v0y = (p00 * b1 - b0 * p10) / det;
+            double v0z = -s0[2] * c * nT / s;           // z(T) = z c + (vz / n) s
+
+            double ax = v0x - s0[3], ay = v0y - s0[4], az = v0z - s0[5];
+            System.out.printf("approach impulse %.3f m/s%n",
+                    Math.sqrt(ax * ax + ay * ay + az * az));
+            if (!burn(arena, w, chaser,
+                    ax * f.ux + ay * f.tx + az * f.hx,
+                    ax * f.uy + ay * f.ty + az * f.hy,
+                    ax * f.uz + ay * f.tz + az * f.hz, mass))
+                throw new IllegalStateException("approach burn");
+
+            // 7. Fly the approach, brake on the rotating-frame velocity, then check.
+            int app = (int) (T_APP / DT + 0.5);
+            for (int i = 0; i < app; i++)
+                if ((int) worldStep.invokeExact(w, DT) < 0)
+                    throw new IllegalStateException("approach step");
+            if ((int) translationOut.invokeExact(w, target, ptBuf) != 1)
+                throw new IllegalStateException("target position");
+            if ((int) linvelOut.invokeExact(w, target, vptBuf) != 1)
+                throw new IllegalStateException("target velocity");
+            if ((int) translationOut.invokeExact(w, chaser, pcBuf) != 1)
+                throw new IllegalStateException("chaser position");
+            if ((int) linvelOut.invokeExact(w, chaser, vpcBuf) != 1)
+                throw new IllegalStateException("chaser velocity");
+            pt = read(ptBuf);
+            vpt = read(vptBuf);
+            pc = read(pcBuf);
+            vpc = read(vpcBuf);
+            if (!hillFrame(pt, vpt, f)) throw new IllegalStateException("hill frame");
+            relativeState(pc, vpc, pt, vpt, nT, f, s1);
+            System.out.printf("stand-off: range %.1f m, closing %.3f m/s%n",
+                    rangeOf(pc, pt), closingRate(pc, vpc, pt, vpt));
+            if (!burn(arena, w, chaser,
+                    -(s1[3] * f.ux + s1[4] * f.tx + s1[5] * f.hx),
+                    -(s1[3] * f.uy + s1[4] * f.ty + s1[5] * f.hy),
+                    -(s1[3] * f.uz + s1[4] * f.tz + s1[5] * f.hz), mass))
+                throw new IllegalStateException("brake burn");
+
+            if ((int) linvelOut.invokeExact(w, chaser, vpcBuf) != 1)
+                throw new IllegalStateException("chaser velocity");
+            double[] vpcAfter = read(vpcBuf);
+            double range = rangeOf(pc, pt);
+            double closing = closingRate(pc, vpcAfter, pt, vpt);
+            System.out.printf("dock check: range %.1f m (limit 50), closing %.3f m/s"
+                    + " (limit 0.10), mass %.2f kg%n", range, closing, mass[0]);
+            worldDestroy.invokeExact(w);
+            if (range > 50.0 || Math.abs(closing) > 0.10)
+                throw new IllegalStateException("dock check failed");
+            System.out.println("docked");
+        }
+    }
+}"##;
+
 /// Rendezvous and docking - a chaser meets a target in low Earth orbit.
 ///
 /// Prose lives in `i18n/locales/*.ftl`; the code lives in the constants above,
@@ -613,8 +953,11 @@ pub fn RendezvousTutorial() -> Element {
             div { class: "section-divider",
                 h2 { class: "section-heading", { t!("rz-s6-title") } }
                 p { class: "p-lead", { t!("rz-s6-p1") } }
-                div { class: "code-block",
-                    pre { code { { RZ_FULL_C } } }
+                div { class: "code-lang-group",
+                    pre { "data-lang": "c", code { { RZ_FULL_C } } }
+                    // No jni frame: cosmos_hohmann_departure_velocity and
+                    // cosmos_apply_body_burn have no MPSNative entry.
+                    pre { "data-lang": "ffm", code { { RZ_FULL_FFM } } }
                 }
             }
 

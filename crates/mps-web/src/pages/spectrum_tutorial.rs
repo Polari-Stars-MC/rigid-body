@@ -114,6 +114,114 @@ for (int f = 0; f < 600; f++) {
                 rgb.get(ValueLayout.JAVA_DOUBLE, 16));
     }
 }"##;
+const SPC_S5_C1_FFM: &str = r##"// SpectrumFrameFfm.java -- the frame loop with the four native calls as FFM
+// downcalls. `queue` and `handles` are host memory (SPC_S3_C2), so only the entries
+// change: `world` is an ADDRESS and `fluid` the int id from fluid_create.
+package org.polaris2023.mps;
+
+import java.lang.foreign.Arena;
+import java.lang.foreign.FunctionDescriptor;
+import java.lang.foreign.Linker;
+import java.lang.foreign.MemoryLayout;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.SymbolLookup;
+import java.lang.invoke.MethodHandle;
+
+import static java.lang.foreign.ValueLayout.*;
+
+public final class SpectrumFrameFfm {
+    private static final MemoryLayout VEC3 = MemoryLayout.structLayout(C_DOUBLE, C_DOUBLE, C_DOUBLE);
+    // struct Bool is one byte: a Bool return is a group, so the handle takes a
+    // SegmentAllocator first and hands back the segment that holds the byte.
+    private static final MemoryLayout BOOL = MemoryLayout.structLayout(JAVA_BYTE);
+    private static final Linker LINKER = Linker.nativeLinker();
+
+    private static MethodHandle fn(SymbolLookup lib, String name, FunctionDescriptor fd) {
+        return LINKER.downcallHandle(lib.find(name).orElseThrow(), fd);
+    }
+
+    private static MemorySegment vec(Arena arena, double x, double y, double z) {
+        MemorySegment v = arena.allocate(VEC3);
+        v.set(C_DOUBLE, 0L, x);
+        v.set(C_DOUBLE, 8L, y);
+        v.set(C_DOUBLE, 16L, z);
+        return v;
+    }
+
+    public static void main(String[] args) throws Throwable {
+        System.load(args[0]);                       // the mps-jni cdylib
+        SymbolLookup lib = SymbolLookup.loaderLookup();
+
+        try (Arena arena = Arena.ofConfined()) {
+            MethodHandle supportsFfm = fn(lib, "abi_supports_ffm", FunctionDescriptor.of(BOOL));
+            if (((MemorySegment) supportsFfm.invokeExact((SegmentAllocator) arena)).get(JAVA_BYTE, 0L) == 0) {
+                throw new IllegalStateException("not an FFM-capable build");
+            }
+
+            MethodHandle worldCreate = fn(lib, "world_create", FunctionDescriptor.of(ADDRESS, VEC3));
+            MethodHandle fluidCreate = fn(lib, "fluid_create", FunctionDescriptor.of(JAVA_INT,
+                    ADDRESS, C_DOUBLE, C_DOUBLE, C_DOUBLE, C_DOUBLE,
+                    C_DOUBLE, C_DOUBLE, C_DOUBLE, C_DOUBLE));
+            MethodHandle consume = fn(lib, "rigid_body_consume_force_queue",
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS));
+            MethodHandle worldStep = fn(lib, "world_step", FunctionDescriptor.ofVoid(ADDRESS, C_DOUBLE));
+            MethodHandle fluidStep = fn(lib, "fluid_step",
+                    FunctionDescriptor.of(BOOL, ADDRESS, JAVA_INT, C_DOUBLE));
+            MethodHandle tyndall = fn(lib, "tyndall_spectral_full_from_world", FunctionDescriptor.of(
+                    BOOL, ADDRESS, JAVA_INT, JAVA_INT, VEC3, VEC3,
+                    C_DOUBLE, C_DOUBLE,
+                    C_DOUBLE, C_DOUBLE, C_DOUBLE,
+                    C_DOUBLE, C_DOUBLE, C_DOUBLE,
+                    C_DOUBLE, C_DOUBLE, C_DOUBLE, C_DOUBLE,
+                    JAVA_INT, JAVA_INT, C_DOUBLE,
+                    ADDRESS, ADDRESS, ADDRESS));
+
+            // world_create takes struct Vec3 by value; fluid_create returns the id.
+            MemorySegment world = (MemorySegment) worldCreate.invokeExact(vec(arena, 0.0, -9.81, 0.0));
+            if (world.address() == 0L) throw new IllegalStateException("world create failed");
+            int fluid = (int) fluidCreate.invokeExact(world,
+                    0.0, -9.81, 0.0, 0.25, 2000.0, 1000.0, 0.01, 0.02);
+            if (fluid < 0) throw new IllegalStateException("fluid_create");
+
+            MemorySegment origin = vec(arena, 0.0, 8.0, -6.0);
+            MemorySegment direction = vec(arena, 0.0, -0.35, 1.0);
+            MemorySegment rgb = arena.allocate(24);              // three f64: r / g / b
+
+            for (int f = 0; f < 600; f++) {
+                pushForceBatch(queue, handles);                   // step 2's write + publish
+                int consumed = (int) consume.invokeExact(world, queue);
+                worldStep.invokeExact(world, 1.0 / 60.0);         // rigid bodies
+                if (((MemorySegment) fluidStep.invokeExact(arena, world, fluid, 1.0 / 60.0))
+                        .get(JAVA_BYTE, 0L) == 0) {
+                    throw new IllegalStateException("fluid_step refused");
+                }
+
+                if (f % 20 != 0) continue;
+
+                MemorySegment ok = (MemorySegment) tyndall.invokeExact(arena,
+                        world, 0 /* TYNDALL_SOURCE_FLUID */, fluid,
+                        origin, direction,                        // two Vec3 by value
+                        12.0,                                     // ray length
+                        0.25,                                     // smoothing radius, the SPH h
+                        0.9, 2.2, 5.4,                            // sigma_sca r/g/b
+                        1.0, 2.5, 6.0,                            // sigma_ext r/g/b
+                        0.6,                                      // Henyey-Greenstein g
+                        1.0, 1.0, 1.0,                            // light rgb
+                        32,                                       // samples per segment
+                        3,                                        // multiple-scattering orders
+                        0.5,                                      // geometric_factor
+                        rgb, rgb.asSlice(8), rgb.asSlice(16));
+                if (ok.get(JAVA_BYTE, 0L) != 0) {
+                    System.out.printf("frame %3d  rgb %.4f %.4f %.4f%n", f,
+                            rgb.get(C_DOUBLE, 0L),
+                            rgb.get(C_DOUBLE, 8L),
+                            rgb.get(C_DOUBLE, 16L));
+                }
+            }
+        }
+    }
+}"##;
+
 const SPC_S6_C2: &str = r##"use mps_formula::tyndall_spectral::{mie_spectral_samples, spectral_samples_to_rgb};
 
 // 120 nm dust, refractive index 1.33 + 0.001i, 81 samples across 380-780 nm
@@ -247,8 +355,10 @@ pub fn SpectrumTutorial() -> Element {
 
             div { class: "section-divider",
                 h2 { class: "section-heading", { t!("spc-s5-title") } }
-                div { class: "code-block",
-                    pre { code { { SPC_S5_C1 } } }
+                // No C frame: SPC_S5_C1 continues the Java-only force-queue setup of step 2.
+                div { class: "code-lang-group",
+                    pre { "data-lang": "jni", code { { SPC_S5_C1 } } }
+                    pre { "data-lang": "ffm", code { { SPC_S5_C1_FFM } } }
                 }
                 p { class: "p-muted", { t!("spc-s5-p2") } }
             }

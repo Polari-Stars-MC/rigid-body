@@ -152,6 +152,200 @@ try (Arena arena = Arena.ofConfined()) {
     worldDestroy(world);
 }"##;
 
+const GR_S6_C1_FFM: &str = r##"// GranularSceneFfm.java — the same sand bed, shell and debris routing through
+// C symbols; the struct layouts and abi_supports_ffm probe are the only contract.
+package org.polaris2023.mps;
+
+import java.lang.foreign.*;
+import java.lang.invoke.MethodHandle;
+import java.nio.file.Path;
+
+import static java.lang.foreign.ValueLayout.*;
+
+public final class GranularSceneFfm {
+    private static final MemoryLayout VEC3 = MemoryLayout.structLayout(
+            C_DOUBLE.withName("x"), C_DOUBLE.withName("y"), C_DOUBLE.withName("z"));
+    private static final MemoryLayout AABB = MemoryLayout.structLayout(
+            VEC3.withName("mins"), VEC3.withName("maxs"));
+    // VoxelColliderOptions: u32 mode, one-byte Bool, three pad bytes, two u32.
+    private static final MemoryLayout VOXELS = MemoryLayout.structLayout(
+            JAVA_INT.withName("mode"), JAVA_BYTE.withName("dynamic_body"),
+            MemoryLayout.paddingLayout(3),
+            JAVA_INT.withName("small_voxel_limit"), JAVA_INT.withName("mesh_voxel_limit"));
+    // ShapeDesc: u32 shape_type, four pad bytes, four f64.
+    private static final MemoryLayout SHAPE = MemoryLayout.structLayout(
+            JAVA_INT.withName("shape_type"), MemoryLayout.paddingLayout(4),
+            C_DOUBLE.withName("a"), C_DOUBLE.withName("b"),
+            C_DOUBLE.withName("c"), C_DOUBLE.withName("d"));
+    // FractureMaterial: five f64 passed by value.
+    private static final MemoryLayout MATERIAL = MemoryLayout.structLayout(
+            C_DOUBLE.withName("youngs_modulus"), C_DOUBLE.withName("poisson_ratio"),
+            C_DOUBLE.withName("fracture_toughness"), C_DOUBLE.withName("surface_energy"),
+            C_DOUBLE.withName("density"));
+    private static final MemoryLayout BOOL = MemoryLayout.structLayout(JAVA_BYTE);  // struct Bool
+
+    private static final Linker LINKER = Linker.nativeLinker();
+
+    private static MethodHandle fn(SymbolLookup lib, String name, FunctionDescriptor fd) {
+        return LINKER.downcallHandle(lib.find(name).orElseThrow(), fd);
+    }
+
+    private static boolean ok(MemorySegment group) {
+        return group.get(JAVA_BYTE, 0L) != 0;
+    }
+
+    private static MemorySegment vec(Arena arena, double x, double y, double z) {
+        MemorySegment v = arena.allocate(VEC3);
+        v.set(C_DOUBLE, 0L, x);
+        v.set(C_DOUBLE, 8L, y);
+        v.set(C_DOUBLE, 16L, z);
+        return v;
+    }
+
+    public static void main(String[] args) throws Throwable {
+        // args[0] = mps_ffm probe cdylib, args[1] = world cdylib (libmps / mps.dll).
+        try (Arena arena = Arena.ofConfined()) {
+            SymbolLookup probe = SymbolLookup.libraryLookup(Path.of(args[0]), arena);
+            SymbolLookup lib = SymbolLookup.libraryLookup(Path.of(args[1]), arena);
+
+            MethodHandle supportsFfm = fn(probe, "abi_supports_ffm", FunctionDescriptor.of(BOOL));
+            if (!ok((MemorySegment) supportsFfm.invokeExact((SegmentAllocator) arena)))
+                throw new IllegalStateException("cdylib reports no FFM surface");
+
+            MethodHandle worldCreate = fn(lib, "world_create", FunctionDescriptor.of(ADDRESS, VEC3));
+            MethodHandle worldStep = fn(lib, "world_step", FunctionDescriptor.ofVoid(ADDRESS, C_DOUBLE));
+            MethodHandle worldDestroy = fn(lib, "world_destroy", FunctionDescriptor.ofVoid(ADDRESS));
+            MethodHandle lastCode = fn(lib, "last_error_code", FunctionDescriptor.of(JAVA_INT));
+
+            MethodHandle granularCreate = fn(lib, "granular_create",
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, VEC3,
+                            C_DOUBLE, C_DOUBLE, C_DOUBLE, C_DOUBLE, C_DOUBLE));
+            MethodHandle granularAdd = fn(lib, "granular_add_particle",
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT,
+                            C_DOUBLE, C_DOUBLE, C_DOUBLE, C_DOUBLE,
+                            C_DOUBLE, C_DOUBLE, C_DOUBLE, C_DOUBLE));
+            MethodHandle granularCount = fn(lib, "granular_particle_count",
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT));
+            MethodHandle granularRead = fn(lib, "granular_read_particles",
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, ADDRESS, ADDRESS, JAVA_INT));
+            MethodHandle enableCollision = fn(lib, "granular_enable_collision",
+                    FunctionDescriptor.of(BOOL, ADDRESS, JAVA_INT, C_DOUBLE, BOOL));
+            MethodHandle voxelAabb = fn(lib, "collider_builder_create_voxel_aabb",
+                    FunctionDescriptor.of(ADDRESS, AABB, C_DOUBLE, C_DOUBLE, C_DOUBLE, VOXELS));
+            MethodHandle colliderBuild = fn(lib, "collider_builder_build",
+                    FunctionDescriptor.of(ADDRESS, ADDRESS));
+            MethodHandle insertCollider = fn(lib, "world_insert_collider",
+                    FunctionDescriptor.of(JAVA_LONG, ADDRESS, ADDRESS));
+            MethodHandle voronoi = fn(lib, "fracture_mesh_body_create_with_voronoi",
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, SHAPE, VEC3, VEC3, VEC3,
+                            ADDRESS, JAVA_INT, MATERIAL, BOOL, C_DOUBLE));
+            MethodHandle linkDebris = fn(lib, "fracture_mesh_body_link_granular_debris",
+                    FunctionDescriptor.of(BOOL, ADDRESS, JAVA_INT, JAVA_INT,
+                            C_DOUBLE, C_DOUBLE, C_DOUBLE));
+            MethodHandle setTrigger = fn(lib, "fracture_mesh_body_set_trigger",
+                    FunctionDescriptor.of(BOOL, ADDRESS, JAVA_INT, JAVA_INT, C_DOUBLE));
+            MethodHandle autoFracture = fn(lib, "world_auto_fracture_from_contact_forces",
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, C_DOUBLE, ADDRESS, JAVA_INT));
+
+            MemorySegment world = (MemorySegment) worldCreate.invokeExact(vec(arena, 0.0, -9.81, 0.0));
+            try {
+                // 1. The pile: one DEM body, grain radius and the four contact parameters.
+                int pile = (int) granularCreate.invokeExact(world, vec(arena, 0.0, -9.81, 0.0),
+                        0.03, 900.0, 0.6, 0.65, 0.35);
+                if (pile < 0)
+                    throw new IllegalStateException("granularCreate: " + (int) lastCode.invokeExact());
+
+                // 2. The bed: three layers of 32 by 32 grains, at rest.
+                for (int ix = 0; ix < 32; ix++)
+                    for (int iz = 0; iz < 32; iz++)
+                        for (int iy = 0; iy < 3; iy++)
+                            if ((int) granularAdd.invokeExact(world, pile,
+                                    -1.0 + ix * 0.065, 0.05 + iy * 0.065, -1.0 + iz * 0.065,
+                                    0.0, 0.0, 0.0, 0.0005, 0.03) < 0)
+                                throw new IllegalStateException("grain: " + (int) lastCode.invokeExact());
+
+                // 3. Ground, then the coupling: one proxy ball per grain, built now.
+                MemorySegment aabb = arena.allocate(AABB);
+                aabb.set(C_DOUBLE, 0L, -4.0);          // mins
+                aabb.set(C_DOUBLE, 8L, -0.5);
+                aabb.set(C_DOUBLE, 16L, -4.0);
+                aabb.set(C_DOUBLE, 24L, 4.0);          // maxs
+                aabb.set(C_DOUBLE, 32L, 0.0);
+                aabb.set(C_DOUBLE, 40L, 4.0);
+                MemorySegment options = arena.allocate(VOXELS);
+                options.set(JAVA_INT, 0L, 0);          // mode
+                options.set(JAVA_BYTE, 4L, (byte) 0);  // dynamic_body
+                options.set(JAVA_INT, 8L, 0);          // small_voxel_limit
+                options.set(JAVA_INT, 12L, 0);         // mesh_voxel_limit
+                long ground = (long) insertCollider.invokeExact(world,
+                        (MemorySegment) colliderBuild.invokeExact((MemorySegment) voxelAabb.invokeExact(
+                                aabb, 0.5, 0.5, 0.5, options)));
+                if (ground == 0L)
+                    throw new IllegalStateException("ground: " + (int) lastCode.invokeExact());
+
+                MemorySegment on = arena.allocate(BOOL);
+                on.set(JAVA_BYTE, 0L, (byte) 1);
+                if (!ok((MemorySegment) enableCollision.invokeExact(
+                        (SegmentAllocator) arena, world, pile, 0.03, on)))
+                    throw new IllegalStateException("coupling: " + (int) lastCode.invokeExact());
+
+                // 4. The shell: a pane of glass, 64 Voronoi cells, FractureMaterial 5 doubles.
+                MemorySegment material = arena.allocate(MATERIAL);
+                material.set(C_DOUBLE, 0L, 50e9);      // youngs_modulus
+                material.set(C_DOUBLE, 8L, 0.25);      // poisson_ratio
+                material.set(C_DOUBLE, 16L, 1.2e6);    // fracture_toughness
+                material.set(C_DOUBLE, 24L, 120.0);    // surface_energy
+                material.set(C_DOUBLE, 32L, 2500.0);   // density
+                MemorySegment seeds = arena.allocate(24L * 64);
+                for (int i = 0; i < 64; i++) {         // deterministic, no RNG
+                    seeds.set(C_DOUBLE, 24L * i,      -0.4 + 0.1 * (i % 8));
+                    seeds.set(C_DOUBLE, 24L * i + 8,  -0.9 + 0.225 * (i / 8));
+                    seeds.set(C_DOUBLE, 24L * i + 16, 0.0);
+                }
+                MemorySegment shape = arena.allocate(SHAPE);
+                shape.set(JAVA_INT, 0L, 1);            // ShapeType_Cuboid
+                shape.set(C_DOUBLE, 8L, 0.5);
+                shape.set(C_DOUBLE, 16L, 1.0);
+                shape.set(C_DOUBLE, 24L, 0.02);
+                shape.set(C_DOUBLE, 32L, 0.0);
+                int pane = (int) voronoi.invokeExact(world, shape,
+                        vec(arena, 0.0, 0.0, 1.5),
+                        vec(arena, -0.5, -1.0, -0.02), vec(arena, 0.5, 1.0, 0.02),
+                        seeds, 64, material, on, 0.0);
+                if (pane < 0)
+                    throw new IllegalStateException("pane: " + (int) lastCode.invokeExact());
+
+                // 5. The routing: small pieces become grains, the rest stay rigid fragments.
+                if (!ok((MemorySegment) linkDebris.invokeExact(
+                        (SegmentAllocator) arena, world, pane, pile, 0.12, 0.0005, 0.03)))
+                    throw new IllegalStateException("debris link: " + (int) lastCode.invokeExact());
+                if (!ok((MemorySegment) setTrigger.invokeExact(
+                        (SegmentAllocator) arena, world, pane, 1, 1.0e6)))
+                    throw new IllegalStateException("trigger: " + (int) lastCode.invokeExact());
+
+                // 6. Every frame: one step, then that step's break counter.
+                MemorySegment ids = arena.allocate(4L * 64);
+                for (int f = 0; f < 240; f++) {
+                    worldStep.invokeExact(world, 1.0 / 60.0);
+                    int broken = (int) autoFracture.invokeExact(world, 1.0, ids, 64);
+                    if (broken > 0)
+                        System.out.printf("frame %d: %d broken, %d grains%n",
+                                f, broken, (int) granularCount.invokeExact(world, pile));
+                }
+
+                // 7. Where the pile ended up: probe the total, then read the positions.
+                int total = (int) granularRead.invokeExact(world, pile,
+                        MemorySegment.NULL, MemorySegment.NULL, 0);
+                MemorySegment pos = arena.allocate(24L * total, 8);
+                int copied = (int) granularRead.invokeExact(world, pile, pos, MemorySegment.NULL, total);
+                System.out.printf("pile: %d grains%n", total);
+            } finally {
+                worldDestroy.invokeExact(world);
+            }
+        }
+    }
+}"##;
+
 /// Granular (DEM) debris — a sand pile that receives the small pieces of a fracture.
 ///
 /// Prose lives in `i18n/locales/*.ftl` (`gr-*`); the code lives in the constants
@@ -266,8 +460,10 @@ pub fn GranularTutorial() -> Element {
         div { class: "section-divider",
             h2 { class: "section-heading", { t!("gr-s6-title") } }
             p { class: "p-lead", { t!("gr-s6-p1") } }
-            div { class: "code-block",
-                pre { code { { GR_S6_C1 } } }
+            // No C frame: the complete program is the Java JNI surface itself.
+            div { class: "code-lang-group",
+                pre { "data-lang": "jni", code { { GR_S6_C1 } } }
+                pre { "data-lang": "ffm", code { { GR_S6_C1_FFM } } }
             }
         }
 

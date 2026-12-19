@@ -315,6 +315,450 @@ int main(void) {
     return 0;
 }"##;
 
+// The same long run through the JNI surface: MPSNative methods, same elements.
+const PT_RUN_C_JNI: &str = r##"package org.polaris2023.mps;
+
+import java.lang.foreign.Arena;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+
+import static org.polaris2023.mps.MPSNative.*;
+
+/** Orbital perturbations over a long run, through the JNI surface. */
+public final class PerturbationJni {
+    static final double MU_EARTH = 3.986004415e14;
+    static final double R_EQ     = 6378136.3;
+    static final double J2_EARTH = 0.00108262668355;
+    static final double MU_MOON  = 4.9028e12;
+    static final double MU_SUN   = 1.3271244004193938e20;
+    static final double G_SI     = 6.6743e-11;
+    static final double AU_M     = 1.495978707e11;
+    static final double MOON_A   = 3.844e8;
+    static final double MOON_R   = 1737400.0;
+    static final double A_ORBIT  = 2.0e7;
+    static final double E_ORBIT  = 0.01;
+    static final double INC_RAD  = 0.7853981633974483;
+    static final double DT_STEP  = 10.0;
+    static final int DAY_STEPS   = 8640;
+    static final int DAYS        = 10;
+    static final double PROBE_KG = 1000.0;
+    static final double PI       = Math.PI;
+
+    static final class Orbit {
+        double a, e, inc, raan, argp, energy;
+    }
+
+    // Keep an angle difference inside (-pi, pi].
+    static double wrap(double d) {
+        while (d > PI) d -= 2.0 * PI;
+        while (d <= -PI) d += 2.0 * PI;
+        return d;
+    }
+
+    // Read the probe back and rebuild the elements from its state.
+    static boolean measure(long w, long probe, Arena arena, Orbit o) {
+        MemorySegment p  = arena.allocate(24);   // Vec3 = 3 x f64
+        MemorySegment v  = arena.allocate(24);
+        MemorySegment ev = arena.allocate(24);
+        if (cosmosBodyTranslationOut(w, probe, p.address()) != 1) return false;
+        if (cosmosBodyLinvelOut(w, probe, v.address()) != 1) return false;
+        double px = p.get(ValueLayout.JAVA_DOUBLE, 0);
+        double py = p.get(ValueLayout.JAVA_DOUBLE, 8);
+        double pz = p.get(ValueLayout.JAVA_DOUBLE, 16);
+        double vx = v.get(ValueLayout.JAVA_DOUBLE, 0);
+        double vy = v.get(ValueLayout.JAVA_DOUBLE, 8);
+        double vz = v.get(ValueLayout.JAVA_DOUBLE, 16);
+        // 0 = ERR_OK. The vector points at periapsis and its length is e.
+        if (cosmosEccentricityVector(px, py, pz, vx, vy, vz, MU_EARTH, ev.address()) != 0)
+            return false;
+
+        double r  = Math.sqrt(px * px + py * py + pz * pz);
+        double v2 = vx * vx + vy * vy + vz * vz;
+        double hx = py * vz - pz * vy;
+        double hy = pz * vx - px * vz;
+        double hz = px * vy - py * vx;
+        double h  = Math.sqrt(hx * hx + hy * hy + hz * hz);
+        double nm = Math.sqrt(hx * hx + hy * hy);
+        double ex = ev.get(ValueLayout.JAVA_DOUBLE, 0);
+        double ey = ev.get(ValueLayout.JAVA_DOUBLE, 8);
+        double ez = ev.get(ValueLayout.JAVA_DOUBLE, 16);
+        double e  = Math.sqrt(ex * ex + ey * ey + ez * ez);
+
+        o.a      = 1.0 / (2.0 / r - v2 / MU_EARTH);   // vis-viva, analytic
+        o.energy = 0.5 * v2 - MU_EARTH / r;           // specific energy, analytic
+        o.e      = e;
+        double ci = hz / h;                           // clamp before acos
+        if (ci > 1.0) ci = 1.0;
+        if (ci < -1.0) ci = -1.0;
+        o.inc    = Math.acos(ci);
+        o.raan   = Math.atan2(hx, -hy);               // the node line is (-hy, hx, 0)
+
+        if (e > 1e-12 && nm > 1e-12) {
+            // cos(w) = n_hat . e_hat, sin(w) = (n_hat x e_hat) . h_hat
+            double nx = -hy / nm, ny = hx / nm;
+            double ux = hx / h, uy = hy / h, uz = hz / h;
+            double sinw = (ny * (ez / e)) * ux + (-nx * (ez / e)) * uy
+                    + (nx * (ey / e) - ny * (ex / e)) * uz;
+            double cosw = nx * (ex / e) + ny * (ey / e);
+            o.argp = Math.atan2(sinw, cosw);
+        } else {
+            o.argp = 0.0;
+        }
+        return true;
+    }
+
+    static int fail(long w) {
+        cosmosWorldDestroy(w);
+        return 1;
+    }
+
+    // One run: build the world, fly it, print what changed. 0 = ok, 1 = failed.
+    static int run(String label, int degree, int thirdBodies, int integration, Arena arena) {
+        long w = cosmosWorldCreate(DT_STEP, 8, 0, integration, 1, 0.0);
+        if (w == -1) return 1;
+
+        if (!cosmosWorldSetCentralBody(w, 3)) return fail(w);
+        if (cosmosWorldAddCelestial(w, 3, degree) < 0) return fail(w);
+
+        double rp = A_ORBIT * (1.0 - E_ORBIT);
+        double vp = Math.sqrt(MU_EARTH * (2.0 / rp - 1.0 / A_ORBIT));
+        long probe = cosmosWorldInsertBody(w, cosmosSatelliteBuilder(
+                PROBE_KG, rp, 0.0, 0.0, 0.0,
+                vp * Math.cos(INC_RAD), vp * Math.sin(INC_RAD), 10.0));
+        if (probe == -1) return fail(w);
+
+        if (thirdBodies != 0) {
+            double mMoon = MU_MOON / G_SI;
+            long moon = cosmosWorldInsertBody(w, cosmosSatelliteBuilder(
+                    mMoon, MOON_A, 0.0, 0.0, 0.0,
+                    Math.sqrt(MU_EARTH / MOON_A), 0.0, MOON_R));
+            if (moon == -1) return fail(w);
+            if (!cosmosWorldAddNBody(w, moon, mMoon)) return fail(w);
+
+            double mSun = MU_SUN / G_SI;
+            if (cosmosWorldInsertBodyAsGravitySource(w,
+                    cosmosFixedBodyBuilder(AU_M, 0.0, 0.0), mSun) == -1)
+                return fail(w);
+        }
+
+        Orbit start = new Orbit(), prev = new Orbit(), now = new Orbit();
+        if (!measure(w, probe, arena, start)) return fail(w);
+        prev.a = start.a; prev.e = start.e; prev.inc = start.inc;
+        prev.raan = start.raan; prev.argp = start.argp; prev.energy = start.energy;
+
+        double raanArc = 0.0, argpArc = 0.0;
+        double daMax = 0.0, deMax = 0.0, errMax = 0.0, errLast = 0.0;
+        int steps = DAYS * DAY_STEPS;
+
+        for (int s = 0; s < steps; s++) {
+            // -2 non-finite, -3 non-positive, -4 above the 10 s cap: nothing advanced.
+            int rc = cosmosWorldStep(w, DT_STEP);
+            if (rc == -2 || rc == -3 || rc == -4) return fail(w);
+            if (!measure(w, probe, arena, now)) return fail(w);
+
+            raanArc += wrap(now.raan - prev.raan);
+            argpArc += wrap(now.argp - prev.argp);
+            prev.a = now.a; prev.e = now.e; prev.inc = now.inc;
+            prev.raan = now.raan; prev.argp = now.argp; prev.energy = now.energy;
+
+            double da = Math.abs(now.a - start.a) / start.a;
+            if (da > daMax) daMax = da;
+            double de = Math.abs(now.e - start.e);
+            if (de > deMax) deMax = de;
+            double err = Math.abs(now.energy - start.energy) / Math.abs(start.energy);
+            if (err > errMax) errMax = err;
+            errLast = err;
+        }
+
+        double seconds = (double) steps * DT_STEP;
+        double perDay = 86400.0 / seconds;
+        double toDeg = 180.0 / PI;
+
+        // ANALYTIC: mps-formula spaceflight::perturbation::sgp4_j2_secular_rates.
+        MemorySegment nOut = arena.allocate(8);
+        if (cosmosMeanMotion(MU_EARTH, A_ORBIT, nOut.address()) != 0) return fail(w);
+        double n   = nOut.get(ValueLayout.JAVA_DOUBLE, 0);
+        double pp  = A_ORBIT * (1.0 - E_ORBIT * E_ORBIT);
+        double j2f = 1.5 * J2_EARTH * n * Math.pow(R_EQ / pp, 2.0);
+        double rAn = -j2f * Math.cos(INC_RAD);
+        double wAn = 0.75 * J2_EARTH * n * Math.pow(R_EQ / pp, 2.0)
+                * (5.0 * Math.cos(INC_RAD) * Math.cos(INC_RAD) - 1.0);
+
+        System.out.printf("%-13s degree %d  third bodies %d  mode %d  %d days%n",
+                label, degree, thirdBodies, integration, DAYS);
+        System.out.printf("  a %.9e m  max |da|/a %.3e  max |de| %.3e%n",
+                start.a, daMax, deMax);
+        System.out.printf("  node      %+9.6f deg/day  analytic %+9.6f%n",
+                raanArc * toDeg * perDay, rAn * toDeg * 86400.0);
+        System.out.printf("  periapsis %+9.6f deg/day  analytic %+9.6f%n",
+                argpArc * toDeg * perDay, wAn * toDeg * 86400.0);
+        System.out.printf("  energy error last %.3e  max %.3e%n", errLast, errMax);
+
+        cosmosWorldDestroy(w);
+        return 0;
+    }
+
+    public static void main(String[] args) {
+        System.load(args[0]);                      // libmps.so / mps.dll / libmps.dylib
+        try (Arena arena = Arena.ofConfined()) {
+            for (int d = 2; d <= 6; d++)
+                if (run("harmonics", d, 0, 2, arena) != 0)
+                    throw new IllegalStateException("harmonics " + d);
+            if (run("with moon+sun", 8, 1, 2, arena) != 0) throw new IllegalStateException("moon+sun");
+            if (run("verlet", 8, 0, 1, arena) != 0) throw new IllegalStateException("verlet");
+            if (run("yoshida4", 8, 0, 2, arena) != 0) throw new IllegalStateException("yoshida4");
+            if (run("forest-ruth8", 8, 0, 4, arena) != 0) throw new IllegalStateException("forest-ruth8");
+        }
+    }
+}"##;
+
+// Java 22 FFM: the same run, every cosmos entry resolved by its C symbol name.
+const PT_RUN_C_FFM: &str = r##"package org.polaris2023.mps;
+
+import java.lang.foreign.*;
+import java.lang.invoke.MethodHandle;
+import java.nio.file.Path;
+
+import static java.lang.foreign.ValueLayout.*;
+
+/** Orbital perturbations over a long run, with no binding layer. */
+public final class PerturbationFfm {
+    static final double MU_EARTH = 3.986004415e14;
+    static final double R_EQ     = 6378136.3;
+    static final double J2_EARTH = 0.00108262668355;
+    static final double MU_MOON  = 4.9028e12;
+    static final double MU_SUN   = 1.3271244004193938e20;
+    static final double G_SI     = 6.6743e-11;
+    static final double AU_M     = 1.495978707e11;
+    static final double MOON_A   = 3.844e8;
+    static final double MOON_R   = 1737400.0;
+    static final double A_ORBIT  = 2.0e7;
+    static final double E_ORBIT  = 0.01;
+    static final double INC_RAD  = 0.7853981633974483;
+    static final double DT_STEP  = 10.0;
+    static final int DAY_STEPS   = 8640;
+    static final int DAYS        = 10;
+    static final double PROBE_KG = 1000.0;
+    static final double PI       = Math.PI;
+
+    static final Linker LINKER = Linker.nativeLinker();
+
+    static final class Api {
+        MethodHandle create, setCentral, addCelestial, satellite, fixed, insert,
+                insertGravity, addNBody, translation, linvel, ecc, meanMotion, step, destroy;
+    }
+
+    static final class Orbit {
+        double a, e, inc, raan, argp, energy;
+    }
+
+    static Api api;
+
+    static MethodHandle fn(SymbolLookup lib, String name, FunctionDescriptor fd) {
+        return LINKER.downcallHandle(lib.find(name).orElseThrow(), fd);
+    }
+
+    static double wrap(double d) {
+        while (d > PI) d -= 2.0 * PI;
+        while (d <= -PI) d += 2.0 * PI;
+        return d;
+    }
+
+    static boolean measure(MemorySegment w, long probe, Arena arena, Orbit o) throws Throwable {
+        MemorySegment p  = arena.allocate(24);   // Vec3 = 3 x f64
+        MemorySegment v  = arena.allocate(24);
+        MemorySegment ev = arena.allocate(24);
+        if ((int) api.translation.invokeExact(w, probe, p) != 1) return false;
+        if ((int) api.linvel.invokeExact(w, probe, v) != 1) return false;
+        double px = p.get(JAVA_DOUBLE, 0);
+        double py = p.get(JAVA_DOUBLE, 8);
+        double pz = p.get(JAVA_DOUBLE, 16);
+        double vx = v.get(JAVA_DOUBLE, 0);
+        double vy = v.get(JAVA_DOUBLE, 8);
+        double vz = v.get(JAVA_DOUBLE, 16);
+        // 0 = ERR_OK. The vector points at periapsis and its length is e.
+        if ((int) api.ecc.invokeExact(px, py, pz, vx, vy, vz, MU_EARTH, ev) != 0)
+            return false;
+
+        double r  = Math.sqrt(px * px + py * py + pz * pz);
+        double v2 = vx * vx + vy * vy + vz * vz;
+        double hx = py * vz - pz * vy;
+        double hy = pz * vx - px * vz;
+        double hz = px * vy - py * vx;
+        double h  = Math.sqrt(hx * hx + hy * hy + hz * hz);
+        double nm = Math.sqrt(hx * hx + hy * hy);
+        double ex = ev.get(JAVA_DOUBLE, 0);
+        double ey = ev.get(JAVA_DOUBLE, 8);
+        double ez = ev.get(JAVA_DOUBLE, 16);
+        double e  = Math.sqrt(ex * ex + ey * ey + ez * ez);
+
+        o.a      = 1.0 / (2.0 / r - v2 / MU_EARTH);   // vis-viva, analytic
+        o.energy = 0.5 * v2 - MU_EARTH / r;           // specific energy, analytic
+        o.e      = e;
+        double ci = hz / h;                           // clamp before acos
+        if (ci > 1.0) ci = 1.0;
+        if (ci < -1.0) ci = -1.0;
+        o.inc    = Math.acos(ci);
+        o.raan   = Math.atan2(hx, -hy);               // the node line is (-hy, hx, 0)
+
+        if (e > 1e-12 && nm > 1e-12) {
+            // cos(w) = n_hat . e_hat, sin(w) = (n_hat x e_hat) . h_hat
+            double nx = -hy / nm, ny = hx / nm;
+            double ux = hx / h, uy = hy / h, uz = hz / h;
+            double sinw = (ny * (ez / e)) * ux + (-nx * (ez / e)) * uy
+                    + (nx * (ey / e) - ny * (ex / e)) * uz;
+            double cosw = nx * (ex / e) + ny * (ey / e);
+            o.argp = Math.atan2(sinw, cosw);
+        } else {
+            o.argp = 0.0;
+        }
+        return true;
+    }
+
+    static int fail(MemorySegment w) throws Throwable {
+        api.destroy.invokeExact(w);
+        return 1;
+    }
+
+    // One run: build the world, fly it, print what changed. 0 = ok, 1 = failed.
+    static int run(String label, int degree, int thirdBodies, int integration,
+                   Arena arena) throws Throwable {
+        MemorySegment w = (MemorySegment) api.create.invokeExact(
+                DT_STEP, 8, 0, integration, 1, 0.0);
+        if (w.address() == 0) return 1;
+
+        if ((byte) api.setCentral.invokeExact(w, 3) == 0) return fail(w);
+        if ((int) api.addCelestial.invokeExact(w, 3, degree) < 0) return fail(w);
+
+        double rp = A_ORBIT * (1.0 - E_ORBIT);
+        double vp = Math.sqrt(MU_EARTH * (2.0 / rp - 1.0 / A_ORBIT));
+        long probe = (long) api.insert.invokeExact(w,
+                (MemorySegment) api.satellite.invokeExact(PROBE_KG, rp, 0.0, 0.0, 0.0,
+                        vp * Math.cos(INC_RAD), vp * Math.sin(INC_RAD), 10.0));
+        if (probe == 0L) return fail(w);
+
+        if (thirdBodies != 0) {
+            double mMoon = MU_MOON / G_SI;
+            long moon = (long) api.insert.invokeExact(w,
+                    (MemorySegment) api.satellite.invokeExact(mMoon, MOON_A, 0.0, 0.0, 0.0,
+                            Math.sqrt(MU_EARTH / MOON_A), 0.0, MOON_R));
+            if (moon == 0L) return fail(w);
+            if ((byte) api.addNBody.invokeExact(w, moon, mMoon) == 0) return fail(w);
+
+            double mSun = MU_SUN / G_SI;
+            MemorySegment fixed = (MemorySegment) api.fixed.invokeExact(AU_M, 0.0, 0.0);
+            if ((long) api.insertGravity.invokeExact(w, fixed, mSun) == 0L) return fail(w);
+        }
+
+        Orbit start = new Orbit(), prev = new Orbit(), now = new Orbit();
+        if (!measure(w, probe, arena, start)) return fail(w);
+        prev.a = start.a; prev.e = start.e; prev.inc = start.inc;
+        prev.raan = start.raan; prev.argp = start.argp; prev.energy = start.energy;
+
+        double raanArc = 0.0, argpArc = 0.0;
+        double daMax = 0.0, deMax = 0.0, errMax = 0.0, errLast = 0.0;
+        int steps = DAYS * DAY_STEPS;
+
+        for (int s = 0; s < steps; s++) {
+            // -2 non-finite, -3 non-positive, -4 above the 10 s cap: nothing advanced.
+            int rc = (int) api.step.invokeExact(w, DT_STEP);
+            if (rc == -2 || rc == -3 || rc == -4) return fail(w);
+            if (!measure(w, probe, arena, now)) return fail(w);
+
+            raanArc += wrap(now.raan - prev.raan);
+            argpArc += wrap(now.argp - prev.argp);
+            prev.a = now.a; prev.e = now.e; prev.inc = now.inc;
+            prev.raan = now.raan; prev.argp = now.argp; prev.energy = now.energy;
+
+            double da = Math.abs(now.a - start.a) / start.a;
+            if (da > daMax) daMax = da;
+            double de = Math.abs(now.e - start.e);
+            if (de > deMax) deMax = de;
+            double err = Math.abs(now.energy - start.energy) / Math.abs(start.energy);
+            if (err > errMax) errMax = err;
+            errLast = err;
+        }
+
+        double seconds = (double) steps * DT_STEP;
+        double perDay = 86400.0 / seconds;
+        double toDeg = 180.0 / PI;
+
+        // ANALYTIC: mps-formula spaceflight::perturbation::sgp4_j2_secular_rates.
+        MemorySegment nOut = arena.allocate(8);
+        if ((int) api.meanMotion.invokeExact(MU_EARTH, A_ORBIT, nOut) != 0) return fail(w);
+        double n   = nOut.get(JAVA_DOUBLE, 0);
+        double pp  = A_ORBIT * (1.0 - E_ORBIT * E_ORBIT);
+        double j2f = 1.5 * J2_EARTH * n * Math.pow(R_EQ / pp, 2.0);
+        double rAn = -j2f * Math.cos(INC_RAD);
+        double wAn = 0.75 * J2_EARTH * n * Math.pow(R_EQ / pp, 2.0)
+                * (5.0 * Math.cos(INC_RAD) * Math.cos(INC_RAD) - 1.0);
+
+        System.out.printf("%-13s degree %d  third bodies %d  mode %d  %d days%n",
+                label, degree, thirdBodies, integration, DAYS);
+        System.out.printf("  a %.9e m  max |da|/a %.3e  max |de| %.3e%n",
+                start.a, daMax, deMax);
+        System.out.printf("  node      %+9.6f deg/day  analytic %+9.6f%n",
+                raanArc * toDeg * perDay, rAn * toDeg * 86400.0);
+        System.out.printf("  periapsis %+9.6f deg/day  analytic %+9.6f%n",
+                argpArc * toDeg * perDay, wAn * toDeg * 86400.0);
+        System.out.printf("  energy error last %.3e  max %.3e%n", errLast, errMax);
+
+        api.destroy.invokeExact(w);
+        return 0;
+    }
+
+    public static void main(String[] args) throws Throwable {
+        try (Arena arena = Arena.ofConfined()) {
+            SymbolLookup lib = SymbolLookup.libraryLookup(Path.of(args[0]), arena);
+
+            MethodHandle supports = fn(lib, "abi_supports_ffm", FunctionDescriptor.of(JAVA_BYTE));
+            if ((byte) supports.invokeExact() != 1)
+                throw new IllegalStateException("cdylib reports no FFM surface");
+
+            Api a = new Api();
+            a.create = fn(lib, "cosmos_world_create",
+                    FunctionDescriptor.of(ADDRESS, JAVA_DOUBLE, JAVA_INT, JAVA_INT,
+                            JAVA_INT, JAVA_INT, JAVA_DOUBLE));
+            a.setCentral = fn(lib, "cosmos_world_set_central_body",
+                    FunctionDescriptor.of(JAVA_BYTE, ADDRESS, JAVA_INT));
+            a.addCelestial = fn(lib, "cosmos_world_add_celestial",
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, JAVA_INT));
+            a.satellite = fn(lib, "cosmos_satellite_builder",
+                    FunctionDescriptor.of(ADDRESS, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE,
+                            JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE));
+            a.fixed = fn(lib, "cosmos_fixed_body_builder",
+                    FunctionDescriptor.of(ADDRESS, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE));
+            a.insert = fn(lib, "cosmos_world_insert_body",
+                    FunctionDescriptor.of(JAVA_LONG, ADDRESS, ADDRESS));
+            a.insertGravity = fn(lib, "cosmos_world_insert_body_as_gravity_source",
+                    FunctionDescriptor.of(JAVA_LONG, ADDRESS, ADDRESS, JAVA_DOUBLE));
+            a.addNBody = fn(lib, "cosmos_world_add_n_body",
+                    FunctionDescriptor.of(JAVA_BYTE, ADDRESS, JAVA_LONG, JAVA_DOUBLE));
+            a.translation = fn(lib, "cosmos_body_translation_out",
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS));
+            a.linvel = fn(lib, "cosmos_body_linvel_out",
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS));
+            a.ecc = fn(lib, "cosmos_eccentricity_vector",
+                    FunctionDescriptor.of(JAVA_INT, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE,
+                            JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE, ADDRESS));
+            a.meanMotion = fn(lib, "cosmos_mean_motion",
+                    FunctionDescriptor.of(JAVA_INT, JAVA_DOUBLE, JAVA_DOUBLE, ADDRESS));
+            a.step = fn(lib, "cosmos_world_step",
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_DOUBLE));
+            a.destroy = fn(lib, "cosmos_world_destroy", FunctionDescriptor.ofVoid(ADDRESS));
+            api = a;
+
+            for (int d = 2; d <= 6; d++)
+                if (run("harmonics", d, 0, 2, arena) != 0)
+                    throw new IllegalStateException("harmonics " + d);
+            if (run("with moon+sun", 8, 1, 2, arena) != 0) throw new IllegalStateException("moon+sun");
+            if (run("verlet", 8, 0, 1, arena) != 0) throw new IllegalStateException("verlet");
+            if (run("yoshida4", 8, 0, 2, arena) != 0) throw new IllegalStateException("yoshida4");
+            if (run("forest-ruth8", 8, 0, 4, arena) != 0) throw new IllegalStateException("forest-ruth8");
+        }
+    }
+}"##;
+
 /// Orbital perturbations — what changes an orbit over a long run.
 ///
 /// The prose is in `i18n/locales/*.ftl` (`pt-*`); the code lives in the
@@ -472,8 +916,10 @@ pub fn PerturbationTutorial() -> Element {
                 h2 { class: "section-heading", { t!("pt-s6-title") } }
                 p { class: "p-lead", { t!("pt-s6-p1") } }
 
-                div { class: "code-block",
-                    pre { code { { PT_RUN_C } } }
+                div { class: "code-lang-group",
+                    pre { "data-lang": "c", code { { PT_RUN_C } } }
+                    pre { "data-lang": "jni", code { { PT_RUN_C_JNI } } }
+                    pre { "data-lang": "ffm", code { { PT_RUN_C_FFM } } }
                 }
 
                 p { class: "p-muted", { t!("pt-s6-p2") } }

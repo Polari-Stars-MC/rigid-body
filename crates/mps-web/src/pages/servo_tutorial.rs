@@ -1,0 +1,471 @@
+use dioxus::prelude::*;
+use dioxus_i18n::t;
+
+// Code lives in module constants, never in an `rsx!` literal: a literal is parsed
+// as a format string, so a brace in C or Java would start an interpolation.
+// Interpolating the constant as an expression renders the text verbatim.
+
+const SV_API_C: &str = r##"/* rigid_body.h: the ten servo-body entries. One create, four target
+   setters, one per-step call, two readers, one handle reader, one destroy. */
+uint32_t servo_body_create(struct WorldHandle *world,
+                           struct ShapeDesc shape,
+                           struct Vec3 translation,
+                           double kp,
+                           double kd,
+                           double ki,
+                           uint8_t axes);
+struct Bool servo_body_set_target_position(struct WorldHandle *world,
+                                           uint32_t id,
+                                           struct Vec3 position);
+struct Bool servo_body_set_target_rotation(struct WorldHandle *world,
+                                           uint32_t id,
+                                           struct Quat rotation);
+struct Bool servo_body_set_target_velocity(struct WorldHandle *world,
+                                           uint32_t id,
+                                           struct Vec3 velocity);
+struct Bool servo_body_set_target_angular_velocity(struct WorldHandle *world,
+                                                   uint32_t id,
+                                                   struct Vec3 velocity);
+struct Bool servo_body_update(struct WorldHandle *world, uint32_t id, double dt);
+struct Bool servo_body_get_translation(const struct WorldHandle *world,
+                                       uint32_t id,
+                                       struct Vec3 *out);
+struct Bool servo_body_get_velocity(const struct WorldHandle *world,
+                                    uint32_t id,
+                                    struct Vec3 *out);
+RigidBodyHandleRaw servo_body_get_rigid_body_handle(const struct WorldHandle *world,
+                                                    uint32_t id);
+struct Bool servo_body_destroy(struct WorldHandle *world, uint32_t id);"##;
+
+const SV_STEP_C: &str = r##"/* The per-step order. The correction is computed from the pose the step just
+   produced and is integrated by the step that follows it. */
+servo_body_set_target_position(world, gimbal, next_point);
+/* Neither a setter nor the update wakes the body, and a settled servo is a
+   sleeping one: a sleeping body is excluded from the integration. */
+rigid_body_wake_up(world,
+                   servo_body_get_rigid_body_handle(world, gimbal),
+                   Bool_TRUE);
+
+world_step(world, dt);                  /* integrate, resolve contacts */
+servo_body_update(world, gimbal, dt);   /* add the velocity correction */
+
+/* The other supported order: call servo_body_update before world_step and the
+   correction is integrated by the step it was computed for, one dt less phase.
+   Pick one order and keep it: switching retimes the gains. */"##;
+
+const SV_GAIN_C: &str = r##"/* The shape of one servo_body_update step. The controller returns a velocity
+   change and the body adds it; nothing in here is a force. */
+double position_error = target_position - body_position;  /* world metres */
+double velocity_error = target_velocity - body_velocity;  /* world m/s */
+
+double dv = kp * position_error + kd * velocity_error;    /* PD form */
+
+/* ki > 0 adds the same position error accumulated over time: full PID.
+   No entry resets that accumulator; destroying the servo is the only reset. */
+
+body_velocity += dv;   /* masked to the axes bitfield, one bit per axis */"##;
+
+const SV_MAIN_C: &str = r##"#include <stdint.h>
+#include <stdio.h>
+
+#include "rigid_body.h"
+
+int main(void) {
+    struct WorldHandle *world = world_create((struct Vec3){ 0.0, -9.81, 0.0 });
+
+    /* Gimbal: a flat plate held by a position target. kp 60, kd 1, no
+       integral term, axes 0 = every axis. */
+    struct ShapeDesc plate = { 1 /* ShapeType_Cuboid */, 0.25, 0.05, 0.25, 0.0 };
+    uint32_t gimbal = servo_body_create(world, plate,
+                                        (struct Vec3){ 1.0, 1.5, 0.0 },
+                                        60.0, 1.0, 0.0, 0);
+
+    /* Wheel: a cylinder of half height 0.05 m and radius 0.35 m. kp 0 leaves
+       both position terms out (linear and angular share the gain), so only the
+       velocity target drives it. */
+    struct ShapeDesc disc = { 5 /* ShapeType_Cylinder */, 0.05, 0.35, 0.0, 0.0 };
+    uint32_t wheel = servo_body_create(world, disc,
+                                       (struct Vec3){ -1.0, 1.5, 0.0 },
+                                       0.0, 1.0, 0.0, 0);
+    if (gimbal == UINT32_MAX || wheel == UINT32_MAX) {
+        fprintf(stderr, "servo create: %s\n", last_error_message());
+        world_destroy(world);
+        return 1;
+    }
+
+    /* World space, about the cylinder's own axis (y). */
+    servo_body_set_target_angular_velocity(world, wheel,
+                                           (struct Vec3){ 0.0, 6.0, 0.0 });
+
+    const double dt = 1.0 / 60.0;
+    for (int step = 1; step <= 240; step++) {
+        /* One waypoint per second, 0.25 m further along +x. */
+        if (step % 60 == 0) {
+            double x = 1.0 + 0.25 * (step / 60);
+            servo_body_set_target_position(world, gimbal,
+                                           (struct Vec3){ x, 1.5, 0.0 });
+            /* The setter does not wake the body; a servo that has been on
+               target long enough is asleep, and sleep skips integration. */
+            rigid_body_wake_up(world,
+                               servo_body_get_rigid_body_handle(world, gimbal),
+                               Bool_TRUE);
+        }
+        world_step(world, dt);
+        servo_body_update(world, gimbal, dt);
+        servo_body_update(world, wheel, dt);
+    }
+
+    struct Vec3 position;
+    if (servo_body_get_translation(world, gimbal, &position)._0) {
+        printf("gimbal %.3f %.3f %.3f\n", position.x, position.y, position.z);
+    }
+
+    servo_body_destroy(world, gimbal);
+    servo_body_destroy(world, wheel);
+    world_destroy(world);
+    return 0;
+}"##;
+
+const SV_MAIN_JNI: &str = r##"import java.lang.foreign.Arena;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+
+import static org.polaris2023.mps.MPSNative.*;
+
+// Inside main: args[0] is the world cdylib (libmps / mps.dll / libmps.dylib).
+System.load(args[0]);
+
+final int CUBOID = 1, CYLINDER = 5;              // ShapeType_Cuboid, ShapeType_Cylinder
+final double DT = 1.0 / 60.0;
+
+long world = worldCreate(0.0, -9.81, 0.0);
+
+// servoBodyCreate reports the dense id through the handle failure contract,
+// which maps 0 to -1, so the first servo of a world arrives as -1 and cannot be
+// addressed. Claim id 0 with a throwaway parked 1 km below the scene; it leaves
+// with the world, because servoBodyDestroy(-1) is refused too.
+servoBodyCreate(world, CUBOID, 0.05, 0.05, 0.05, 0.0, 0.0, -1000.0, 0.0, 0.0, 0.0, 0.0, 0);
+
+int gimbal = (int) servoBodyCreate(world, CUBOID, 0.25, 0.05, 0.25, 0.0,
+        1.0, 1.5, 0.0, 60.0, 1.0, 0.0, 0);                 // kp 60, kd 1, pure PD
+int wheel = (int) servoBodyCreate(world, CYLINDER, 0.05, 0.35, 0.0, 0.0,
+        -1.0, 1.5, 0.0, 0.0, 1.0, 0.0, 0);                 // kp 0: velocity only
+if (abiLastErrorCode() != 0) {
+    throw new IllegalStateException("servo: " + abiLastErrorCode());
+}
+
+servoBodySetTargetAngularVelocity(world, wheel, 0.0, 6.0, 0.0);
+
+for (int step = 1; step <= 240; step++) {
+    if (step % 60 == 0) {                                  // one waypoint per second
+        servoBodySetTargetPosition(world, gimbal, 1.0 + 0.25 * (step / 60), 1.5, 0.0);
+        // Waking is the host's job: a settled servo body sleeps, and a sleeping
+        // body is not integrated, so the new target would stay inert.
+        rigidBodyWakeUp(world, servoBodyGetRigidBodyHandle(world, gimbal), 1);
+    }
+    worldStep(world, DT);
+    servoBodyUpdate(world, gimbal, DT);
+    servoBodyUpdate(world, wheel, DT);
+}
+
+try (Arena arena = Arena.ofConfined()) {
+    MemorySegment p = arena.allocate(24, 8);                // Vec3 = 3 x f64
+    if (servoBodyGetTranslation(world, gimbal, p.address())) {
+        System.out.printf("gimbal %.3f %.3f %.3f%n",
+                p.get(ValueLayout.JAVA_DOUBLE, 0),
+                p.get(ValueLayout.JAVA_DOUBLE, 8),
+                p.get(ValueLayout.JAVA_DOUBLE, 16));
+    }
+}
+
+servoBodyDestroy(world, gimbal);
+servoBodyDestroy(world, wheel);
+worldDestroy(world);"##;
+
+const SV_MAIN_FFM: &str = r##"import java.lang.foreign.*;
+import java.lang.invoke.MethodHandle;
+import java.nio.file.Path;
+
+// FFM carries no Java declaration: every entry below is a symbol looked up at
+// run time. mps-ffm is only the probe; the servo entries live in the world
+// cdylib, so both libraries are opened by path.
+MemoryLayout VEC3  = MemoryLayout.structLayout(C_DOUBLE, C_DOUBLE, C_DOUBLE);
+MemoryLayout SHAPE = MemoryLayout.structLayout(JAVA_INT, MemoryLayout.paddingLayout(4),
+        C_DOUBLE, C_DOUBLE, C_DOUBLE, C_DOUBLE);           // ShapeDesc: u32 + four f64
+MemoryLayout BOOL  = MemoryLayout.structLayout(JAVA_BYTE); // struct Bool
+Linker linker = Linker.nativeLinker();
+
+try (Arena arena = Arena.ofConfined()) {
+    // Probe first: the probe cdylib answers whether it has an FFM surface.
+    SymbolLookup probe = SymbolLookup.libraryLookup(Path.of(probeLib), arena);
+    MethodHandle supportsFfm = linker.downcallHandle(
+            probe.find("abi_supports_ffm").orElseThrow(), FunctionDescriptor.of(BOOL));
+    if (((MemorySegment) supportsFfm.invokeExact((SegmentAllocator) arena)).get(JAVA_BYTE, 0) == 0) {
+        throw new IllegalStateException("cdylib reports no FFM surface");
+    }
+
+    SymbolLookup lib = SymbolLookup.libraryLookup(Path.of(worldLib), arena);
+    MethodHandle worldCreate = linker.downcallHandle(lib.find("world_create").orElseThrow(),
+            FunctionDescriptor.of(ADDRESS, VEC3));
+    MethodHandle servoCreate = linker.downcallHandle(lib.find("servo_body_create").orElseThrow(),
+            FunctionDescriptor.of(JAVA_INT, ADDRESS, SHAPE, VEC3,
+                    C_DOUBLE, C_DOUBLE, C_DOUBLE, JAVA_BYTE));
+    MethodHandle setPosition = linker.downcallHandle(
+            lib.find("servo_body_set_target_position").orElseThrow(),
+            FunctionDescriptor.of(BOOL, ADDRESS, JAVA_INT, VEC3));
+    MethodHandle setAngularVelocity = linker.downcallHandle(
+            lib.find("servo_body_set_target_angular_velocity").orElseThrow(),
+            FunctionDescriptor.of(BOOL, ADDRESS, JAVA_INT, VEC3));
+    MethodHandle worldStep = linker.downcallHandle(lib.find("world_step").orElseThrow(),
+            FunctionDescriptor.ofVoid(ADDRESS, C_DOUBLE));
+    MethodHandle update = linker.downcallHandle(lib.find("servo_body_update").orElseThrow(),
+            FunctionDescriptor.of(BOOL, ADDRESS, JAVA_INT, C_DOUBLE));
+    MethodHandle bodyHandle = linker.downcallHandle(
+            lib.find("servo_body_get_rigid_body_handle").orElseThrow(),
+            FunctionDescriptor.of(JAVA_LONG, ADDRESS, JAVA_INT));
+    MethodHandle wake = linker.downcallHandle(lib.find("rigid_body_wake_up").orElseThrow(),
+            FunctionDescriptor.of(BOOL, ADDRESS, JAVA_LONG, BOOL));
+    MemorySegment strong = arena.allocate(BOOL);
+    strong.set(JAVA_BYTE, 0L, (byte) 1);
+
+    MemorySegment world = (MemorySegment) worldCreate.invokeExact(vec(arena, 0.0, -9.81, 0.0));
+
+    MemorySegment plate = arena.allocate(SHAPE);
+    plate.set(JAVA_INT, 0L, 1);                            // ShapeType_Cuboid
+    plate.set(C_DOUBLE, 8L, 0.25);                         // a, after the padded u32
+    plate.set(C_DOUBLE, 16L, 0.05);                        // b
+    plate.set(C_DOUBLE, 24L, 0.25);                        // c
+    int gimbal = (int) servoCreate.invokeExact(world, plate,
+            vec(arena, 1.0, 1.5, 0.0), 60.0, 1.0, 0.0, (byte) 0);
+
+    MemorySegment disc = arena.allocate(SHAPE);
+    disc.set(JAVA_INT, 0L, 5);                             // ShapeType_Cylinder
+    disc.set(C_DOUBLE, 8L, 0.05);                          // half height
+    disc.set(C_DOUBLE, 16L, 0.35);                         // radius
+    int wheel = (int) servoCreate.invokeExact(world, disc,
+            vec(arena, -1.0, 1.5, 0.0), 0.0, 1.0, 0.0, (byte) 0);
+
+    setAngularVelocity.invokeExact(arena, world, wheel, vec(arena, 0.0, 6.0, 0.0));
+
+    for (int step = 1; step <= 240; step++) {
+        if (step % 60 == 0) {
+            setPosition.invokeExact(arena, world, gimbal,
+                    vec(arena, 1.0 + 0.25 * (step / 60), 1.5, 0.0));
+            // Waking is the host's job: a settled servo body sleeps, and sleep
+            // skips the integration, so the new target would stay inert.
+            long body = (long) bodyHandle.invokeExact(world, gimbal);
+            wake.invokeExact(arena, world, body, strong);
+        }
+        worldStep.invokeExact(world, 1.0 / 60.0);
+        update.invokeExact(arena, world, gimbal, 1.0 / 60.0);
+        update.invokeExact(arena, world, wheel, 1.0 / 60.0);
+    }
+}
+
+static MemorySegment vec(Arena arena, double x, double y, double z) {
+    MemorySegment v = arena.allocate(VEC3);
+    v.set(C_DOUBLE, 0L, x);
+    v.set(C_DOUBLE, 8L, y);
+    v.set(C_DOUBLE, 16L, z);
+    return v;
+}"##;
+
+/// Servo bodies — the sixth body type: one create entry, four world-space
+/// targets, one velocity write per step, then a gimbal that holds a plate and a
+/// wheel that spins on a velocity target.
+///
+/// The prose lives in `i18n/locales/*.ftl` (`sv-*`); the code lives in the
+/// constants above so the i18n pipeline can never mangle a snippet. Every C name
+/// is one the generated header declares and every Java name is one `mps-jni`
+/// exports through its `jni!` macros.
+pub fn ServoTutorial() -> Element {
+    rsx! {
+        section { id: "sec-tutorial-servo", class: "doc-section",
+
+        div { class: "page-head",
+            div {
+                div { class: "page-tag", { t!("sv-tag") } }
+                h1 { class: "page-title", { t!("sv-title") } }
+                p { class: "page-desc", { t!("sv-desc") } }
+            }
+            div { class: "page-index", "T·42" }
+        }
+
+            // ── Intro ────────────────────────────────────────────────────
+            div { class: "section-card",
+                p { class: "p-lead", { t!("sv-intro") } }
+            }
+
+            // ── 1. Build it, then give it four targets ───────────────────
+            div { class: "section-divider",
+                h2 { class: "section-heading", { t!("sv-s1-title") } }
+                p { class: "p-lead", { t!("sv-s1-p1") } }
+                p { class: "p-muted", { t!("sv-s1-cap") } }
+                div { class: "code-block",
+                    pre { code { { SV_API_C } } }
+                }
+                p { class: "p-muted", { t!("sv-s1-p2") } }
+                div { class: "table-wrap",
+                    table {
+                        thead { tr {
+                            th { { t!("sv-s1-tab1-h1") } }
+                            th { { t!("sv-s1-tab1-h2") } }
+                            th { { t!("sv-s1-tab1-h3") } }
+                        } }
+                        tbody {
+                            tr {
+                                td { { t!("sv-s1-tab1-r1c1") } }
+                                td { { t!("sv-s1-tab1-r1c2") } }
+                                td { { t!("sv-s1-tab1-r1c3") } }
+                            }
+                            tr {
+                                td { { t!("sv-s1-tab1-r2c1") } }
+                                td { { t!("sv-s1-tab1-r2c2") } }
+                                td { { t!("sv-s1-tab1-r2c3") } }
+                            }
+                            tr {
+                                td { { t!("sv-s1-tab1-r3c1") } }
+                                td { { t!("sv-s1-tab1-r3c2") } }
+                                td { { t!("sv-s1-tab1-r3c3") } }
+                            }
+                            tr {
+                                td { { t!("sv-s1-tab1-r4c1") } }
+                                td { { t!("sv-s1-tab1-r4c2") } }
+                                td { { t!("sv-s1-tab1-r4c3") } }
+                            }
+                            tr {
+                                td { { t!("sv-s1-tab1-r5c1") } }
+                                td { { t!("sv-s1-tab1-r5c2") } }
+                                td { { t!("sv-s1-tab1-r5c3") } }
+                            }
+                            tr {
+                                td { { t!("sv-s1-tab1-r6c1") } }
+                                td { { t!("sv-s1-tab1-r6c2") } }
+                                td { { t!("sv-s1-tab1-r6c3") } }
+                            }
+                        }
+                    }
+                }
+                p { class: "p-muted", { t!("sv-s1-p3") } }
+                div { class: "table-wrap",
+                    table {
+                        thead { tr {
+                            th { { t!("sv-s1-tab2-h1") } }
+                            th { { t!("sv-s1-tab2-h2") } }
+                            th { { t!("sv-s1-tab2-h3") } }
+                        } }
+                        tbody {
+                            tr {
+                                td { { t!("sv-s1-tab2-r1c1") } }
+                                td { { t!("sv-s1-tab2-r1c2") } }
+                                td { { t!("sv-s1-tab2-r1c3") } }
+                            }
+                            tr {
+                                td { { t!("sv-s1-tab2-r2c1") } }
+                                td { { t!("sv-s1-tab2-r2c2") } }
+                                td { { t!("sv-s1-tab2-r2c3") } }
+                            }
+                            tr {
+                                td { { t!("sv-s1-tab2-r3c1") } }
+                                td { { t!("sv-s1-tab2-r3c2") } }
+                                td { { t!("sv-s1-tab2-r3c3") } }
+                            }
+                            tr {
+                                td { { t!("sv-s1-tab2-r4c1") } }
+                                td { { t!("sv-s1-tab2-r4c2") } }
+                                td { { t!("sv-s1-tab2-r4c3") } }
+                            }
+                        }
+                    }
+                }
+                p { class: "p-muted", { t!("sv-s1-p4") } }
+                p { class: "p-muted", { t!("sv-s1-p5") } }
+            }
+
+            // ── 2. The one call per step ────────────────────────────────
+            div { class: "section-divider",
+                h2 { class: "section-heading", { t!("sv-s2-title") } }
+                p { class: "p-lead", { t!("sv-s2-p1") } }
+                p { class: "p-muted", { t!("sv-s2-cap") } }
+                div { class: "code-block",
+                    pre { code { { SV_STEP_C } } }
+                }
+                p { class: "p-muted", { t!("sv-s2-p2") } }
+                p { class: "p-muted", { t!("sv-s2-p3") } }
+                p { class: "p-muted", { t!("sv-s2-p4") } }
+                p { class: "p-muted", { t!("sv-s2-p5") } }
+            }
+
+            // ── 3. Gains and stability ──────────────────────────────────
+            div { class: "section-divider",
+                h2 { class: "section-heading", { t!("sv-s3-title") } }
+                p { class: "p-lead", { t!("sv-s3-p1") } }
+                p { class: "p-muted", { t!("sv-s3-cap") } }
+                div { class: "code-block",
+                    pre { code { { SV_GAIN_C } } }
+                }
+                p { class: "p-muted", { t!("sv-s3-p2") } }
+                p { class: "p-muted", { t!("sv-s3-p3") } }
+                p { class: "p-muted", { t!("sv-s3-p4") } }
+            }
+
+            // ── 4. Servo body or joint motor ────────────────────────────
+            div { class: "section-divider",
+                h2 { class: "section-heading", { t!("sv-s4-title") } }
+                p { class: "p-lead", { t!("sv-s4-p1") } }
+                div { class: "table-wrap",
+                    table {
+                        thead { tr {
+                            th { { t!("sv-s4-tab1-h1") } }
+                            th { { t!("sv-s4-tab1-h2") } }
+                            th { { t!("sv-s4-tab1-h3") } }
+                        } }
+                        tbody {
+                            tr {
+                                td { { t!("sv-s4-tab1-r1c1") } }
+                                td { { t!("sv-s4-tab1-r1c2") } }
+                                td { { t!("sv-s4-tab1-r1c3") } }
+                            }
+                            tr {
+                                td { { t!("sv-s4-tab1-r2c1") } }
+                                td { { t!("sv-s4-tab1-r2c2") } }
+                                td { { t!("sv-s4-tab1-r2c3") } }
+                            }
+                            tr {
+                                td { { t!("sv-s4-tab1-r3c1") } }
+                                td { { t!("sv-s4-tab1-r3c2") } }
+                                td { { t!("sv-s4-tab1-r3c3") } }
+                            }
+                            tr {
+                                td { { t!("sv-s4-tab1-r4c1") } }
+                                td { { t!("sv-s4-tab1-r4c2") } }
+                                td { { t!("sv-s4-tab1-r4c3") } }
+                            }
+                            tr {
+                                td { { t!("sv-s4-tab1-r5c1") } }
+                                td { { t!("sv-s4-tab1-r5c2") } }
+                                td { { t!("sv-s4-tab1-r5c3") } }
+                            }
+                        }
+                    }
+                }
+                p { class: "p-muted", { t!("sv-s4-p3") } }
+            }
+
+            // ── 5. The working scene ────────────────────────────────────
+            div { class: "section-divider",
+                h2 { class: "section-heading", { t!("sv-s5-title") } }
+                p { class: "p-lead", { t!("sv-s5-p1") } }
+                div { class: "code-lang-group",
+                    pre { "data-lang": "c", code { { SV_MAIN_C } } }
+                    pre { "data-lang": "jni", code { { SV_MAIN_JNI } } }
+                    pre { "data-lang": "ffm", code { { SV_MAIN_FFM } } }
+                }
+                p { class: "p-muted", { t!("sv-s5-p2") } }
+                p { class: "p-muted", { t!("sv-s5-p3") } }
+                p { class: "p-muted", { t!("sv-s5-p4") } }
+            }
+
+        }
+    }
+}

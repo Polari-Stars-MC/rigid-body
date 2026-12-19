@@ -444,6 +444,270 @@ int main(void) {
 }
 "##;
 
+const JU_RUN_FFM: &str = r##"// JupiterFfm.java -- the same heliocentric encounter with no binding layer:
+// Linker, SymbolLookup and MethodHandle, plus the abi_supports_ffm probe.
+package org.polaris2023.mps;
+
+import java.lang.foreign.*;
+import java.lang.invoke.MethodHandle;
+import java.nio.file.Path;
+
+import static java.lang.foreign.ValueLayout.*;
+
+public final class JupiterFfm {
+    static final Linker LINKER = Linker.nativeLinker();
+    static final MemoryLayout VEC3  = MemoryLayout.structLayout(C_DOUBLE, C_DOUBLE, C_DOUBLE);
+    static final MemoryLayout BOOL  = MemoryLayout.structLayout(JAVA_BYTE);   // struct Bool
+
+    static final double MU_SUN      = 1.3271244004193938e20;  // m^3/s^2, SUN_GM
+    static final double MU_JUPITER  = 1.266865349218048e17;   // m^3/s^2, JUPITER_GM
+    static final double R_JUPITER   = 71492000.0;             // m, JUPITER_EQ_RADIUS
+    static final double G_SI        = 6.6743e-11;             // m^3/(kg s^2), G
+    static final double AU_M        = 1.495978707e11;         // m, AU
+    static final double R_ORBIT     = 5.2 * AU_M;             // m
+    static final double R_PERI      = 1.0e8;                  // m, aimed closest approach
+    static final double R_FENCE     = 2.0e9;                  // m
+    static final double M_PROBE     = 1000.0;                 // kg
+    static final double DT          = 10.0;                   // s, one world step (the ABI cap)
+    static final double PI          = Math.PI;
+
+    static MethodHandle fn(SymbolLookup lib, String name, FunctionDescriptor descriptor) {
+        return LINKER.downcallHandle(lib.find(name).orElseThrow(), descriptor);
+    }
+
+    static double at(MemorySegment s, long offset) {
+        return s.get(C_DOUBLE, offset);
+    }
+
+    static MemorySegment vec(Arena arena, double x, double y, double z) {
+        MemorySegment v = arena.allocate(VEC3);
+        v.set(C_DOUBLE, 0L, x);
+        v.set(C_DOUBLE, 8L, y);
+        v.set(C_DOUBLE, 16L, z);
+        return v;
+    }
+
+    public static void main(String[] args) throws Throwable {
+        String probeLib = args[0];                  // mps_ffm.dll / libmps_ffm.so
+        String worldLib = args[1];                  // the mps-jni cdylib: mps.dll / libmps.so
+
+        try (Arena arena = Arena.ofConfined()) {
+            SymbolLookup probe = SymbolLookup.libraryLookup(Path.of(probeLib), arena);
+            SymbolLookup lib   = SymbolLookup.libraryLookup(Path.of(worldLib), arena);
+
+            // Probe first: struct Bool is one byte, so a probe call returns a group
+            // layout and the handle takes the arena as its first argument.
+            MethodHandle supportsFfm = fn(probe, "abi_supports_ffm",
+                    FunctionDescriptor.of(BOOL));
+            if (((MemorySegment) supportsFfm.invokeExact((SegmentAllocator) arena)).get(JAVA_BYTE, 0L) == 0)
+                throw new IllegalStateException("cdylib reports no FFM surface");
+
+            MethodHandle hohmann = fn(lib, "cosmos_hohmann_departure_velocity",
+                    FunctionDescriptor.of(JAVA_INT, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE,
+                            VEC3, ADDRESS));
+            MethodHandle meanMotion = fn(lib, "cosmos_mean_motion",
+                    FunctionDescriptor.of(JAVA_INT, JAVA_DOUBLE, JAVA_DOUBLE, ADDRESS));
+            MethodHandle worldCreate = fn(lib, "cosmos_world_create",
+                    FunctionDescriptor.of(ADDRESS, JAVA_DOUBLE, JAVA_INT, JAVA_INT,
+                            JAVA_INT, JAVA_INT, JAVA_DOUBLE));
+            MethodHandle setCentralBody = fn(lib, "cosmos_world_set_central_body",
+                    FunctionDescriptor.of(JAVA_BYTE, ADDRESS, JAVA_INT));
+            MethodHandle addCelestial = fn(lib, "cosmos_world_add_celestial",
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, JAVA_INT));
+            MethodHandle satelliteBuilder = fn(lib, "cosmos_satellite_builder",
+                    FunctionDescriptor.of(ADDRESS, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE,
+                            JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE));
+            MethodHandle insertSource = fn(lib, "cosmos_world_insert_body_as_gravity_source",
+                    FunctionDescriptor.of(JAVA_LONG, ADDRESS, ADDRESS, JAVA_DOUBLE));
+            MethodHandle hillRadius = fn(lib, "cosmos_hill_radius_for",
+                    FunctionDescriptor.of(JAVA_DOUBLE, ADDRESS, JAVA_LONG,
+                            JAVA_DOUBLE, JAVA_DOUBLE));
+            MethodHandle translationOut = fn(lib, "cosmos_body_translation_out",
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS));
+            MethodHandle linvelOut = fn(lib, "cosmos_body_linvel_out",
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS));
+            MethodHandle worldStep = fn(lib, "cosmos_world_step",
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_DOUBLE));
+            MethodHandle eccentricityVector = fn(lib, "cosmos_eccentricity_vector",
+                    FunctionDescriptor.of(JAVA_INT, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE,
+                            JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE, ADDRESS));
+            MethodHandle worldDestroy = fn(lib, "cosmos_world_destroy",
+                    FunctionDescriptor.ofVoid(ADDRESS));
+
+            // ---- 1. the heliocentric budget -------------------------------------
+            double vEarth = Math.sqrt(MU_SUN / AU_M);
+            double aT = 0.5 * (AU_M + R_ORBIT);
+            MemorySegment v0 = vec(arena, 0.0, vEarth, 0.0);
+            MemorySegment vTli = arena.allocate(VEC3);
+            if ((int) hohmann.invokeExact(MU_SUN, AU_M, R_ORBIT, v0, vTli) != 0)
+                throw new IllegalStateException("hohmann departure");
+            double dv1 = Math.sqrt(at(vTli, 0) * at(vTli, 0) + at(vTli, 8) * at(vTli, 8)
+                    + at(vTli, 16) * at(vTli, 16)) - vEarth;
+            double vJup = Math.sqrt(MU_SUN / R_ORBIT);
+            double vArr = Math.sqrt(MU_SUN * (2.0 / R_ORBIT - 1.0 / aT));
+            double vInf = vJup - vArr;
+
+            MemorySegment nJupBuf = arena.allocate(JAVA_DOUBLE);
+            MemorySegment nTBuf = arena.allocate(JAVA_DOUBLE);
+            if ((int) meanMotion.invokeExact(MU_SUN, R_ORBIT, nJupBuf) != 0)
+                throw new IllegalStateException("mean motion");
+            if ((int) meanMotion.invokeExact(MU_SUN, aT, nTBuf) != 0)
+                throw new IllegalStateException("mean motion");
+            double tof = PI / nTBuf.get(JAVA_DOUBLE, 0L);
+            double phase = PI - nJupBuf.get(JAVA_DOUBLE, 0L) * tof;
+            System.out.printf("dv1 %.2f  v_jup %.2f  v_arr %.2f  v_inf %.2f m/s%n",
+                    dv1, vJup, vArr, vInf);
+            System.out.printf("tof %.1f s  phase %.3f deg%n", tof, phase * 180.0 / PI);
+
+            // ---- 2. the flyby the budget implies --------------------------------
+            double e = 1.0 + R_PERI * vInf * vInf / MU_JUPITER;
+            double turn = 2.0 * Math.asin(1.0 / e);
+            double b = R_PERI * Math.sqrt(1.0 + 2.0 * MU_JUPITER / (R_PERI * vInf * vInf));
+            double vP = Math.sqrt(vInf * vInf + 2.0 * MU_JUPITER / R_PERI);
+            double dvMax = 2.0 * vInf * Math.sin(turn / 2.0);
+            double vOut = Math.hypot(vInf * Math.sin(turn), vJup - vInf * Math.cos(turn));
+            System.out.printf("e %.6f  turn %.4f deg  b %.4e m  v_p %.2f%n",
+                    e, turn * 180.0 / PI, b, vP);
+            System.out.printf("dv_max %.2f  v_out %.2f  gain %.2f m/s%n",
+                    dvMax, vOut, vOut - vArr);
+
+            // ---- 3. the world: the Sun at the centre, Jupiter as a moving source -
+            MemorySegment world = (MemorySegment) worldCreate.invokeExact(DT, 8, 0, 2, 1, 0.0);
+            if (world.address() == 0L) throw new IllegalStateException("world create failed");
+            if ((byte) setCentralBody.invokeExact(world, 0) == 0)
+                throw new IllegalStateException("central body");
+            if ((int) addCelestial.invokeExact(world, 0, 0) < 0)
+                throw new IllegalStateException("celestial");
+
+            // Jupiter has to move: a field anchored at the origin would do no work
+            // on the probe, so the source is a body on a circular heliocentric orbit.
+            double mJup = MU_JUPITER / G_SI;
+            MemorySegment jupiterBuilder = (MemorySegment) satelliteBuilder.invokeExact(
+                    mJup, R_ORBIT, 0.0, 0.0, 0.0, vJup, 0.0, R_JUPITER);
+            long jupiter = (long) insertSource.invokeExact(world, jupiterBuilder, mJup);
+            if (jupiter == 0L) throw new IllegalStateException("jupiter insert failed");
+            System.out.printf("hill %.4e m  m_jup %.5e kg%n",
+                    (double) hillRadius.invokeExact(world, jupiter, R_ORBIT, 0.0), mJup);
+
+            // ---- 4. the aim: the fence state of the same hyperbola --------------
+            double pSemi = R_PERI * (1.0 + e);
+            double nu0 = Math.acos((pSemi / R_FENCE - 1.0) / e);
+            double nuInf = Math.acos(-1.0 / e);
+            double psiIn = Math.atan2(e + Math.cos(nuInf), Math.sin(nuInf));
+            double psi0 = Math.atan2(e + Math.cos(nu0), Math.sin(nu0));
+            double left = psi0 - psiIn;                  // rad still to turn at the fence
+            double alpha = -PI / 2.0 - psiIn - nu0;      // fence position angle
+            double beta = -PI / 2.0 + left;              // fence velocity angle
+            double betaOut = -PI / 2.0 + turn - left;
+            double vFence = Math.sqrt(vInf * vInf + 2.0 * MU_JUPITER / R_FENCE);
+            double vxIn = vFence * Math.cos(beta);
+            double vyIn = vJup + vFence * Math.sin(beta);
+            double vxOut = vFence * Math.cos(betaOut);
+            double vyOut = vJup + vFence * Math.sin(betaOut);
+            double fenceGain = Math.hypot(vxOut, vyOut) - Math.hypot(vxIn, vyIn);
+            System.out.printf("fence %.1e m  v_rel %.2f  turn %.4f deg  left %.4f deg%n",
+                    R_FENCE, vFence, (turn - 2.0 * left) * 180.0 / PI, left * 180.0 / PI);
+            System.out.printf("fence speeds %.2f -> %.2f  gain %.2f m/s%n",
+                    Math.hypot(vxIn, vyIn), Math.hypot(vxOut, vyOut), fenceGain);
+
+            MemorySegment probeBuilder = (MemorySegment) satelliteBuilder.invokeExact(
+                    M_PROBE, R_ORBIT + R_FENCE * Math.cos(alpha),
+                    R_FENCE * Math.sin(alpha), 0.0, vxIn, vyIn, 0.0, 10.0);
+            long probeBody = (long) insertSource.invokeExact(world, probeBuilder, M_PROBE);
+            if (probeBody == 0L) throw new IllegalStateException("probe insert failed");
+
+            // ---- 5. the encounter: fence in, periapsis, fence out ----------------
+            MemorySegment pBuf = arena.allocate(VEC3);
+            MemorySegment vBuf = arena.allocate(VEC3);
+            MemorySegment jpBuf = arena.allocate(VEC3);
+            MemorySegment jvBuf = arena.allocate(VEC3);
+            int inside = 0, steps = 0;
+            double dist = 0.0, rMin = 1.0e30;
+            double speedIn = 0.0, speedOut = 0.0, vrelIn = 0.0, vrelOut = 0.0;
+            double uxIn = 0.0, uyIn = 0.0, uxOut = 0.0, uyOut = 0.0;
+            double rxIn = 0.0, ryIn = 0.0, lIn = 0.0, lOut = 0.0;
+            double lpIn = 0.0, lpOut = 0.0;
+            for (; steps < 200000; steps++) {
+                if ((int) worldStep.invokeExact(world, DT) < 0)
+                    throw new IllegalStateException("step failed");
+                if ((int) translationOut.invokeExact(world, probeBody, pBuf) != 1)
+                    throw new IllegalStateException("probe position");
+                if ((int) linvelOut.invokeExact(world, probeBody, vBuf) != 1)
+                    throw new IllegalStateException("probe velocity");
+                if ((int) translationOut.invokeExact(world, jupiter, jpBuf) != 1)
+                    throw new IllegalStateException("jupiter position");
+                if ((int) linvelOut.invokeExact(world, jupiter, jvBuf) != 1)
+                    throw new IllegalStateException("jupiter velocity");
+
+                double dx = at(pBuf, 0) - at(jpBuf, 0);
+                double dy = at(pBuf, 8) - at(jpBuf, 8);
+                double dz = at(pBuf, 16) - at(jpBuf, 16);
+                double wx = at(vBuf, 0) - at(jvBuf, 0);
+                double wy = at(vBuf, 8) - at(jvBuf, 8);
+                double wz = at(vBuf, 16) - at(jvBuf, 16);
+                dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
+                if (dist < rMin) rMin = dist;
+
+                double speed = Math.sqrt(at(vBuf, 0) * at(vBuf, 0) + at(vBuf, 8) * at(vBuf, 8)
+                        + at(vBuf, 16) * at(vBuf, 16));
+                double vrel = Math.sqrt(wx * wx + wy * wy + wz * wz);
+                if (inside == 0 && dist < R_FENCE) {
+                    inside = 1;
+                    speedIn = speed;
+                    vrelIn = vrel;
+                    uxIn = wx;
+                    uyIn = wy;
+                    rxIn = dx;
+                    ryIn = dy;
+                    lpIn = M_PROBE * (at(pBuf, 0) * at(vBuf, 8) - at(pBuf, 8) * at(vBuf, 0));
+                    lIn = mJup * (at(jpBuf, 0) * at(jvBuf, 8) - at(jpBuf, 8) * at(jvBuf, 0))
+                            + lpIn;
+                } else if (inside == 1 && dist > R_FENCE) {
+                    speedOut = speed;
+                    vrelOut = vrel;
+                    uxOut = wx;
+                    uyOut = wy;
+                    lpOut = M_PROBE * (at(pBuf, 0) * at(vBuf, 8) - at(pBuf, 8) * at(vBuf, 0));
+                    lOut = mJup * (at(jpBuf, 0) * at(jvBuf, 8) - at(jpBuf, 8) * at(jvBuf, 0))
+                            + lpOut;
+                    break;
+                }
+            }
+            if (inside == 0 || steps >= 200000) {
+                worldDestroy.invokeExact(world);
+                throw new IllegalStateException("no second fence crossing");
+            }
+
+            // ---- 6. read-back: what the encounter did ---------------------------
+            MemorySegment ecc = arena.allocate(VEC3);
+            if ((int) eccentricityVector.invokeExact(rxIn, ryIn, 0.0, uxIn, uyIn, 0.0,
+                    MU_JUPITER, ecc) != 0) {
+                worldDestroy.invokeExact(world);
+                throw new IllegalStateException("eccentricity vector");
+            }
+            double turnMeasured = Math.acos((uxIn * uxOut + uyIn * uyOut) / (vrelIn * vrelOut));
+            System.out.printf("steps %d  r_min %.4e m (aim %.1e m)%n", steps, rMin, R_PERI);
+            System.out.printf("v_rel %.2f -> %.2f  v_inf %.2f -> %.2f m/s%n",
+                    vrelIn, vrelOut,
+                    Math.sqrt(vrelIn * vrelIn - 2.0 * MU_JUPITER / R_FENCE),
+                    Math.sqrt(vrelOut * vrelOut - 2.0 * MU_JUPITER / R_FENCE));
+            System.out.printf("turn %.4f deg (fence %.4f, infinity %.4f)%n",
+                    turnMeasured * 180.0 / PI,
+                    (turn - 2.0 * left) * 180.0 / PI, turn * 180.0 / PI);
+            System.out.printf("ecc %.6f  speed_sun %.2f -> %.2f  gain %.2f m/s (fence %.2f)%n",
+                    Math.sqrt(at(ecc, 0) * at(ecc, 0) + at(ecc, 8) * at(ecc, 8)
+                            + at(ecc, 16) * at(ecc, 16)),
+                    speedIn, speedOut, speedOut - speedIn, fenceGain);
+
+            // ---- 7. conservation: the same two fences, one more time ------------
+            System.out.printf("L_probe %.4e -> %.4e  L_pair %.6e -> %.6e kg m^2/s%n",
+                    lpIn, lpOut, lIn, lOut);
+
+            worldDestroy.invokeExact(world);
+        }
+    }
+}"##;
+
 /// Jupiter gravity assist — a heliocentric flyby on `mps-cosmos`.
 ///
 /// Prose lives in `i18n/locales/*.ftl`; the code lives in the constants above so
@@ -531,8 +795,10 @@ pub fn JupiterTutorial() -> Element {
             div { class: "section-divider",
                 h2 { class: "section-heading", { t!("ju-s6-title") } }
                 p { class: "p-lead", { t!("ju-s6-p1") } }
-                div { class: "code-block",
-                    pre { code { { JU_RUN_C } } }
+                div { class: "code-lang-group",
+                    pre { "data-lang": "c", code { { JU_RUN_C } } }
+                    // No jni frame: cosmos_hohmann_departure_velocity has no MPSNative entry.
+                    pre { "data-lang": "ffm", code { { JU_RUN_FFM } } }
                 }
                 p { class: "p-muted", { t!("ju-s6-p2") } }
             }

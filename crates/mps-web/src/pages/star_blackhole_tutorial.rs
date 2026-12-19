@@ -87,6 +87,118 @@ int main(void) {
 
     printf("rs %.3f km, r0 %.1f km, v0 %.1f km/s\n", RS / 1e3, r0 / 1e3, v0 / 1e3);"##;
 
+const SB_WORLD_JNI: &str = r##"// StarBlackholeWorldJni.java -- the world half of the black-hole program. The
+// orbit loop that continues on this page is the same in Java: read the probe
+// with cosmosBodyTranslationOut / cosmosBodyLinvelOut, advance with
+// cosmosWorldStep, then cosmosWorldDestroy(world).
+package org.polaris2023.mps;
+
+import static org.polaris2023.mps.MPSNative.*;
+
+public final class StarBlackholeWorldJni {
+    public static void main(String[] args) {
+        System.load(args[0]);                        // libmps.so / mps.dll / libmps.dylib
+
+        final double G_C  = 6.67430e-11;
+        final double MSUN = 1.98847e30;
+        final double M_BH = 25.0 * MSUN;
+        final double C_C  = 299792458.0;
+        final double RS   = 2.0 * G_C * M_BH / (C_C * C_C);
+
+        // dt, solver iterations, ccd substeps, 2 = Yoshida4, verlet substeps, softening
+        long world = cosmosWorldCreate(0.5, 8, 0, 2, 1, 0.0);
+        if (world < 0) throw new IllegalStateException("world failed");
+
+        long hole = cosmosFixedBodyBuilder(0.0, 0.0, 0.0);
+        long bh = cosmosWorldInsertBodyAsGravitySource(world, hole, M_BH);
+        if (bh < 0) throw new IllegalStateException("hole failed");
+
+        // A test mass at 1000 rs: v = sqrt(GM / r) = 6 703.6 km/s, period 69.2 s.
+        double r0 = 1000.0 * RS;
+        double v0 = Math.sqrt(G_C * M_BH / r0);
+        long probe = cosmosWorldInsertBody(world,
+                cosmosSatelliteBuilder(1.0, r0, 0.0, 0.0, 0.0, v0, 0.0, 1000.0));
+        if (probe < 0) throw new IllegalStateException("probe failed");
+
+        System.out.printf("rs %.3f km, r0 %.1f km, v0 %.1f km/s%n",
+                RS / 1e3, r0 / 1e3, v0 / 1e3);
+    }
+}"##;
+
+const SB_WORLD_FFM: &str = r##"// StarBlackholeWorldFfm.java -- the same world half with no binding layer. The
+// orbit loop continues with cosmos_world_step, cosmos_body_translation_out and
+// cosmos_body_linvel_out, whose handles are already in hand.
+package org.polaris2023.mps;
+
+import java.lang.foreign.*;
+import java.lang.invoke.MethodHandle;
+import java.nio.file.Path;
+
+import static java.lang.foreign.ValueLayout.*;
+
+public final class StarBlackholeWorldFfm {
+    static final Linker LINKER = Linker.nativeLinker();
+    static final MemoryLayout BOOL = MemoryLayout.structLayout(JAVA_BYTE);   // struct Bool
+    static final double G_C  = 6.67430e-11;
+    static final double MSUN = 1.98847e30;
+    static final double M_BH = 25.0 * MSUN;
+    static final double C_C  = 299792458.0;
+    static final double RS   = 2.0 * G_C * M_BH / (C_C * C_C);
+
+    static MethodHandle fn(SymbolLookup lib, String name, FunctionDescriptor descriptor) {
+        return LINKER.downcallHandle(lib.find(name).orElseThrow(), descriptor);
+    }
+
+    public static void main(String[] args) throws Throwable {
+        String probeLib = args[0];                  // mps_ffm.dll / libmps_ffm.so
+        String worldLib = args[1];                  // the mps-jni cdylib: mps.dll / libmps.so
+
+        try (Arena arena = Arena.ofConfined()) {
+            SymbolLookup probe = SymbolLookup.libraryLookup(Path.of(probeLib), arena);
+            SymbolLookup lib   = SymbolLookup.libraryLookup(Path.of(worldLib), arena);
+
+            // Probe first: struct Bool is one byte, so a probe call returns a group
+            // layout and the handle takes the arena as its first argument.
+            MethodHandle supportsFfm = fn(probe, "abi_supports_ffm",
+                    FunctionDescriptor.of(BOOL));
+            if (((MemorySegment) supportsFfm.invokeExact((SegmentAllocator) arena)).get(JAVA_BYTE, 0L) == 0)
+                throw new IllegalStateException("cdylib reports no FFM surface");
+
+            MethodHandle worldCreate = fn(lib, "cosmos_world_create",
+                    FunctionDescriptor.of(ADDRESS, JAVA_DOUBLE, JAVA_INT, JAVA_INT,
+                            JAVA_INT, JAVA_INT, JAVA_DOUBLE));
+            MethodHandle fixedBodyBuilder = fn(lib, "cosmos_fixed_body_builder",
+                    FunctionDescriptor.of(ADDRESS, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE));
+            MethodHandle insertSource = fn(lib, "cosmos_world_insert_body_as_gravity_source",
+                    FunctionDescriptor.of(JAVA_LONG, ADDRESS, ADDRESS, JAVA_DOUBLE));
+            MethodHandle satelliteBuilder = fn(lib, "cosmos_satellite_builder",
+                    FunctionDescriptor.of(ADDRESS, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE,
+                            JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE));
+            MethodHandle insertBody = fn(lib, "cosmos_world_insert_body",
+                    FunctionDescriptor.of(JAVA_LONG, ADDRESS, ADDRESS));
+
+            // dt, solver iterations, ccd substeps, 2 = Yoshida4, verlet substeps, softening
+            MemorySegment world = (MemorySegment) worldCreate.invokeExact(0.5, 8, 0, 2, 1, 0.0);
+            if (world.address() == 0L) throw new IllegalStateException("world failed");
+
+            MemorySegment hole = (MemorySegment) fixedBodyBuilder.invokeExact(0.0, 0.0, 0.0);
+            long bh = (long) insertSource.invokeExact(world, hole, M_BH);
+            if (bh == 0L) throw new IllegalStateException("hole failed");   // uint64: 0 = failure
+
+            // A test mass at 1000 rs: v = sqrt(GM / r) = 6 703.6 km/s, period 69.2 s.
+            double r0 = 1000.0 * RS;
+            double v0 = Math.sqrt(G_C * M_BH / r0);
+            MemorySegment probeBuilder = (MemorySegment) satelliteBuilder.invokeExact(
+                    1.0, r0, 0.0, 0.0, 0.0, v0, 0.0, 1000.0);
+            long probeBody = (long) insertBody.invokeExact(world, probeBuilder);
+            if (probeBody == 0L) throw new IllegalStateException("probe failed");
+
+            System.out.printf("rs %.3f km, r0 %.1f km, v0 %.1f km/s%n",
+                    RS / 1e3, r0 / 1e3, v0 / 1e3);
+        }
+    }
+}"##;
+
 const SB_ORBIT_C: &str = r##"    // Two orbits at 1000 rs (Newtonian regime: v0 is 2.24 percent of c).
     for (int step = 1; step <= 400; step++) {
         if (cosmos_world_step(world, 0.5) < 0) { printf("step failed\n"); return 1; }
@@ -164,7 +276,11 @@ pub fn StarBlackholeTutorial() -> Element {
         div { class: "section-divider",
             h2 { class: "section-heading", { t!("sb-s6-title") } }
             p { { t!("sb-s6-p1") } }
-            pre { code { { SB_WORLD_C } } }
+            div { class: "code-lang-group",
+                pre { "data-lang": "c", code { { SB_WORLD_C } } }
+                pre { "data-lang": "jni", code { { SB_WORLD_JNI } } }
+                pre { "data-lang": "ffm", code { { SB_WORLD_FFM } } }
+            }
             p { class: "p-muted", { t!("sb-s6-p2") } }
             pre { code { { SB_ORBIT_C } } }
             p { class: "p-muted", { t!("sb-s6-p3") } }

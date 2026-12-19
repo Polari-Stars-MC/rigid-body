@@ -271,6 +271,248 @@ public static void main(String[] args) {
     }
 }"##;
 
+const TD_ALL_FFM: &str = r##"// TornadoFfm.java -- the same vortex scene through java.lang.foreign: forty
+// boxes, an 800-grain bed, one source, 900 frames.
+package org.polaris2023.mps;
+
+import java.lang.foreign.Arena;
+import java.lang.foreign.FunctionDescriptor;
+import java.lang.foreign.Linker;
+import java.lang.foreign.MemoryLayout;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.SymbolLookup;
+import java.lang.invoke.MethodHandle;
+import java.nio.file.Path;
+
+import static java.lang.foreign.ValueLayout.*;
+
+public final class TornadoFfm {
+    private static final Linker LINKER = Linker.nativeLinker();
+
+    private static final MemoryLayout VEC3 = MemoryLayout.structLayout(C_DOUBLE, C_DOUBLE, C_DOUBLE);
+    private static final MemoryLayout QUAT = MemoryLayout.structLayout(C_DOUBLE, C_DOUBLE, C_DOUBLE, C_DOUBLE);
+    private static final MemoryLayout BOOL = MemoryLayout.structLayout(JAVA_BYTE);
+    // struct Obb { Vec3 center; Vec3 half_extents; Quat rotation; }
+    private static final MemoryLayout OBB  = MemoryLayout.structLayout(VEC3, VEC3, QUAT);
+    // struct CollisionEventRecord: Bool started, handle, handle, Bool sensor, Bool removed.
+    private static final MemoryLayout EVENT = MemoryLayout.structLayout(
+            JAVA_BYTE, MemoryLayout.paddingLayout(7),
+            JAVA_LONG, JAVA_LONG,
+            JAVA_BYTE, JAVA_BYTE,
+            MemoryLayout.paddingLayout(6));
+
+    private static MethodHandle down(SymbolLookup lib, String name, FunctionDescriptor fd) {
+        return LINKER.downcallHandle(lib.find(name).orElseThrow(
+                () -> new IllegalStateException("missing export: " + name)), fd);
+    }
+
+    private static MemorySegment vec(Arena arena, double x, double y, double z) {
+        MemorySegment v = arena.allocate(VEC3);
+        v.set(C_DOUBLE, 0, x);
+        v.set(C_DOUBLE, 8, y);
+        v.set(C_DOUBLE, 16, z);
+        return v;
+    }
+
+    private static MemorySegment obb(Arena arena,
+                                     double cx, double cy, double cz,
+                                     double hx, double hy, double hz) {
+        MemorySegment o = arena.allocate(OBB);
+        o.set(C_DOUBLE, 0, cx);
+        o.set(C_DOUBLE, 8, cy);
+        o.set(C_DOUBLE, 16, cz);
+        o.set(C_DOUBLE, 24, hx);
+        o.set(C_DOUBLE, 32, hy);
+        o.set(C_DOUBLE, 40, hz);
+        o.set(C_DOUBLE, 48, 0.0);   // Quat.i
+        o.set(C_DOUBLE, 56, 0.0);   // Quat.j
+        o.set(C_DOUBLE, 64, 0.0);   // Quat.k
+        o.set(C_DOUBLE, 72, 1.0);   // Quat.w
+        return o;
+    }
+
+    public static void main(String[] args) throws Throwable {
+        try (Arena arena = Arena.ofConfined()) {
+            SymbolLookup probe = SymbolLookup.libraryLookup(Path.of(args[0]), arena);  // mps_ffm
+            MethodHandle supports = down(probe, "abi_supports_ffm", FunctionDescriptor.of(BOOL));
+            if (((MemorySegment) supports.invokeExact((SegmentAllocator) arena)).get(JAVA_BYTE, 0) == 0)
+                throw new IllegalStateException("cdylib reports no FFM surface");
+
+            SymbolLookup lib = SymbolLookup.libraryLookup(Path.of(args[1]), arena);    // libmps
+            MethodHandle worldCreate  = down(lib, "world_create", FunctionDescriptor.of(ADDRESS, VEC3));
+            MethodHandle worldStep    = down(lib, "world_step", FunctionDescriptor.ofVoid(ADDRESS, C_DOUBLE));
+            MethodHandle worldDestroy = down(lib, "world_destroy", FunctionDescriptor.ofVoid(ADDRESS));
+
+            MethodHandle bodyCreate  = down(lib, "rigid_body_builder_create",
+                    FunctionDescriptor.of(ADDRESS, JAVA_INT));
+            MethodHandle bodyMove    = down(lib, "rigid_body_builder_set_translation",
+                    FunctionDescriptor.ofVoid(ADDRESS, VEC3));
+            MethodHandle bodyBuild   = down(lib, "rigid_body_builder_build",
+                    FunctionDescriptor.of(ADDRESS, ADDRESS));
+            MethodHandle bodyInsert  = down(lib, "world_insert_rigid_body",
+                    FunctionDescriptor.of(JAVA_LONG, ADDRESS, ADDRESS));
+            MethodHandle obbCreate   = down(lib, "collider_builder_create_obb",
+                    FunctionDescriptor.of(ADDRESS, OBB));
+            MethodHandle setEvents   = down(lib, "collider_builder_set_active_events",
+                    FunctionDescriptor.ofVoid(ADDRESS, JAVA_INT));
+            MethodHandle colliderBuild = down(lib, "collider_builder_build",
+                    FunctionDescriptor.of(ADDRESS, ADDRESS));
+            MethodHandle colliderInsert = down(lib, "world_insert_collider_with_parent",
+                    FunctionDescriptor.of(JAVA_LONG, ADDRESS, ADDRESS, JAVA_LONG));
+            MethodHandle readPose = down(lib, "rigid_body_get_translation_out",
+                    FunctionDescriptor.ofVoid(ADDRESS, JAVA_LONG, ADDRESS));
+            MethodHandle readVel = down(lib, "rigid_body_get_linvel_out",
+                    FunctionDescriptor.ofVoid(ADDRESS, JAVA_LONG, ADDRESS));
+
+            MethodHandle granularCreate = down(lib, "granular_create",
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, VEC3,
+                            C_DOUBLE, C_DOUBLE, C_DOUBLE, C_DOUBLE, C_DOUBLE));
+            MethodHandle granularAdd = down(lib, "granular_add_particle",
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT,
+                            C_DOUBLE, C_DOUBLE, C_DOUBLE,
+                            C_DOUBLE, C_DOUBLE, C_DOUBLE,
+                            C_DOUBLE, C_DOUBLE));
+            MethodHandle granularEnable = down(lib, "granular_enable_collision",
+                    FunctionDescriptor.of(BOOL, ADDRESS, JAVA_INT, C_DOUBLE, BOOL));
+            MethodHandle grainCount = down(lib, "granular_particle_count",
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT));
+
+            MethodHandle tornado = down(lib, "disaster_add_tornado",
+                    FunctionDescriptor.of(JAVA_BYTE, ADDRESS, VEC3, C_DOUBLE, C_DOUBLE,
+                            C_DOUBLE, VEC3, C_DOUBLE, C_DOUBLE, ADDRESS));
+            MethodHandle advance = down(lib, "disaster_advance",
+                    FunctionDescriptor.of(JAVA_BYTE, ADDRESS, C_DOUBLE));
+            MethodHandle apply = down(lib, "disaster_apply_forces",
+                    FunctionDescriptor.of(JAVA_BYTE, ADDRESS,
+                            C_DOUBLE, C_DOUBLE, C_DOUBLE, C_DOUBLE,
+                            BOOL, ADDRESS, ADDRESS));
+            MethodHandle sampleWind = down(lib, "disaster_sample_wind",
+                    FunctionDescriptor.of(JAVA_BYTE, ADDRESS, VEC3, ADDRESS));
+            MethodHandle remove = down(lib, "disaster_remove",
+                    FunctionDescriptor.of(JAVA_BYTE, ADDRESS, JAVA_INT));
+
+            // The event ring is created once, then drained as raw 32-byte records:
+            // no struct return, just a byte buffer and two offsets.
+            MethodHandle initRing = down(lib, "world_init_collision_event_ring",
+                    FunctionDescriptor.of(BOOL, ADDRESS, JAVA_INT));
+            MethodHandle drainRing = down(lib, "world_drain_collision_event_ring",
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, JAVA_INT));
+
+            MemorySegment world = (MemorySegment) worldCreate.invokeExact(vec(arena, 0.0, -9.81, 0.0));
+            if (world.address() == 0L) throw new IllegalStateException("world_create refused");
+            try {
+                // 1. Ground: 300 x 300 m, top face at y = 0.
+                long ground = (long) bodyInsert.invokeExact(world,
+                        (MemorySegment) bodyBuild.invokeExact(
+                                (MemorySegment) bodyCreate.invokeExact(1)));   // BodyStatus_Fixed
+                colliderInsert.invokeExact(world,
+                        (MemorySegment) colliderBuild.invokeExact(
+                                (MemorySegment) obbCreate.invokeExact(
+                                        obb(arena, 0, -0.5, 0, 150, 0.5, 150))),
+                        ground);
+
+                // 2. Forty boxes on five rings, each collider carrying COLLISION_EVENTS.
+                double[] ring = { 15.0, 30.0, 60.0, 90.0, 150.0 };
+                long[] debris = new long[40];
+                for (int i = 0; i < 40; i++) {
+                    double r = ring[i / 8];
+                    double a = (i % 8) * Math.PI / 4.0;
+                    MemorySegment builder = (MemorySegment) bodyCreate.invokeExact(0);
+                    bodyMove.invokeExact(builder, vec(arena, r * Math.cos(a), 0.3, r * Math.sin(a)));
+                    long body = (long) bodyInsert.invokeExact(world,
+                            (MemorySegment) bodyBuild.invokeExact(builder));
+                    MemorySegment collider = (MemorySegment) obbCreate.invokeExact(
+                            obb(arena, 0, 0, 0, 0.3, 0.3, 0.3));
+                    setEvents.invokeExact(collider, 1);              // ActiveEvents::COLLISION_EVENTS
+                    colliderInsert.invokeExact(world,
+                            (MemorySegment) colliderBuild.invokeExact(collider), body);
+                    debris[i] = body;
+                }
+
+                // 3. The granular bed, then its proxy coupling.
+                int bed = (int) granularCreate.invokeExact(world, vec(arena, 0, -9.81, 0),
+                        0.05, 900.0, 0.6, 0.65, 0.35);
+                if (bed < 0) throw new IllegalStateException("granularCreate");
+                for (int ix = 0; ix < 20; ix++)
+                    for (int iz = 0; iz < 20; iz++)
+                        for (int iy = 0; iy < 2; iy++)
+                            if ((int) granularAdd.invokeExact(world, bed,
+                                    40.0 - 1.045 + ix * 0.11, 0.05 + iy * 0.11, -1.045 + iz * 0.11,
+                                    0.0, 0.0, 0.0,               // at rest
+                                    0.002,                       // mass (kg)
+                                    0.05) < 0)                   // radius (m)
+                                throw new IllegalStateException("grain");
+
+                MemorySegment on = arena.allocate(BOOL);
+                on.set(JAVA_BYTE, 0, (byte) 1);
+                if (((MemorySegment) granularEnable.invokeExact(arena, world, bed, 0.05, on))
+                        .get(JAVA_BYTE, 0) == 0)
+                    throw new IllegalStateException("coupling");
+
+                // 4. The tornado, base 750 m down so the debris sits on the updraft peak.
+                MemorySegment outId = arena.allocate(4);
+                if ((byte) tornado.invokeExact(world, vec(arena, 0, -750, 0), 80.0, 60.0, 1_500.0,
+                        vec(arena, 4.0, 0, 0), 1.0, 0.35, outId) != 0)
+                    throw new IllegalStateException("tornado");
+                int tornadoId = outId.get(JAVA_INT, 0);
+
+                // 5. The frame: advance, apply, step, count the contacts.
+                if (((MemorySegment) initRing.invokeExact(arena, world, 4_096)).get(JAVA_BYTE, 0) == 0)
+                    throw new IllegalStateException("ring");
+                MemorySegment events = arena.allocate(EVENT.byteSize() * 1_024, 8);
+                MemorySegment bodies = arena.allocate(4);
+                MemorySegment hail   = arena.allocate(4);
+                MemorySegment wind   = arena.allocate(VEC3);
+                MemorySegment pose   = arena.allocate(VEC3);
+                MemorySegment vel    = arena.allocate(VEC3);
+                MemorySegment wake   = arena.allocate(BOOL);
+                wake.set(JAVA_BYTE, 0, (byte) 1);
+                double dt = 1.0 / 60.0;
+                long impacts = 0;
+
+                for (int f = 0; f < 900; f++) {
+                    if ((byte) advance.invokeExact(world, dt) != 0)
+                        throw new IllegalStateException("advance");
+                    if ((byte) apply.invokeExact(world, 1.225, 1.0, 0.36, dt, wake,
+                            bodies, hail) != 0)
+                        throw new IllegalStateException("apply");
+                    worldStep.invokeExact(world, dt);
+
+                    int n = (int) drainRing.invokeExact(world, events, 1_024);
+                    for (int i = 0; i < n; i++)
+                        if (events.get(JAVA_BYTE, i * 32L) != 0              // started
+                                && events.get(JAVA_BYTE, i * 32L + 24) == 0) // not a sensor
+                            impacts++;
+
+                    if (f % 60 == 0) {
+                        readPose.invokeExact(world, debris[0], pose);
+                        readVel.invokeExact(world, debris[0], vel);
+                        if ((byte) sampleWind.invokeExact(world, vec(arena, 60, 0, 0), wind) != 0)
+                            throw new IllegalStateException("wind");
+                        System.out.printf("t=%5.1f s bodies=%4d hail=%d impacts=%5d "
+                                        + "box0 y=%7.2f vy=%6.2f wind=%5.1f m/s grains=%d%n",
+                                f * dt,
+                                bodies.get(JAVA_INT, 0),
+                                hail.get(JAVA_INT, 0),
+                                impacts,
+                                pose.get(C_DOUBLE, 8),
+                                vel.get(C_DOUBLE, 8),
+                                Math.hypot(wind.get(C_DOUBLE, 0) - 4.0, wind.get(C_DOUBLE, 16)),
+                                (int) grainCount.invokeExact(world, bed));
+                    }
+                }
+
+                // 6. Tear down: the source by its id, then the world.
+                if ((byte) remove.invokeExact(world, tornadoId) != 0)
+                    throw new IllegalStateException("remove");
+                System.out.printf("total debris impacts: %d%n", impacts);
+            } finally {
+                worldDestroy.invokeExact(world);
+            }
+        }
+    }
+}"##;
+
 /// Tornado tutorial — a debris field and a granular bed under one Rankine
 /// vortex, with the measured profile and the contacts it throws.
 ///
@@ -394,8 +636,11 @@ pub fn TornadoTutorial() -> Element {
         div { class: "section-divider",
             h2 { class: "section-heading", { t!("td-s6-title") } }
             p { class: "p-lead", { t!("td-s6-p1") } }
-            div { class: "code-block",
-                pre { code { { TD_ALL } } }
+            // No C frame: this program is already the JNI host, so the original
+            // stays in the jni frame and only the FFM variant is added.
+            div { class: "code-lang-group",
+                pre { "data-lang": "jni", code { { TD_ALL } } }
+                pre { "data-lang": "ffm", code { { TD_ALL_FFM } } }
             }
             p { class: "p-muted", { t!("td-s6-p2") } }
         }

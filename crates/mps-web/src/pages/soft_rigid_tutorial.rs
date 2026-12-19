@@ -1,0 +1,754 @@
+use dioxus::prelude::*;
+use dioxus_i18n::t;
+
+// The snippets stay in module-level constants: a literal inside `rsx!` is parsed
+// as a format string, so a brace in C or Java would start an interpolation.
+// Every C name below is declared in the generated `rigid_body.h`; every JNI
+// name is a published method of `MPSNative`, verified in `crates/mps-jni`.
+
+const SR_S1_C: &str = r##"// No special soft-rigid equation: every free particle gets one dynamic
+// RigidBody plus a Ball collider, and the world solves ordinary contacts.
+struct Bool on = soft_body_enable_collision(world, ball, 0.06, Bool_TRUE);
+if (!on._0) {
+    fprintf(stderr, "enable collision: %u\n", last_error_code());
+    return 1;
+}
+
+// The radius is the stand-off: a proxy centre stays one radius outside a
+// rigid surface. Pinned particles get no proxy, so they never collide.
+(void)soft_body_enable_collision(world, ball, 0.06, Bool_FALSE);
+
+// Add particles first, then enable again. Re-enabling tears the old proxy
+// set down and rebuilds one proxy per free particle; that is the documented
+// way to re-sync after a topology edit.
+struct Bool resync = soft_body_enable_collision(world, sheet, 0.05, Bool_TRUE);
+if (!resync._0) return 1;
+
+// Same-body proxies exclude each other through collision groups; other soft
+// bodies and group-0 rigid colliders still hit them.
+"##;
+
+const SR_S2_C: &str = r##"// box() is the helper from section 5: body plus a local OBB collider.
+// Three dynamic boxes at 0.5 kg each, and a soft ball of seven particles at
+// 0.02 kg each: 0.14 kg total, but each contact sees only one 0.02 kg proxy.
+RigidBodyHandleRaw lower  = box(world, 0.2, 0.5);
+RigidBodyHandleRaw middle = box(world, 0.6, 0.5);
+RigidBodyHandleRaw upper  = box(world, 1.0, 0.5);
+
+if (!soft_body_enable_collision(world, ball, 0.06, Bool_TRUE)._0) return 1;
+
+// Per-particle contact reaction: the sum of total_impulse over every active
+// pair touching that particle's proxy. Null outputs and capacity 0 size it.
+uint32_t n = soft_body_read_contact_force(world, ball, NULL, NULL, NULL, 0);
+double fx[7] = {0}, fy[7] = {0}, fz[7] = {0};
+if (n == 7) soft_body_read_contact_force(world, ball, fx, fy, fz, 7);
+
+struct Vec3 before, after;
+rigid_body_get_translation_out(world, upper, &before);
+for (int frame = 0; frame < 300; frame++) world_step(world, 1.0 / 60.0);
+rigid_body_get_translation_out(world, upper, &after);
+
+// A moved box proves the contact is two-way; the value is the exchange of
+// one step, not a calibrated force.
+printf("top box y: %.3f -> %.3f, ball contact fy: %.3f\n",
+       before.y, after.y, fy[0]);
+"##;
+
+const SR_S3_C: &str = r##"// A fixed sphere is a parentless collider: it stays where it was built.
+struct Sphere sphere = { {1.6, 0.6, 0.0}, 0.5 };
+world_insert_collider(world,
+    collider_builder_build(collider_builder_create_sphere(sphere)));
+
+// The sheet is an 8 x 8 grid of distance constraints with four pinned
+// corners, built first; collision is enabled once, after every particle.
+if (!soft_body_enable_collision(world, sheet, 0.05, Bool_TRUE)._0) return 1;
+
+struct Vec3 pos[64];
+uint32_t n = soft_body_read_particles(world, sheet, pos, NULL, 64);
+double low = 1.0e9;
+for (uint32_t i = 0; i < n; i++)
+    if (pos[i].y < low) low = pos[i].y;
+
+// The sphere top is 0.6 + 0.5; the sheet's centreline stops about one proxy
+// radius above it. That offset is the radius, not solver penetration.
+printf("lowest sheet particle y = %.3f, sphere top = %.3f\n", low, 1.1);
+"##;
+
+const SR_S4_C: &str = r##"// Two iteration counts, two jobs.
+// 1) The soft body's own XPBD solve: its distance and volume constraints.
+if (!soft_body_configure_solver(world, sheet, 1, 8, 1.0e-4)._0) return 1;
+
+// 2) The rigid contact solver: proxy balls against boxes, floor and sphere.
+// The entry rejects 0 and anything above 255.
+if (!world_set_integration_parameters(world, 1.0 / 60.0, 8, 0)._0) return 1;
+
+// Extra soft projection passes after the solve, capped at 4. This is not a
+// smaller dt: the frame is still integrated once.
+if (soft_body_set_substeps(world, sheet, 2) == 0) return 1;
+
+// Contact stiffness has no entry here: the stiffness values in the soft API
+// are the XPBD compliance of self/cross collision and cohesion, all soft-soft.
+// For a proxy-to-rigid contact choose the mass ratio and the proxy radius,
+// then let the world solver iterations decide how tightly it converges.
+"##;
+
+const SR_MAIN_C: &str = r##"// soft_rigid.c -- the complete scene; compile with the generated header.
+#include "rigid_body.h"
+#include <stdint.h>
+#include <stdio.h>
+
+static RigidBodyHandleRaw add_box(struct WorldHandle *world, double y, double mass) {
+    struct RigidBodyBuilderHandle *rb = rigid_body_builder_create(BodyStatus_Dynamic);
+    rigid_body_builder_set_translation(rb, (struct Vec3){0.0, y, 0.0});
+    rigid_body_builder_set_additional_mass(rb, mass);
+    RigidBodyHandleRaw body = world_insert_rigid_body(world, rigid_body_builder_build(rb));
+
+    // The collider is local to the body: centre 0, half extents 0.4 x 0.2 x 0.4.
+    struct Obb shape = { {0.0, 0.0, 0.0}, {0.4, 0.2, 0.4}, {0.0, 0.0, 0.0, 1.0} };
+    struct ColliderBuilderHandle *cb = collider_builder_create_obb(shape);
+    collider_builder_set_friction(cb, 0.8);
+    world_insert_collider_with_parent(world, collider_builder_build(cb), body);
+    return body;
+}
+
+static uint32_t add_ball(struct WorldHandle *world) {
+    // A seven-particle octahedron: centre, six axis points, eight tetrahedra.
+    struct Vec3 p[7] = {
+        {0.0, 2.2, 0.0}, {0.35, 2.2, 0.0}, {-0.35, 2.2, 0.0},
+        {0.0, 2.55, 0.0}, {0.0, 1.85, 0.0}, {0.0, 2.2, 0.35}, {0.0, 2.2, -0.35}
+    };
+    uint32_t t[8][4] = {
+        {0, 1, 3, 5}, {0, 3, 2, 5}, {0, 2, 4, 5}, {0, 4, 1, 5},
+        {0, 1, 3, 6}, {0, 3, 2, 6}, {0, 2, 4, 6}, {0, 4, 1, 6}
+    };
+    uint32_t id = soft_body_build_tetra_mesh(world, (struct Vec3){0.0, -9.81, 0.0},
+                                             p, 7, &t[0][0], 8, 0.02, 1.0e-4, 8);
+    if (id == UINT32_MAX) {
+        fprintf(stderr, "ball: %u\n", last_error_code());
+        return id;
+    }
+    if (!soft_body_set_damping(world, id, 0.02)._0) return UINT32_MAX;
+    return id;
+}
+
+static uint32_t add_sheet(struct WorldHandle *world) {
+    uint32_t id = soft_body_create(world, (struct Vec3){0.0, -9.81, 0.0});
+    if (id == UINT32_MAX) return id;
+    if (!soft_body_configure_solver(world, id, 1, 8, 1.0e-4)._0) return UINT32_MAX;
+
+    const int N = 8;
+    const double spacing = 0.18, y0 = 1.5;
+    const double x0 = 1.6 - 3.5 * spacing, z0 = -3.5 * spacing;
+    for (int row = 0; row < N; row++)
+        for (int col = 0; col < N; col++) {
+            // Pin the four corners above the sphere so the sheet drapes.
+            int pinned = (row == 0 || row == N - 1) && (col == 0 || col == N - 1);
+            struct Bool pin_flag;
+            pin_flag._0 = pinned ? 1 : 0;
+            if (soft_body_add_particle(world, id, x0 + col * spacing, y0,
+                                       z0 + row * spacing, 0.01, pin_flag) == UINT32_MAX)
+                return UINT32_MAX;
+        }
+
+    for (int row = 0; row < N; row++)
+        for (int col = 0; col < N; col++) {
+            int i = row * N + col;
+            if (col + 1 < N && !soft_body_add_distance_constraint(world, id, i, i + 1, 0.0)._0)
+                return UINT32_MAX;
+            if (row + 1 < N && !soft_body_add_distance_constraint(world, id, i, i + N, 0.0)._0)
+                return UINT32_MAX;
+            if (row + 1 < N && col + 1 < N && !soft_body_add_bending(world, id, i, i + N + 1)._0)
+                return UINT32_MAX;
+        }
+    if (!soft_body_set_damping(world, id, 0.02)._0) return UINT32_MAX;
+    return id;
+}
+
+int main(void) {
+    struct WorldHandle *world = world_create((struct Vec3){0.0, -9.81, 0.0});
+    if (!world) return 1;
+    if (!world_set_integration_parameters(world, 1.0 / 60.0, 8, 0)._0) return 1;
+
+    // Floor: a fixed half-space with its normal up.
+    world_insert_collider(world,
+        collider_builder_build(collider_builder_create_halfspace((struct Vec3){0.0, 1.0, 0.0})));
+
+    add_box(world, 0.2, 0.5);
+    add_box(world, 0.6, 0.5);
+    RigidBodyHandleRaw upper = add_box(world, 1.0, 0.5);
+
+    // Fixed sphere, then the soft ball above the stack and the sheet above it.
+    struct Sphere sphere = { {1.6, 0.6, 0.0}, 0.5 };
+    world_insert_collider(world,
+        collider_builder_build(collider_builder_create_sphere(sphere)));
+
+    uint32_t ball = add_ball(world);
+    uint32_t sheet = add_sheet(world);
+    if (ball == UINT32_MAX || sheet == UINT32_MAX) {
+        fprintf(stderr, "soft body build failed: %u\n", last_error_code());
+        world_destroy(world);
+        return 1;
+    }
+
+    // Enable collision after every particle exists; adding particles later does
+    // not rebuild the proxies.
+    if (!soft_body_enable_collision(world, ball, 0.06, Bool_TRUE)._0 ||
+        !soft_body_enable_collision(world, sheet, 0.05, Bool_TRUE)._0) {
+        fprintf(stderr, "enable collision: %u\n", last_error_code());
+        world_destroy(world);
+        return 1;
+    }
+
+    for (int frame = 0; frame < 300; frame++) {
+        world_step(world, 1.0 / 60.0);
+        if (last_error_code() != 0) {
+            fprintf(stderr, "step %d: %u\n", frame, last_error_code());
+            break;
+        }
+    }
+
+    struct Vec3 top;
+    rigid_body_get_translation_out(world, upper, &top);
+
+    double fx[7] = {0}, fy[7] = {0}, fz[7] = {0};
+    uint32_t contacts = soft_body_read_contact_force(world, ball, fx, fy, fz, 7);
+
+    struct Vec3 sheet_pos[64];
+    uint32_t n = soft_body_read_particles(world, sheet, sheet_pos, NULL, 64);
+    double low = 1.0e9;
+    for (uint32_t i = 0; i < n; i++)
+        if (sheet_pos[i].y < low) low = sheet_pos[i].y;
+
+    printf("top box y = %.3f m\n", top.y);
+    printf("ball contact particles = %u, fy sum = %.3f\n",
+           contacts, fy[0] + fy[1] + fy[2] + fy[3] + fy[4] + fy[5] + fy[6]);
+    printf("lowest sheet particle y = %.3f m (sphere top 1.100 m)\n", low);
+
+    world_destroy(world);
+    return 0;
+}
+"##;
+
+const SR_MAIN_JNI: &str = r##"// SoftRigid.java -- the same scene through the published MPSNative methods.
+package org.polaris2023.mps;
+
+import java.lang.foreign.Arena;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+
+import static org.polaris2023.mps.MPSNative.*;
+
+public final class SoftRigid {
+    private static final int DYNAMIC = 0;      // BodyStatus_Dynamic
+
+    public static void main(String[] args) {
+        System.load(args[0]);
+        long world = worldCreate(0, -9.81, 0);
+        try (Arena arena = Arena.ofConfined()) {
+            if (!worldSetIntegrationParameters(world, 1.0 / 60.0, 8, 0))
+                fail("integration");
+
+            // Floor: a parentless fixed half-space.
+            worldInsertCollider(world,
+                    colliderBuilderBuild(colliderBuilderCreateHalfSpace(0, 1, 0)));
+
+            box(world, 0.2, 0.5);
+            box(world, 0.6, 0.5);
+            long upper = box(world, 1.0, 0.5);
+
+            // Fixed sphere, then the soft ball and the sheet.
+            worldInsertCollider(world,
+                    colliderBuilderBuild(colliderBuilderCreateSphere(1.6, 0.6, 0, 0.5)));
+
+            long ball = ball(world, arena);
+            long sheet = sheet(world);
+
+            // Enable after every particle exists: adding particles later does
+            // not rebuild the proxies.
+            if (!softBodyEnableCollision(world, (int) ball, 0.06, 1))
+                fail("ball collision");
+            if (!softBodyEnableCollision(world, (int) sheet, 0.05, 1))
+                fail("sheet collision");
+
+            for (int frame = 0; frame < 300; frame++) {
+                worldStep(world, 1.0 / 60.0);
+                if (abiLastErrorCode() != 0) fail("step " + frame);
+            }
+
+            MemorySegment top = arena.allocate(24);       // Vec3
+            rigidBodyGetTranslationOut(world, upper, top.address());
+
+            int n = softBodyReadParticles(world, (int) ball, 0L, 0L, 0);
+            MemorySegment fx = arena.allocate(8L * n, 8);
+            MemorySegment fy = arena.allocate(8L * n, 8);
+            MemorySegment fz = arena.allocate(8L * n, 8);
+            int contacts = softBodyReadContactForce(world, (int) ball,
+                    fx.address(), fy.address(), fz.address(), n);
+
+            int sn = softBodyReadParticles(world, (int) sheet, 0L, 0L, 0);
+            MemorySegment sp = arena.allocate(24L * sn, 8);
+            softBodyReadParticles(world, (int) sheet, sp.address(), 0L, sn);
+            double low = 1.0e9;
+            for (int i = 0; i < sn; i++) {
+                double y = sp.get(ValueLayout.JAVA_DOUBLE, 24L * i + 8);
+                if (y < low) low = y;
+            }
+
+            double fySum = 0;
+            for (int i = 0; i < contacts; i++)
+                fySum += fy.get(ValueLayout.JAVA_DOUBLE, 8L * i);
+
+            System.out.printf("top box y = %.3f m%n", top.get(ValueLayout.JAVA_DOUBLE, 8));
+            System.out.printf("ball contact particles = %d, fy sum = %.3f%n", contacts, fySum);
+            System.out.printf("lowest sheet particle y = %.3f m (sphere top 1.100 m)%n", low);
+        } finally {
+            worldDestroy(world);
+        }
+    }
+
+    private static long box(long world, double y, double mass) {
+        long builder = rigidBodyBuilderCreate(DYNAMIC);
+        rigidBodyBuilderSetTranslation(builder, 0, y, 0);
+        rigidBodyBuilderSetAdditionalMass(builder, mass);
+        long body = worldInsertRigidBody(world, rigidBodyBuilderBuild(builder));
+
+        long cb = colliderBuilderCreateObb(0, 0, 0, 0.4, 0.2, 0.4, 0, 0, 0, 1);
+        colliderBuilderSetFriction(cb, 0.8);
+        worldInsertColliderWithParent(world, colliderBuilderBuild(cb), body);
+        return body;
+    }
+
+    private static long ball(long world, Arena arena) {
+        // Centre plus six axis points, then the eight faces closed on the centre.
+        final double[][] p = {
+                {0, 2.2, 0}, {0.35, 2.2, 0}, {-0.35, 2.2, 0},
+                {0, 2.55, 0}, {0, 1.85, 0}, {0, 2.2, 0.35}, {0, 2.2, -0.35}
+        };
+        final int[][] tets = {
+                {0, 1, 3, 5}, {0, 3, 2, 5}, {0, 2, 4, 5}, {0, 4, 1, 5},
+                {0, 1, 3, 6}, {0, 3, 2, 6}, {0, 2, 4, 6}, {0, 4, 1, 6}
+        };
+
+        MemorySegment pos = arena.allocate(24L * p.length, 8);
+        for (int i = 0; i < p.length; i++) {
+            pos.set(ValueLayout.JAVA_DOUBLE, 24L * i, p[i][0]);
+            pos.set(ValueLayout.JAVA_DOUBLE, 24L * i + 8, p[i][1]);
+            pos.set(ValueLayout.JAVA_DOUBLE, 24L * i + 16, p[i][2]);
+        }
+
+        MemorySegment t = arena.allocate(16L * tets.length, 4);
+        int k = 0;
+        for (int[] tet : tets)
+            for (int i : tet)
+                t.set(ValueLayout.JAVA_INT, 4L * k++, i);
+
+        long id = softBodyBuildTetraMesh(world, 0, -9.81, 0,
+                pos.address(), p.length, t.address(), tets.length, 0.02, 1.0e-4, 8);
+        if (id < 0) fail("ball");
+        if (!softBodySetDamping(world, (int) id, 0.02)) fail("ball damping");
+        return id;
+    }
+
+    private static long sheet(long world) {
+        long created = softBodyCreate(world, 0, -9.81, 0);
+        if (created < 0) fail("sheet");
+        int id = (int) created;
+        if (!softBodyConfigureSolver(world, id, 1, 8, 1.0e-4)) fail("sheet solver");
+
+        final int N = 8;
+        final double spacing = 0.18, y0 = 1.5;
+        final double x0 = 1.6 - 3.5 * spacing, z0 = -3.5 * spacing;
+        for (int row = 0; row < N; row++)
+            for (int col = 0; col < N; col++) {
+                boolean pinned = (row == 0 || row == N - 1) && (col == 0 || col == N - 1);
+                long particle = softBodyAddParticle(world, id,
+                        x0 + col * spacing, y0, z0 + row * spacing, 0.01, pinned ? 1 : 0);
+                if (particle < 0) fail("sheet particle");
+            }
+
+        for (int row = 0; row < N; row++)
+            for (int col = 0; col < N; col++) {
+                int i = row * N + col;
+                if (col + 1 < N && !softBodyAddDistanceConstraint(world, id, i, i + 1, 0.0))
+                    fail("sheet right edge");
+                if (row + 1 < N && !softBodyAddDistanceConstraint(world, id, i, i + N, 0.0))
+                    fail("sheet down edge");
+                if (row + 1 < N && col + 1 < N && !softBodyAddBending(world, id, i, i + N + 1))
+                    fail("sheet bend");
+            }
+
+        if (!softBodySetDamping(world, id, 0.02)) fail("sheet damping");
+        return created;
+    }
+
+    private static void fail(String what) {
+        throw new IllegalStateException(what + ": " + abiLastErrorCode());
+    }
+}
+"##;
+
+const SR_MAIN_FFM: &str = r##"// SoftRigidFfm.java -- the same scene over the C ABI with java.lang.foreign.
+import java.lang.foreign.Arena;
+import java.lang.foreign.FunctionDescriptor;
+import java.lang.foreign.Linker;
+import java.lang.foreign.MemoryLayout;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.SymbolLookup;
+import java.lang.invoke.MethodHandle;
+import java.nio.file.Path;
+
+import static java.lang.foreign.ValueLayout.*;
+
+public final class SoftRigidFfm {
+    private static final Linker LINKER = Linker.nativeLinker();
+
+    // C layouts: Vec3 = 3 doubles; Obb = centre + half extents + quaternion.
+    private static final MemoryLayout VEC3 = MemoryLayout.structLayout(
+            JAVA_DOUBLE.withName("x"), JAVA_DOUBLE.withName("y"), JAVA_DOUBLE.withName("z"));
+    private static final MemoryLayout QUAT = MemoryLayout.structLayout(
+            JAVA_DOUBLE.withName("i"), JAVA_DOUBLE.withName("j"),
+            JAVA_DOUBLE.withName("k"), JAVA_DOUBLE.withName("w"));
+    private static final MemoryLayout OBB = MemoryLayout.structLayout(
+            VEC3.withName("center"), VEC3.withName("half_extents"), QUAT.withName("rotation"));
+    private static final MemoryLayout SPHERE = MemoryLayout.structLayout(
+            VEC3.withName("center"), JAVA_DOUBLE.withName("radius"));
+
+    private static MethodHandle fn(SymbolLookup lookup, String name, FunctionDescriptor d) {
+        return LINKER.downcallHandle(lookup.find(name).orElseThrow(), d);
+    }
+
+    private static MemorySegment vec(Arena arena, double x, double y, double z) {
+        MemorySegment v = arena.allocate(VEC3);
+        v.set(JAVA_DOUBLE, 0, x);
+        v.set(JAVA_DOUBLE, 8, y);
+        v.set(JAVA_DOUBLE, 16, z);
+        return v;
+    }
+
+    public static void main(String[] args) throws Throwable {
+        try (Arena arena = Arena.ofConfined()) {
+            SymbolLookup lookup = SymbolLookup.libraryLookup(Path.of(args[0]), arena);
+
+            // An FFM host probes the surface before calling it.
+            MethodHandle supports = fn(lookup, "abi_supports_ffm", FunctionDescriptor.of(JAVA_BYTE));
+            if ((byte) supports.invokeExact() != 1)
+                throw new IllegalStateException("abi_supports_ffm returned 0");
+
+            MethodHandle worldCreate = fn(lookup, "world_create", FunctionDescriptor.of(ADDRESS, VEC3));
+            MethodHandle worldDestroy = fn(lookup, "world_destroy", FunctionDescriptor.ofVoid(ADDRESS));
+            MethodHandle worldStep = fn(lookup, "world_step", FunctionDescriptor.ofVoid(ADDRESS, JAVA_DOUBLE));
+            MethodHandle setParams = fn(lookup, "world_set_integration_parameters",
+                    FunctionDescriptor.of(JAVA_BYTE, ADDRESS, JAVA_DOUBLE, JAVA_INT, JAVA_INT));
+
+            MethodHandle bodyBuilder = fn(lookup, "rigid_body_builder_create",
+                    FunctionDescriptor.of(ADDRESS, JAVA_INT));
+            MethodHandle bodyPose = fn(lookup, "rigid_body_builder_set_translation",
+                    FunctionDescriptor.ofVoid(ADDRESS, VEC3));
+            MethodHandle bodyMass = fn(lookup, "rigid_body_builder_set_additional_mass",
+                    FunctionDescriptor.ofVoid(ADDRESS, JAVA_DOUBLE));
+            MethodHandle bodyBuild = fn(lookup, "rigid_body_builder_build",
+                    FunctionDescriptor.of(ADDRESS, ADDRESS));
+            MethodHandle insertBody = fn(lookup, "world_insert_rigid_body",
+                    FunctionDescriptor.of(JAVA_LONG, ADDRESS, ADDRESS));
+
+            MethodHandle obbBuilder = fn(lookup, "collider_builder_create_obb",
+                    FunctionDescriptor.of(ADDRESS, OBB));
+            MethodHandle sphereBuilder = fn(lookup, "collider_builder_create_sphere",
+                    FunctionDescriptor.of(ADDRESS, SPHERE));
+            MethodHandle halfspaceBuilder = fn(lookup, "collider_builder_create_halfspace",
+                    FunctionDescriptor.of(ADDRESS, VEC3));
+            MethodHandle colliderBuild = fn(lookup, "collider_builder_build",
+                    FunctionDescriptor.of(ADDRESS, ADDRESS));
+            MethodHandle colliderFriction = fn(lookup, "collider_builder_set_friction",
+                    FunctionDescriptor.ofVoid(ADDRESS, JAVA_DOUBLE));
+            MethodHandle insertCollider = fn(lookup, "world_insert_collider",
+                    FunctionDescriptor.of(JAVA_LONG, ADDRESS, ADDRESS));
+            MethodHandle insertChild = fn(lookup, "world_insert_collider_with_parent",
+                    FunctionDescriptor.of(JAVA_LONG, ADDRESS, ADDRESS, JAVA_LONG));
+
+            MethodHandle softCreate = fn(lookup, "soft_body_create",
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, VEC3));
+            MethodHandle softSolver = fn(lookup, "soft_body_configure_solver",
+                    FunctionDescriptor.of(JAVA_BYTE, ADDRESS, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_DOUBLE));
+            MethodHandle softParticle = fn(lookup, "soft_body_add_particle",
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, JAVA_DOUBLE, JAVA_DOUBLE,
+                            JAVA_DOUBLE, JAVA_DOUBLE, JAVA_BYTE));
+            MethodHandle softEdge = fn(lookup, "soft_body_add_distance_constraint",
+                    FunctionDescriptor.of(JAVA_BYTE, ADDRESS, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_DOUBLE));
+            MethodHandle softBend = fn(lookup, "soft_body_add_bending",
+                    FunctionDescriptor.of(JAVA_BYTE, ADDRESS, JAVA_INT, JAVA_INT, JAVA_INT));
+            MethodHandle softBuild = fn(lookup, "soft_body_build_tetra_mesh",
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, VEC3, ADDRESS, JAVA_INT, ADDRESS,
+                            JAVA_INT, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_INT));
+            MethodHandle softCollision = fn(lookup, "soft_body_enable_collision",
+                    FunctionDescriptor.of(JAVA_BYTE, ADDRESS, JAVA_INT, JAVA_DOUBLE, JAVA_BYTE));
+            MethodHandle softDamping = fn(lookup, "soft_body_set_damping",
+                    FunctionDescriptor.of(JAVA_BYTE, ADDRESS, JAVA_INT, JAVA_DOUBLE));
+            MethodHandle readParticles = fn(lookup, "soft_body_read_particles",
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, ADDRESS, ADDRESS, JAVA_INT));
+            MethodHandle readContact = fn(lookup, "soft_body_read_contact_force",
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, ADDRESS, ADDRESS, ADDRESS, JAVA_INT));
+            MethodHandle readBody = fn(lookup, "rigid_body_get_translation_out",
+                    FunctionDescriptor.ofVoid(ADDRESS, JAVA_LONG, ADDRESS));
+            MethodHandle lastError = fn(lookup, "last_error_code", FunctionDescriptor.of(JAVA_INT));
+
+            MemorySegment world = (MemorySegment) worldCreate.invokeExact(vec(arena, 0, -9.81, 0));
+            if (world.address() == 0) throw new IllegalStateException("world_create returned null");
+            if ((byte) setParams.invokeExact(world, 1.0 / 60.0, 8, 0) != 1)
+                throw new IllegalStateException("integration parameters");
+
+            // Floor: a parentless half-space with its normal up.
+            MemorySegment floor = (MemorySegment) colliderBuild.invokeExact(
+                    (MemorySegment) halfspaceBuilder.invokeExact(vec(arena, 0, 1, 0)));
+            insertCollider.invokeExact(world, floor);
+
+            // Three dynamic boxes; each OBB is local to its body.
+            MemorySegment obb = arena.allocate(OBB);
+            long upper = 0;
+            for (int i = 0; i < 3; i++) {
+                MemorySegment builder = (MemorySegment) bodyBuilder.invokeExact(0);   // dynamic
+                bodyPose.invokeExact(builder, vec(arena, 0.0, 0.2 + i * 0.4, 0.0));
+                bodyMass.invokeExact(builder, 0.5);
+                long body = (long) insertBody.invokeExact(world,
+                        (MemorySegment) bodyBuild.invokeExact(builder));
+
+                obb.set(JAVA_DOUBLE, 0, 0.0);  obb.set(JAVA_DOUBLE, 8, 0.0);
+                obb.set(JAVA_DOUBLE, 16, 0.0); obb.set(JAVA_DOUBLE, 24, 0.4);
+                obb.set(JAVA_DOUBLE, 32, 0.2); obb.set(JAVA_DOUBLE, 40, 0.4);
+                obb.set(JAVA_DOUBLE, 48, 0.0); obb.set(JAVA_DOUBLE, 56, 0.0);
+                obb.set(JAVA_DOUBLE, 64, 0.0); obb.set(JAVA_DOUBLE, 72, 1.0);
+
+                MemorySegment cb = (MemorySegment) obbBuilder.invokeExact(obb);
+                colliderFriction.invokeExact(cb, 0.8);
+                long collider = (long) insertChild.invokeExact(world,
+                        (MemorySegment) colliderBuild.invokeExact(cb), body);
+                if (i == 2) upper = body;
+            }
+
+            // Fixed sphere.
+            MemorySegment sphere = arena.allocate(SPHERE);
+            sphere.set(JAVA_DOUBLE, 0, 1.6);  sphere.set(JAVA_DOUBLE, 8, 0.6);
+            sphere.set(JAVA_DOUBLE, 16, 0.0); sphere.set(JAVA_DOUBLE, 24, 0.5);
+            long sphereCollider = (long) insertCollider.invokeExact(world,
+                    (MemorySegment) colliderBuild.invokeExact(
+                            (MemorySegment) sphereBuilder.invokeExact(sphere)));
+
+            // Soft ball: seven particles, eight tetrahedra, one 0.02 kg proxy each.
+            final int np = 7;
+            final double[][] p = {
+                    {0, 2.2, 0}, {0.35, 2.2, 0}, {-0.35, 2.2, 0},
+                    {0, 2.55, 0}, {0, 1.85, 0}, {0, 2.2, 0.35}, {0, 2.2, -0.35}
+            };
+            final int[][] tets = {
+                    {0, 1, 3, 5}, {0, 3, 2, 5}, {0, 2, 4, 5}, {0, 4, 1, 5},
+                    {0, 1, 3, 6}, {0, 3, 2, 6}, {0, 2, 4, 6}, {0, 4, 1, 6}
+            };
+            MemorySegment ballPos = arena.allocate(24L * np, 8);
+            for (int i = 0; i < np; i++) {
+                ballPos.set(JAVA_DOUBLE, 24L * i, p[i][0]);
+                ballPos.set(JAVA_DOUBLE, 24L * i + 8, p[i][1]);
+                ballPos.set(JAVA_DOUBLE, 24L * i + 16, p[i][2]);
+            }
+            MemorySegment tetSeg = arena.allocate(16L * tets.length, 4);
+            int k = 0;
+            for (int[] tet : tets)
+                for (int i : tet)
+                    tetSeg.set(JAVA_INT, 4L * k++, i);
+
+            int ball = (int) softBuild.invokeExact(world, vec(arena, 0, -9.81, 0),
+                    ballPos, np, tetSeg, tets.length, 0.02, 1.0e-4, 8);
+            if (ball < 0) throw new IllegalStateException("ball build");
+            if ((byte) softDamping.invokeExact(world, ball, 0.02) != 1)
+                throw new IllegalStateException("ball damping");
+
+            // Sheet: an 8 x 8 distance-constraint grid with four pinned corners.
+            int sheet = (int) softCreate.invokeExact(world, vec(arena, 0, -9.81, 0));
+            if (sheet < 0) throw new IllegalStateException("sheet create");
+            if ((byte) softSolver.invokeExact(world, sheet, 1, 8, 1.0e-4) != 1)
+                throw new IllegalStateException("sheet solver");
+
+            final int n = 8;
+            final double spacing = 0.18, y0 = 1.5;
+            final double x0 = 1.6 - 3.5 * spacing, z0 = -3.5 * spacing;
+            for (int row = 0; row < n; row++)
+                for (int col = 0; col < n; col++) {
+                    int pinned = (row == 0 || row == n - 1) && (col == 0 || col == n - 1) ? 1 : 0;
+                    int particle = (int) softParticle.invokeExact(world, sheet,
+                            x0 + col * spacing, y0, z0 + row * spacing, 0.01, (byte) pinned);
+                    if (particle < 0) throw new IllegalStateException("sheet particle");
+                }
+
+            for (int row = 0; row < n; row++)
+                for (int col = 0; col < n; col++) {
+                    int i = row * n + col;
+                    if (col + 1 < n) softEdge.invokeExact(world, sheet, i, i + 1, 0.0);
+                    if (row + 1 < n) softEdge.invokeExact(world, sheet, i, i + n, 0.0);
+                    if (row + 1 < n && col + 1 < n) softBend.invokeExact(world, sheet, i, i + n + 1);
+                }
+            if ((byte) softDamping.invokeExact(world, sheet, 0.02) != 1)
+                throw new IllegalStateException("sheet damping");
+
+            // Enable after every particle exists.
+            if ((byte) softCollision.invokeExact(world, ball, 0.06, (byte) 1) != 1)
+                throw new IllegalStateException("ball collision");
+            if ((byte) softCollision.invokeExact(world, sheet, 0.05, (byte) 1) != 1)
+                throw new IllegalStateException("sheet collision");
+
+            for (int frame = 0; frame < 300; frame++) {
+                worldStep.invokeExact(world, 1.0 / 60.0);
+                if ((int) lastError.invokeExact() != 0)
+                    throw new IllegalStateException("step " + frame);
+            }
+
+            MemorySegment top = arena.allocate(VEC3);
+            readBody.invokeExact(world, upper, top);
+
+            int count = (int) readParticles.invokeExact(world, ball,
+                    MemorySegment.NULL, MemorySegment.NULL, 0);
+            MemorySegment fx = arena.allocate(8L * count, 8);
+            MemorySegment fy = arena.allocate(8L * count, 8);
+            MemorySegment fz = arena.allocate(8L * count, 8);
+            int contacts = (int) readContact.invokeExact(world, ball, fx, fy, fz, count);
+
+            int sn = (int) readParticles.invokeExact(world, sheet,
+                    MemorySegment.NULL, MemorySegment.NULL, 0);
+            MemorySegment sp = arena.allocate(24L * sn, 8);
+            readParticles.invokeExact(world, sheet, sp, MemorySegment.NULL, sn);
+            double low = 1.0e9;
+            for (int i = 0; i < sn; i++) {
+                double y = sp.get(JAVA_DOUBLE, 24L * i + 8);
+                if (y < low) low = y;
+            }
+            double fySum = 0;
+            for (int i = 0; i < contacts; i++) fySum += fy.get(JAVA_DOUBLE, 8L * i);
+
+            System.out.printf("top box y = %.3f m%n", top.get(JAVA_DOUBLE, 8));
+            System.out.printf("ball contact particles = %d, fy sum = %.3f%n", contacts, fySum);
+            System.out.printf("lowest sheet particle y = %.3f m (sphere top 1.100 m)%n", low);
+
+            worldDestroy.invokeExact(world);
+        }
+    }
+}
+"##;
+
+/// Soft bodies against rigid bodies — proxy collision, mass ratio, stiffness.
+///
+/// Prose lives in `i18n/locales/*.ftl` (`sr-*`); the code lives in the
+/// constants above so a snippet can never be mangled by the i18n pipeline.
+/// Every C name is the generated header's and every JNI name is a published
+/// `MPSNative` method.
+pub fn SoftRigidTutorial() -> Element {
+    rsx! {
+        section { id: "sec-tutorial-soft-rigid", class: "doc-section",
+
+        div { class: "page-head",
+            div {
+                div { class: "page-tag", { t!("sr-tag") } }
+                h1 { class: "page-title", { t!("sr-title") } }
+                p { class: "page-desc", { t!("sr-desc") } }
+            }
+            div { class: "page-index", "T·48" }
+        }
+
+        // ── Opening ─────────────────────────────────────────────────────
+        div { class: "section-card",
+            p { class: "p-lead", { t!("sr-intro") } }
+        }
+
+        // ── 1. The proxy bridge ─────────────────────────────────────────
+        div { class: "section-divider",
+            h2 { class: "section-heading", { t!("sr-s1-title") } }
+            p { class: "p-lead", { t!("sr-s1-p1") } }
+            p { class: "p-muted", { t!("sr-s1-p2") } }
+            div { class: "code-block",
+                pre { "data-lang": "c", code { { SR_S1_C } } }
+            }
+            p { class: "p-muted", { t!("sr-s1-p3") } }
+        }
+
+        // ── 2. The soft ball on the stack ───────────────────────────────
+        div { class: "section-divider",
+            h2 { class: "section-heading", { t!("sr-s2-title") } }
+            p { class: "p-lead", { t!("sr-s2-p1") } }
+            p { class: "p-muted", { t!("sr-s2-p2") } }
+            div { class: "code-block",
+                pre { "data-lang": "c", code { { SR_S2_C } } }
+            }
+            p { class: "p-muted", { t!("sr-s2-p3") } }
+        }
+
+        // ── 3. The soft sheet over the fixed sphere ─────────────────────
+        div { class: "section-divider",
+            h2 { class: "section-heading", { t!("sr-s3-title") } }
+            p { class: "p-lead", { t!("sr-s3-p1") } }
+            p { class: "p-muted", { t!("sr-s3-p2") } }
+            div { class: "code-block",
+                pre { "data-lang": "c", code { { SR_S3_C } } }
+            }
+            p { class: "p-muted", { t!("sr-s3-p3") } }
+        }
+
+        // ── 4. Mass ratio, contact stiffness, iterations ────────────────
+        div { class: "section-divider",
+            h2 { class: "section-heading", { t!("sr-s4-title") } }
+            p { class: "p-lead", { t!("sr-s4-p1") } }
+            p { class: "p-muted", { t!("sr-s4-p2") } }
+            div { class: "code-block",
+                pre { "data-lang": "c", code { { SR_S4_C } } }
+            }
+            p { class: "p-muted", { t!("sr-s4-p3") } }
+            div { class: "table-wrap",
+                table {
+                    thead { tr {
+                        th { { t!("sr-s4-th1") } }
+                        th { { t!("sr-s4-th2") } }
+                        th { { t!("sr-s4-th3") } }
+                    } }
+                    tbody {
+                        tr {
+                            td { { t!("sr-s4-r1c1") } }
+                            td { { t!("sr-s4-r1c2") } }
+                            td { { t!("sr-s4-r1c3") } }
+                        }
+                        tr {
+                            td { { t!("sr-s4-r2c1") } }
+                            td { { t!("sr-s4-r2c2") } }
+                            td { { t!("sr-s4-r2c3") } }
+                        }
+                        tr {
+                            td { { t!("sr-s4-r3c1") } }
+                            td { { t!("sr-s4-r3c2") } }
+                            td { { t!("sr-s4-r3c3") } }
+                        }
+                        tr {
+                            td { { t!("sr-s4-r4c1") } }
+                            td { { t!("sr-s4-r4c2") } }
+                            td { { t!("sr-s4-r4c3") } }
+                        }
+                        tr {
+                            td { { t!("sr-s4-r5c1") } }
+                            td { { t!("sr-s4-r5c2") } }
+                            td { { t!("sr-s4-r5c3") } }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ── 5. The complete scene, three hosts ──────────────────────────
+        div { class: "section-divider",
+            h2 { class: "section-heading", { t!("sr-s5-title") } }
+            p { class: "p-lead", { t!("sr-s5-p1") } }
+            div { class: "code-lang-group",
+                pre { "data-lang": "c", code { { SR_MAIN_C } } }
+                pre { "data-lang": "jni", code { { SR_MAIN_JNI } } }
+                pre { "data-lang": "ffm", code { { SR_MAIN_FFM } } }
+            }
+            p { class: "p-muted", { t!("sr-s5-p2") } }
+            p { class: "p-muted", { t!("sr-s5-p3") } }
+        }
+
+        }
+    }
+}

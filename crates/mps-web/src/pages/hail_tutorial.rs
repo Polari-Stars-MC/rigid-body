@@ -239,6 +239,206 @@ public static void main(String[] args) {
     }
 }"##;
 
+// Java 22 FFM: the same scene, every rigid-body entry resolved by its C symbol.
+const HD_ALL_FFM: &str = r##"package org.polaris2023.mps;
+
+import java.lang.foreign.*;
+import java.lang.invoke.MethodHandle;
+import java.nio.file.Path;
+
+import static java.lang.foreign.ValueLayout.*;
+
+/** The complete hail scene with no binding layer. */
+public final class HailFfm {
+    private static final Linker LINKER = Linker.nativeLinker();
+
+    private static final MemoryLayout VEC3 = MemoryLayout.structLayout(
+            JAVA_DOUBLE.withName("x"), JAVA_DOUBLE.withName("y"), JAVA_DOUBLE.withName("z"));
+    private static final MemoryLayout QUAT = MemoryLayout.structLayout(
+            JAVA_DOUBLE.withName("i"), JAVA_DOUBLE.withName("j"),
+            JAVA_DOUBLE.withName("k"), JAVA_DOUBLE.withName("w"));
+    private static final MemoryLayout OBB = MemoryLayout.structLayout(
+            VEC3.withName("center"), VEC3.withName("half_extents"), QUAT.withName("rotation"));
+    // struct ShapeDesc: u32 shape_type, four f64 after the 4-byte pad = 40 bytes.
+    private static final MemoryLayout SHAPE = MemoryLayout.structLayout(
+            JAVA_INT.withName("shape_type"), MemoryLayout.paddingLayout(4),
+            JAVA_DOUBLE.withName("a"), JAVA_DOUBLE.withName("b"),
+            JAVA_DOUBLE.withName("c"), JAVA_DOUBLE.withName("d"));
+    // struct FractureMaterial: five f64, 40 bytes.
+    private static final MemoryLayout MATERIAL = MemoryLayout.structLayout(
+            JAVA_DOUBLE.withName("youngs_modulus"), JAVA_DOUBLE.withName("poisson_ratio"),
+            JAVA_DOUBLE.withName("fracture_toughness"), JAVA_DOUBLE.withName("surface_energy"),
+            JAVA_DOUBLE.withName("density"));
+
+    private static MethodHandle fn(SymbolLookup lib, String name, FunctionDescriptor fd) {
+        return LINKER.downcallHandle(lib.find(name).orElseThrow(), fd);
+    }
+
+    private static MemorySegment vec(Arena arena, double x, double y, double z) {
+        MemorySegment v = arena.allocate(VEC3);
+        v.set(JAVA_DOUBLE, 0, x);
+        v.set(JAVA_DOUBLE, 8, y);
+        v.set(JAVA_DOUBLE, 16, z);
+        return v;
+    }
+
+    public static void main(String[] args) throws Throwable {
+        try (Arena arena = Arena.ofConfined()) {
+            SymbolLookup lib = SymbolLookup.libraryLookup(Path.of(args[0]), arena);
+
+            MethodHandle supports = fn(lib, "abi_supports_ffm", FunctionDescriptor.of(JAVA_BYTE));
+            if ((byte) supports.invokeExact() != 1)
+                throw new IllegalStateException("cdylib reports no FFM surface");
+
+            MethodHandle worldCreate = fn(lib, "world_create", FunctionDescriptor.of(ADDRESS, VEC3));
+            MethodHandle worldDestroy = fn(lib, "world_destroy", FunctionDescriptor.ofVoid(ADDRESS));
+            MethodHandle worldStep = fn(lib, "world_step",
+                    FunctionDescriptor.ofVoid(ADDRESS, JAVA_DOUBLE));
+            MethodHandle insertCollider = fn(lib, "world_insert_collider",
+                    FunctionDescriptor.of(JAVA_LONG, ADDRESS, ADDRESS));
+            MethodHandle obbBuilder = fn(lib, "collider_builder_create_obb",
+                    FunctionDescriptor.of(ADDRESS, OBB));
+            MethodHandle colliderBuild = fn(lib, "collider_builder_build",
+                    FunctionDescriptor.of(ADDRESS, ADDRESS));
+            MethodHandle granularCreate = fn(lib, "granular_create",
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, VEC3, JAVA_DOUBLE, JAVA_DOUBLE,
+                            JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE));
+            MethodHandle voronoi = fn(lib, "fracture_mesh_body_create_with_voronoi",
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, SHAPE, VEC3, VEC3, VEC3,
+                            ADDRESS, JAVA_INT, MATERIAL, JAVA_BYTE, JAVA_DOUBLE));
+            MethodHandle enableDamage = fn(lib, "fracture_mesh_body_enable_impact_damage",
+                    FunctionDescriptor.of(JAVA_BYTE, ADDRESS, JAVA_INT, JAVA_DOUBLE, JAVA_DOUBLE));
+            MethodHandle linkDebris = fn(lib, "fracture_mesh_body_link_granular_debris",
+                    FunctionDescriptor.of(JAVA_BYTE, ADDRESS, JAVA_INT, JAVA_INT,
+                            JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE));
+            MethodHandle addHail = fn(lib, "disaster_add_hail",
+                    FunctionDescriptor.of(JAVA_BYTE, ADDRESS, VEC3, JAVA_DOUBLE,
+                            JAVA_DOUBLE, JAVA_DOUBLE, ADDRESS));
+            MethodHandle advance = fn(lib, "disaster_advance",
+                    FunctionDescriptor.of(JAVA_BYTE, ADDRESS, JAVA_DOUBLE));
+            MethodHandle applyForces = fn(lib, "disaster_apply_forces",
+                    FunctionDescriptor.of(JAVA_BYTE, ADDRESS, JAVA_DOUBLE, JAVA_DOUBLE,
+                            JAVA_DOUBLE, JAVA_DOUBLE, JAVA_BYTE, ADDRESS, ADDRESS));
+            MethodHandle getDamage = fn(lib, "fracture_mesh_body_get_impact_damage",
+                    FunctionDescriptor.of(JAVA_BYTE, ADDRESS, JAVA_INT, ADDRESS));
+            MethodHandle isFractured = fn(lib, "fracture_mesh_body_is_fractured",
+                    FunctionDescriptor.of(JAVA_BYTE, ADDRESS, JAVA_INT));
+            MethodHandle particleCount = fn(lib, "granular_particle_count",
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT));
+            MethodHandle remove = fn(lib, "disaster_remove",
+                    FunctionDescriptor.of(JAVA_BYTE, ADDRESS, JAVA_INT));
+            MethodHandle lastError = fn(lib, "last_error_code", FunctionDescriptor.of(JAVA_INT));
+
+            MemorySegment world = (MemorySegment) worldCreate.invokeExact(vec(arena, 0.0, 0.0, 0.0));
+            if (world.address() == 0) throw new IllegalStateException("world_create");
+            try {
+                // 1. Static ground, 40 m x 40 m, top face at y = 0.
+                MemorySegment groundObb = arena.allocate(OBB);
+                groundObb.set(JAVA_DOUBLE, 0, 0.0);
+                groundObb.set(JAVA_DOUBLE, 8, -0.5);
+                groundObb.set(JAVA_DOUBLE, 16, 0.0);
+                groundObb.set(JAVA_DOUBLE, 24, 20.0);
+                groundObb.set(JAVA_DOUBLE, 32, 0.5);
+                groundObb.set(JAVA_DOUBLE, 40, 20.0);
+                groundObb.set(JAVA_DOUBLE, 48, 0.0);
+                groundObb.set(JAVA_DOUBLE, 56, 0.0);
+                groundObb.set(JAVA_DOUBLE, 64, 0.0);
+                groundObb.set(JAVA_DOUBLE, 72, 1.0);
+                long ground = (long) insertCollider.invokeExact(world,
+                        (MemorySegment) colliderBuild.invokeExact(
+                                (MemorySegment) obbBuilder.invokeExact(groundObb)));
+                if (ground == 0L) throw new IllegalStateException("ground");
+
+                // 2. The DEM body that receives the small fragments.
+                int debris = (int) granularCreate.invokeExact(world, vec(arena, 0.0, 0.0, 0.0),
+                        0.02, 900.0, 0.6, 0.65, 0.35);
+                if (debris == -1) throw new IllegalStateException("debris");
+
+                // 3. Four 2 m x 0.08 m x 3 m panels, each cut into 216 Voronoi cells.
+                MemorySegment material = arena.allocate(MATERIAL);
+                material.set(JAVA_DOUBLE, 0, 50e9);        // youngs_modulus (Pa)
+                material.set(JAVA_DOUBLE, 8, 0.25);        // poisson_ratio
+                material.set(JAVA_DOUBLE, 16, 1.2e6);      // fracture_toughness
+                material.set(JAVA_DOUBLE, 24, 120.0);      // surface_energy
+                material.set(JAVA_DOUBLE, 32, 2500.0);     // density (kg/m3)
+
+                MemorySegment shape = arena.allocate(SHAPE);
+                shape.set(JAVA_INT, 0, 1);                 // ShapeType_Cuboid
+                shape.set(JAVA_DOUBLE, 8, 1.0);            // half extents, 2 m x 0.08 m x 3 m
+                shape.set(JAVA_DOUBLE, 16, 0.04);
+                shape.set(JAVA_DOUBLE, 24, 1.5);
+
+                int[] panels = new int[4];
+                MemorySegment seeds = arena.allocate(24L * 216);
+                for (int p = 0; p < 4; p++) {
+                    for (int s = 0; s < 216; s++) {
+                        int ix = s % 12, iz = s / 12;
+                        seeds.set(JAVA_DOUBLE, 24L * s,      -1.0 + 2.0 * (ix + 0.5) / 12.0);
+                        seeds.set(JAVA_DOUBLE, 24L * s + 8,   0.0);
+                        seeds.set(JAVA_DOUBLE, 24L * s + 16, -1.5 + 3.0 * (iz + 0.5) / 18.0);
+                    }
+                    int raw = (int) voronoi.invokeExact(world, shape,
+                            vec(arena, -4.5 + p * 3.0, 0.04, 0.0),
+                            vec(arena, -1.0, -0.04, -1.5),
+                            vec(arena, 1.0, 0.04, 1.5),
+                            seeds, 216, material, (byte) 1, 0.05);
+                    if (raw == -1) throw new IllegalStateException("panel " + p);
+                    panels[p] = raw;
+
+                    // The ledger is installed before the first step; there is no disable entry.
+                    if ((byte) enableDamage.invokeExact(world, panels[p], 1.0e-4, 1.0) == 0)
+                        throw new IllegalStateException("impact damage " + p);
+                    if ((byte) linkDebris.invokeExact(world, panels[p], debris, 0.12, 0.0005, 0.02) == 0)
+                        throw new IllegalStateException("debris link " + p);
+                }
+
+                // 4. One hail cell over the row: 7.5 m disc, 100 impacts per m2 per second.
+                MemorySegment outId = arena.allocate(4);
+                if ((byte) addHail.invokeExact(world, vec(arena, 0.0, 0.0, 0.0),
+                        7.5, 100.0, 0.03, outId) != 0)
+                    throw new IllegalStateException("hail");
+                int hail = outId.get(JAVA_INT, 0);
+
+                // 5. 600 frames of 1/60 s; a statistics line every second.
+                MemorySegment damage = arena.allocate(8);
+                MemorySegment outBodies = arena.allocate(4);
+                MemorySegment outImpacts = arena.allocate(4);
+                double dt = 1.0 / 60.0;
+                for (int f = 0; f < 600; f++) {
+                    if ((byte) advance.invokeExact(world, dt) != 0)
+                        throw new IllegalStateException("advance");
+                    if ((byte) applyForces.invokeExact(world, 1.225, 1.0, 6.0, dt,
+                            (byte) 1, outBodies, outImpacts) != 0)
+                        throw new IllegalStateException("apply forces");
+                    worldStep.invokeExact(world, dt);
+
+                    if (f % 60 != 0) continue;
+
+                    double sum = 0.0;
+                    int broken = 0;
+                    for (int p = 0; p < 4; p++) {
+                        if ((byte) getDamage.invokeExact(world, panels[p], damage) == 0)
+                            throw new IllegalStateException("damage " + p);
+                        sum += damage.get(JAVA_DOUBLE, 0);   // threshold 1.0: the ratio
+                        if ((byte) isFractured.invokeExact(world, panels[p]) != 0) broken++;
+                    }
+                    System.out.printf(
+                            "t=%4.1f s mean ratio %.3f, broken %d, impacts %d, grains %d%n",
+                            f * dt, sum / 4.0, broken,
+                            outImpacts.get(JAVA_INT, 0),
+                            (int) particleCount.invokeExact(world, debris));
+                }
+
+                // Tear down: the source first, the world last.
+                if ((byte) remove.invokeExact(world, hail) != 0)
+                    throw new IllegalStateException("remove " + (int) lastError.invokeExact());
+            } finally {
+                worldDestroy.invokeExact(world);
+            }
+        }
+    }
+}"##;
+
 /// Hail damage statistics — a hail source over a row of fracture-mesh panels.
 ///
 /// Prose lives in `i18n/locales/*.ftl` (`hd-*`); the code lives in the
@@ -367,8 +567,10 @@ pub fn HailTutorial() -> Element {
             h2 { class: "section-heading", { t!("hd-s6-title") } }
             p { class: "p-lead", { t!("hd-s6-p1") } }
             p { class: "p-muted", { t!("hd-s6-p2") } }
-            div { class: "code-block",
-                pre { code { { HD_ALL } } }
+            div { class: "code-lang-group",
+                // No C frame: the page's complete program is the JNI one; this adds the C ABI through FFM.
+                pre { "data-lang": "jni", code { { HD_ALL } } }
+                pre { "data-lang": "ffm", code { { HD_ALL_FFM } } }
             }
         }
 

@@ -172,6 +172,206 @@ try (Arena arena = Arena.ofConfined()) {
 worldRemoveImpulseJoint(world, joint, 1);
 worldDestroy(world);"##;
 
+// JT_S5_C3 is the JNI program, so it is the jni frame of the group; these two
+// carry the same door scene across C and FFM.
+const JT_S5_C3_C: &str = r##"#include <math.h>
+#include <stdio.h>
+
+#include "rigid_body.h"
+
+/* The working scene from C: a fixed jamb, a panel that swings on a revolute
+   joint, and one pass over the joint state after three seconds. */
+enum { DYNAMIC = 0, FIXED = 1 };          /* BodyStatus_* */
+enum { CUBOID = 1 };                      /* ShapeType_Cuboid */
+enum { REVOLUTE = 1, ANGX = 3 };          /* joint type tag, axis index */
+
+struct WorldHandle *world = world_create((struct Vec3){ 0.0, -9.81, 0.0 });
+
+/* The jamb: a fixed body whose origin is the hinge line. No collider is needed. */
+struct RigidBodyBuilderHandle *jamb_builder = rigid_body_builder_create(FIXED);
+rigid_body_builder_set_translation(jamb_builder, (struct Vec3){ 0.0, 1.0, 0.0 });
+RigidBodyHandleRaw jamb = world_insert_rigid_body(world, rigid_body_builder_build(jamb_builder));
+
+/* The panel: 1 m wide, 2 m tall, 5 cm thick, centred half a metre from the hinge. */
+struct RigidBodyBuilderHandle *door_builder = rigid_body_builder_create(DYNAMIC);
+rigid_body_builder_set_translation(door_builder, (struct Vec3){ 0.5, 1.0, 0.0 });
+RigidBodyHandleRaw door = world_insert_rigid_body(world, rigid_body_builder_build(door_builder));
+world_insert_collider_with_parent(world,
+        collider_builder_build(collider_builder_create(CUBOID, (struct Vec3){ 0.5, 1.0, 0.025 })),
+        door);
+
+/* Revolute about +y: the panel can turn about the hinge and do nothing else. */
+struct JointBuilderHandle *hinge =
+        joint_builder_create(REVOLUTE, (struct Vec3){ 0.0, 1.0, 0.0 }, 0.0, 0.0);
+joint_builder_set_local_anchor1(hinge, (struct Vec3){ 0.0, 0.0, 0.0 });   /* the jamb origin */
+joint_builder_set_local_anchor2(hinge, (struct Vec3){ -0.5, 0.0, 0.0 });  /* the panel's left edge */
+joint_builder_set_limits(hinge, ANGX, 0.0, 1.5707963267948966);           /* 90 deg */
+joint_builder_set_motor_velocity(hinge, ANGX, 0.6, 4.0);                  /* open at 34 deg/s */
+ImpulseJointHandleRaw joint = world_insert_impulse_joint(world, jamb, door, hinge, Bool_TRUE);
+if (joint == 0) {                             /* a C handle reports 0, never -1 */
+    fprintf(stderr, "joint: %s\n", last_error_message());
+}
+
+for (int s = 1; s <= 180; s++) {              /* 3 s at 60 Hz */
+    world_step(world, 1.0 / 60.0);
+    if (last_error_code() != ERR_OK) break;
+    if (s % 60 != 0) continue;
+    struct Quat q;
+    rigid_body_get_rotation_out(world, door, &q);            /* Quat: i, j, k, w */
+    double yaw = 2.0 * atan2(q.j, q.w) * (180.0 / 3.141592653589793);
+    printf("t=%.2f s  door %5.1f deg\n", s / 60.0, yaw);
+}
+
+double limits[JOINT_LIMITS_OUT_LEN];                          /* 13 doubles */
+if (world_joint_limits_out(world, joint, limits) == JOINT_LIMITS_OUT_LEN) {
+    printf("limited 0x%x  AngX [%.2f, %.2f] rad\n",
+            (unsigned)limits[0],
+            limits[1 + 2 * 3],                                /* AngX min */
+            limits[2 + 2 * 3]);                               /* AngX max */
+}
+
+world_remove_impulse_joint(world, joint, Bool_TRUE);
+world_destroy(world);"##;
+
+const JT_S5_C3_FFM: &str = r##"// FFM carries no Java declaration: every entry is a symbol looked up at run
+// time. The body and joint handles still come back as jlong, exactly as in the
+// JNI program; the pointers around them are segments.
+MemoryLayout VEC3 = MemoryLayout.structLayout(C_DOUBLE, C_DOUBLE, C_DOUBLE);
+MemoryLayout QUAT = MemoryLayout.structLayout(C_DOUBLE, C_DOUBLE, C_DOUBLE, C_DOUBLE);
+MemoryLayout BOOL = MemoryLayout.structLayout(JAVA_BYTE);   // struct Bool
+Linker linker = Linker.nativeLinker();
+
+try (Arena arena = Arena.ofConfined()) {
+    SymbolLookup probe = SymbolLookup.libraryLookup(Path.of(probeLib), arena);
+    MethodHandle supportsFfm = linker.downcallHandle(
+            probe.find("abi_supports_ffm").orElseThrow(), FunctionDescriptor.of(BOOL));
+    if (((MemorySegment) supportsFfm.invokeExact((SegmentAllocator) arena)).get(JAVA_BYTE, 0) == 0) {
+        throw new IllegalStateException("cdylib reports no FFM surface");
+    }
+    SymbolLookup lib = SymbolLookup.libraryLookup(Path.of(worldLib), arena);
+
+    MethodHandle worldCreate = linker.downcallHandle(lib.find("world_create").orElseThrow(),
+            FunctionDescriptor.of(ADDRESS, VEC3));
+    MethodHandle bodyBuilderCreate = linker.downcallHandle(
+            lib.find("rigid_body_builder_create").orElseThrow(),
+            FunctionDescriptor.of(ADDRESS, JAVA_INT));
+    MethodHandle setTranslation = linker.downcallHandle(
+            lib.find("rigid_body_builder_set_translation").orElseThrow(),
+            FunctionDescriptor.ofVoid(ADDRESS, VEC3));
+    MethodHandle bodyBuilderBuild = linker.downcallHandle(
+            lib.find("rigid_body_builder_build").orElseThrow(),
+            FunctionDescriptor.of(ADDRESS, ADDRESS));
+    MethodHandle insertBody = linker.downcallHandle(
+            lib.find("world_insert_rigid_body").orElseThrow(),
+            FunctionDescriptor.of(JAVA_LONG, ADDRESS, ADDRESS));
+    MethodHandle colliderCreate = linker.downcallHandle(
+            lib.find("collider_builder_create").orElseThrow(),
+            FunctionDescriptor.of(ADDRESS, JAVA_INT, VEC3));
+    MethodHandle colliderBuild = linker.downcallHandle(
+            lib.find("collider_builder_build").orElseThrow(),
+            FunctionDescriptor.of(ADDRESS, ADDRESS));
+    MethodHandle insertCollider = linker.downcallHandle(
+            lib.find("world_insert_collider_with_parent").orElseThrow(),
+            FunctionDescriptor.of(JAVA_LONG, ADDRESS, ADDRESS, JAVA_LONG));
+    MethodHandle jointBuilder = linker.downcallHandle(
+            lib.find("joint_builder_create").orElseThrow(),
+            FunctionDescriptor.of(ADDRESS, JAVA_INT, VEC3, C_DOUBLE, C_DOUBLE));
+    MethodHandle anchor1 = linker.downcallHandle(
+            lib.find("joint_builder_set_local_anchor1").orElseThrow(),
+            FunctionDescriptor.ofVoid(ADDRESS, VEC3));
+    MethodHandle anchor2 = linker.downcallHandle(
+            lib.find("joint_builder_set_local_anchor2").orElseThrow(),
+            FunctionDescriptor.ofVoid(ADDRESS, VEC3));
+    MethodHandle setLimits = linker.downcallHandle(
+            lib.find("joint_builder_set_limits").orElseThrow(),
+            FunctionDescriptor.ofVoid(ADDRESS, JAVA_INT, C_DOUBLE, C_DOUBLE));
+    MethodHandle motorVelocity = linker.downcallHandle(
+            lib.find("joint_builder_set_motor_velocity").orElseThrow(),
+            FunctionDescriptor.ofVoid(ADDRESS, JAVA_INT, C_DOUBLE, C_DOUBLE));
+    MethodHandle insertJoint = linker.downcallHandle(
+            lib.find("world_insert_impulse_joint").orElseThrow(),
+            FunctionDescriptor.of(JAVA_LONG, ADDRESS, JAVA_LONG, JAVA_LONG, ADDRESS, BOOL));
+    MethodHandle step = linker.downcallHandle(lib.find("world_step").orElseThrow(),
+            FunctionDescriptor.ofVoid(ADDRESS, C_DOUBLE));
+    MethodHandle lastCode = linker.downcallHandle(
+            lib.find("last_error_code").orElseThrow(), FunctionDescriptor.of(JAVA_INT));
+    MethodHandle rotationOut = linker.downcallHandle(
+            lib.find("rigid_body_get_rotation_out").orElseThrow(),
+            FunctionDescriptor.ofVoid(ADDRESS, JAVA_LONG, ADDRESS));
+    MethodHandle limitsOut = linker.downcallHandle(
+            lib.find("world_joint_limits_out").orElseThrow(),
+            FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS));
+    MethodHandle removeJoint = linker.downcallHandle(
+            lib.find("world_remove_impulse_joint").orElseThrow(),
+            FunctionDescriptor.of(BOOL, ADDRESS, JAVA_LONG, BOOL));
+    MethodHandle worldDestroy = linker.downcallHandle(
+            lib.find("world_destroy").orElseThrow(), FunctionDescriptor.ofVoid(ADDRESS));
+
+    MemorySegment strong = arena.allocate(BOOL);
+    strong.set(JAVA_BYTE, 0L, (byte) 1);
+
+    MemorySegment world = (MemorySegment) worldCreate.invokeExact(vec(arena, 0.0, -9.81, 0.0));
+
+    // The jamb: a fixed body whose origin is the hinge line. No collider is needed.
+    MemorySegment jambBuilder = (MemorySegment) bodyBuilderCreate.invokeExact(1 /* FIXED */);
+    setTranslation.invokeExact(jambBuilder, vec(arena, 0.0, 1.0, 0.0));
+    long jamb = (long) insertBody.invokeExact(world,
+            (MemorySegment) bodyBuilderBuild.invokeExact(jambBuilder));
+
+    // The panel: 1 m wide, 2 m tall, 5 cm thick, centred half a metre from the hinge.
+    MemorySegment doorBuilder = (MemorySegment) bodyBuilderCreate.invokeExact(0 /* DYNAMIC */);
+    setTranslation.invokeExact(doorBuilder, vec(arena, 0.5, 1.0, 0.0));
+    long door = (long) insertBody.invokeExact(world,
+            (MemorySegment) bodyBuilderBuild.invokeExact(doorBuilder));
+    MemorySegment shaped = (MemorySegment) colliderCreate.invokeExact(
+            1 /* ShapeType_Cuboid */, vec(arena, 0.5, 1.0, 0.025));
+    long panel = (long) insertCollider.invokeExact(world,
+            (MemorySegment) colliderBuild.invokeExact(shaped), door);
+
+    // Revolute about +y: the panel can turn about the hinge and do nothing else.
+    MemorySegment hinge = (MemorySegment) jointBuilder.invokeExact(
+            1 /* Revolute */, vec(arena, 0.0, 1.0, 0.0), 0.0, 0.0);
+    anchor1.invokeExact(hinge, vec(arena, 0.0, 0.0, 0.0));       // the jamb origin
+    anchor2.invokeExact(hinge, vec(arena, -0.5, 0.0, 0.0));      // the panel's left edge
+    setLimits.invokeExact(hinge, 3 /* AngX */, 0.0, Math.toRadians(90.0));
+    motorVelocity.invokeExact(hinge, 3 /* AngX */, 0.6, 4.0);    // open at 34 deg/s
+    long joint = (long) insertJoint.invokeExact(world, jamb, door, hinge, strong);
+    if (joint == 0L) throw new IllegalStateException("joint: " + (int) lastCode.invokeExact());
+
+    MemorySegment q = arena.allocate(QUAT);                      // Quat: i, j, k, w
+    for (int s = 1; s <= 180; s++) {                             // 3 s at 60 Hz
+        step.invokeExact(world, 1.0 / 60.0);
+        if ((int) lastCode.invokeExact() != 0) break;
+        if (s % 60 != 0) continue;
+        rotationOut.invokeExact(world, door, q);
+        double yaw = Math.toDegrees(2.0 * Math.atan2(q.get(C_DOUBLE, 8L), q.get(C_DOUBLE, 24L)));
+        System.out.printf("t=%.2f s  door %5.1f deg%n", s / 60.0, yaw);
+    }
+
+    MemorySegment table = arena.allocate(C_DOUBLE, 13);          // JOINT_LIMITS_OUT_LEN
+    if ((int) limitsOut.invokeExact(world, joint, table) == 13) {
+        System.out.printf("limited 0x%x  AngX [%.2f, %.2f] rad%n",
+                (long) table.get(C_DOUBLE, 0L),
+                table.get(C_DOUBLE, 7 * 8L),                     // 1 + 2 * 3
+                table.get(C_DOUBLE, 8 * 8L));                    // 2 + 2 * 3
+    }
+    if (!ok((MemorySegment) removeJoint.invokeExact(arena, world, joint, strong)))
+        throw new IllegalStateException("joint removal refused");
+    worldDestroy.invokeExact(world);
+}
+
+static boolean ok(MemorySegment answer) {
+    return answer.get(JAVA_BYTE, 0L) != 0;
+}
+
+static MemorySegment vec(Arena arena, double x, double y, double z) {
+    MemorySegment v = arena.allocate(VEC3);
+    v.set(C_DOUBLE, 0L, x);
+    v.set(C_DOUBLE, 8L, y);
+    v.set(C_DOUBLE, 16L, z);
+    return v;
+}"##;
+
 const JT_S5_OUT: &str = r##"t=1.00 s  door  33.9 deg
 t=2.00 s  door  68.7 deg
 t=3.00 s  door  90.0 deg
@@ -372,8 +572,10 @@ pub fn JointTutorial() -> Element {
                 h2 { class: "section-heading", { t!("jt-s5-title") } }
                 p { class: "p-lead", { t!("jt-s5-p1") } }
                 p { class: "p-muted", { t!("jt-s5-p2") } }
-                div { class: "code-block",
-                    pre { code { { JT_S5_C3 } } }
+                div { class: "code-lang-group",
+                    pre { "data-lang": "c", code { { JT_S5_C3_C } } }
+                    pre { "data-lang": "jni", code { { JT_S5_C3 } } }
+                    pre { "data-lang": "ffm", code { { JT_S5_C3_FFM } } }
                 }
                 p { class: "p-muted", { t!("jt-s5-p4") } }
                 div { class: "code-block",

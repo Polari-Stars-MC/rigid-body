@@ -165,6 +165,191 @@ int main(void) {
 }
 "##;
 
+const MA_TRANSFER_FFM: &str = r##"// MarsFfm.java -- the same transfer with no binding layer. The shared arena is
+// the part that changes shape: a JNI host passes an address to the command-ring
+// writer, while an FFM host maps the segment itself and writes the same offsets.
+package org.polaris2023.mps;
+
+import java.lang.foreign.*;
+import java.lang.invoke.MethodHandle;
+import java.nio.file.Path;
+
+import static java.lang.foreign.ValueLayout.*;
+
+public final class MarsFfm {
+    static final Linker LINKER = Linker.nativeLinker();
+    static final MemoryLayout VEC3 = MemoryLayout.structLayout(C_DOUBLE, C_DOUBLE, C_DOUBLE);
+    static final MemoryLayout BOOL = MemoryLayout.structLayout(JAVA_BYTE);   // struct Bool
+
+    static final double MU_SUN  = 1.3271244004193938e20;  // SUN_GM, m^3/s^2
+    static final double AU      = 1.495978707e11;         // exact AU, m
+    static final double A_EARTH = 1.00000261;              // Earth mean semi-major axis, AU
+    static final double A_MARS  = 1.52371034;              // Mars mean semi-major axis, AU
+    static final double MASS    = 5000.0;                  // kg at departure
+    static final double PI      = 3.14159265358979323846;
+    static final double DT      = 10.0;                    // s, the hard step cap
+
+    // Command protocol v3 slot layout: the offsets are the arena header's, not
+    // this program's choice. Type 4 = ApplyImpulse, arguments in N s at the
+    // centre of mass; the body index is the arena index, not the packed handle.
+    static void writeImpulse(MemorySegment a, int bodyIndex,
+                             double jx, double jy, double jz) {
+        long ring   = a.get(JAVA_LONG, 96L);   // cmd_ring_offset
+        int stride  = a.get(JAVA_INT, 56L);    // cmd_slot_stride
+        int cap     = a.get(JAVA_INT, 28L);    // max_commands
+        int n       = a.get(JAVA_INT, 44L);    // cmd_write = pending commands
+        long slot   = ring + (long) (n % cap) * stride;
+        a.set(JAVA_INT, slot, 4);              // ApplyImpulse
+        a.set(JAVA_INT, slot + 4, bodyIndex);
+        a.set(JAVA_DOUBLE, slot + 8, jx);
+        a.set(JAVA_DOUBLE, slot + 16, jy);
+        a.set(JAVA_DOUBLE, slot + 24, jz);
+        a.set(JAVA_INT, 44L, n + 1);           // commit: the next step drains it
+    }
+
+    static MethodHandle fn(SymbolLookup lib, String name, FunctionDescriptor descriptor) {
+        return LINKER.downcallHandle(lib.find(name).orElseThrow(), descriptor);
+    }
+
+    static double at(MemorySegment s, long offset) {
+        return s.get(C_DOUBLE, offset);
+    }
+
+    static MemorySegment vec(Arena arena, double x, double y, double z) {
+        MemorySegment v = arena.allocate(VEC3);
+        v.set(C_DOUBLE, 0L, x);
+        v.set(C_DOUBLE, 8L, y);
+        v.set(C_DOUBLE, 16L, z);
+        return v;
+    }
+
+    public static void main(String[] args) throws Throwable {
+        String probeLib = args[0];                  // mps_ffm.dll / libmps_ffm.so
+        String worldLib = args[1];                  // the mps-jni cdylib: mps.dll / libmps.so
+
+        try (Arena arena = Arena.ofConfined()) {
+            SymbolLookup probe = SymbolLookup.libraryLookup(Path.of(probeLib), arena);
+            SymbolLookup lib   = SymbolLookup.libraryLookup(Path.of(worldLib), arena);
+
+            // Probe first: struct Bool is one byte, so a probe call returns a group
+            // layout and the handle takes the arena as its first argument.
+            MethodHandle supportsFfm = fn(probe, "abi_supports_ffm",
+                    FunctionDescriptor.of(BOOL));
+            if (((MemorySegment) supportsFfm.invokeExact((SegmentAllocator) arena)).get(JAVA_BYTE, 0L) == 0)
+                throw new IllegalStateException("cdylib reports no FFM surface");
+
+            MethodHandle worldCreate = fn(lib, "cosmos_world_create",
+                    FunctionDescriptor.of(ADDRESS, JAVA_DOUBLE, JAVA_INT, JAVA_INT,
+                            JAVA_INT, JAVA_INT, JAVA_DOUBLE));
+            MethodHandle setCentralBody = fn(lib, "cosmos_world_set_central_body",
+                    FunctionDescriptor.of(JAVA_BYTE, ADDRESS, JAVA_INT));
+            MethodHandle addCelestial = fn(lib, "cosmos_world_add_celestial",
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, JAVA_INT));
+            MethodHandle satelliteBuilder = fn(lib, "cosmos_satellite_builder",
+                    FunctionDescriptor.of(ADDRESS, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE,
+                            JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE));
+            MethodHandle insertBody = fn(lib, "cosmos_world_insert_body",
+                    FunctionDescriptor.of(JAVA_LONG, ADDRESS, ADDRESS));
+            MethodHandle createArena = fn(lib, "cosmos_world_create_shared_arena",
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, JAVA_INT,
+                            ADDRESS, ADDRESS));
+            MethodHandle hohmann = fn(lib, "cosmos_hohmann_departure_velocity",
+                    FunctionDescriptor.of(JAVA_INT, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE,
+                            VEC3, ADDRESS));
+            MethodHandle worldStep = fn(lib, "cosmos_world_step",
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_DOUBLE));
+            MethodHandle rejected = fn(lib, "cosmos_world_get_shared_arena_rejected_commands",
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS));
+            MethodHandle translationOut = fn(lib, "cosmos_body_translation_out",
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS));
+            MethodHandle linvelOut = fn(lib, "cosmos_body_linvel_out",
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS));
+            MethodHandle worldDestroy = fn(lib, "cosmos_world_destroy",
+                    FunctionDescriptor.ofVoid(ADDRESS));
+
+            final double r1   = AU * A_EARTH;            // 1.49598261e11 m
+            final double r2   = AU * A_MARS;             // 2.27943822e11 m
+            final double vC1  = Math.sqrt(MU_SUN / r1);  // 29 784.65 m/s
+            final double vC2  = Math.sqrt(MU_SUN / r2);  // 24 129.14 m/s
+            final double aT   = 0.5 * (r1 + r2);         // 1.88771042e11 m
+
+            // dt, solver iterations, ccd substeps, 2 = Yoshida4, verlet substeps, softening
+            MemorySegment world = (MemorySegment) worldCreate.invokeExact(DT, 8, 0, 2, 1, 0.0);
+            if (world.address() == 0L) throw new IllegalStateException("world creation failed");
+
+            // Heliocentric world: the Sun is the only source.
+            if ((byte) setCentralBody.invokeExact(world, 0) == 0)
+                throw new IllegalStateException("central body");
+            if ((int) addCelestial.invokeExact(world, 0, 0) < 0)
+                throw new IllegalStateException("celestial");
+
+            // Earth's mean orbit, circular speed, prograde in the xy plane.
+            MemorySegment shipBuilder = (MemorySegment) satelliteBuilder.invokeExact(
+                    MASS, r1, 0.0, 0.0, 0.0, vC1, 0.0, 10.0);
+            long ship = (long) insertBody.invokeExact(world, shipBuilder);
+            if (ship == 0L) throw new IllegalStateException("insert failed");
+
+            MemorySegment outAddress = arena.allocate(JAVA_LONG);
+            MemorySegment outSize = arena.allocate(JAVA_LONG);
+            if ((int) createArena.invokeExact(world, 4, 64, outAddress, outSize) != 1)
+                throw new IllegalStateException("shared arena");
+            MemorySegment a = MemorySegment.ofAddress(outAddress.get(JAVA_LONG, 0L))
+                    .reinterpret(outSize.get(JAVA_LONG, 0L));
+
+            // Mandatory handshake: flags bits 16..32 must declare command protocol 3.
+            int flags = a.get(JAVA_INT, 12L);
+            a.set(JAVA_INT, 12L, (flags & 0xFFFF) | (3 << 16));
+
+            // ---- departure: the library's own Hohmann exit gives the post-burn speed
+            MemorySegment v0 = vec(arena, 0.0, vC1, 0.0);
+            MemorySegment departure = arena.allocate(VEC3);
+            if ((int) hohmann.invokeExact(MU_SUN, r1, r2, v0, departure) != 0)
+                throw new IllegalStateException("hohmann departure");
+
+            double dv1 = at(departure, 8) - at(v0, 8);                    // 2 944.80 m/s
+            double tof = PI * Math.sqrt(aT * aT * aT / MU_SUN);           // 22 366 452.89 s
+            System.out.printf("dv1 %.2f m/s, impulse %.0f N s, tof %.2f s (%.2f d)%n",
+                    dv1, MASS * dv1, tof, tof / 86400.0);
+
+            // The burn is an impulse: the arena consumes N s, not m/s.
+            writeImpulse(a, 0,
+                    MASS * (at(departure, 0) - at(v0, 0)),
+                    MASS * (at(departure, 8) - at(v0, 8)),
+                    MASS * (at(departure, 16) - at(v0, 16)));
+            if ((int) worldStep.invokeExact(world, DT) < 0)
+                throw new IllegalStateException("burn step");
+            if ((int) rejected.invokeExact(world) != 0)
+                throw new IllegalStateException("command rejected");
+
+            // ---- coast half a transfer ellipse: 2 236 645 steps of 10 s -----------
+            long steps = Math.round(tof / DT);
+            for (long i = 0; i < steps; i++) {
+                if ((int) worldStep.invokeExact(world, DT) < 0)
+                    throw new IllegalStateException("step rejected at " + i);
+            }
+
+            // ---- read the arrival radius back -------------------------------------
+            MemorySegment p = arena.allocate(VEC3);
+            MemorySegment v = arena.allocate(VEC3);
+            if ((int) translationOut.invokeExact(world, ship, p) != 1)
+                throw new IllegalStateException("translation_out");
+            if ((int) linvelOut.invokeExact(world, ship, v) != 1)
+                throw new IllegalStateException("linvel_out");
+
+            double r = Math.sqrt(at(p, 0) * at(p, 0) + at(p, 8) * at(p, 8)
+                    + at(p, 16) * at(p, 16));
+            double speed = Math.sqrt(at(v, 0) * at(v, 0) + at(v, 8) * at(v, 8)
+                    + at(v, 16) * at(v, 16));
+            double vA = Math.sqrt(MU_SUN * (2.0 / r2 - 1.0 / aT));
+            System.out.printf("arrival r %.9e m, r / r2 %.6f%n", r, r / r2);
+            System.out.printf("arrival speed %.2f m/s, circularisation dv2 %.2f m/s%n",
+                    speed, vC2 - vA);
+
+            worldDestroy.invokeExact(world);
+        }
+    }
+}"##;
+
 /// Earth to Mars - a complete Hohmann transfer with the synodic window.
 ///
 /// Prose lives in `i18n/locales/*.ftl` (`ma-*`); the code lives in the
@@ -281,8 +466,11 @@ pub fn MarsTutorial() -> Element {
                 h2 { class: "section-heading", { t!("ma-s4-title") } }
                 p { class: "p-lead", { t!("ma-s4-p1") } }
                 p { class: "p-muted", { t!("ma-s4-p2") } }
-                div { class: "code-block",
-                    pre { code { { MA_TRANSFER_C } } }
+                div { class: "code-lang-group",
+                    pre { "data-lang": "c", code { { MA_TRANSFER_C } } }
+                    // No jni frame: cosmos_hohmann_departure_velocity and
+                    // cosmos_world_get_shared_arena_rejected_commands have no MPSNative entry.
+                    pre { "data-lang": "ffm", code { { MA_TRANSFER_FFM } } }
                 }
                 p { class: "p-muted", { t!("ma-s4-p3") } }
                 p { class: "p-muted", { t!("ma-s4-p4") } }

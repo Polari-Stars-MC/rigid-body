@@ -1,0 +1,619 @@
+use dioxus::prelude::*;
+use dioxus_i18n::t;
+
+// The code lives in module-level constants, not in `rsx!` string literals: a
+// literal inside `rsx!` is parsed as a format string, so the braces in Java and
+// C would start an interpolation. Interpolating the constant as an expression
+// renders the text verbatim.
+
+const CQ_LOOP_C: &str = r##"/* One host loop: 240 Hz steps, a command frame every fourth step. */
+uint32_t i0 = 0, i2 = 2;                 /* arena indices, resolved through the handle map */
+for (uint32_t step = 0; step < steps; ++step) {
+    if (step % 4 == 0) {                 /* the 60 Hz command frame */
+        ring_push(base, CommandType_SetVelocity, i0, 0.0, 5.0, 0.0);
+        ring_push(base, CommandType_AddForce, i2, 0.0, 480.0, 0.0);
+    }
+    world_step(world, 1.0 / 240.0);      /* drain at the start, then integrate */
+}"##;
+
+const CQ_MAIN_C: &str = r##"/* command_ring.c — one 60 Hz command frame, four 240 Hz steps, three command types.
+ *
+ * Build (from the repository root):
+ *   cc command_ring.c -I crates/mps-core/include -L target/release -lmps -o command_ring
+ *
+ * MPS_CORE_* names come from the generated rigid_body.h. The arena header
+ * offsets are the protocol's (mps_arena::header, also exported as
+ * HEADER_*_OFFSET by mps-unsafe); they are named once here so this file needs a
+ * single include.
+ */
+#include <stdatomic.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "rigid_body.h"
+
+/* Arena header words: u32 unless the comment says u64. */
+enum {
+    OFF_FLAGS = 12,               /* bits 0..16 arena flags, 16..32 host protocol */
+    OFF_CMD_WRITE = 44,           /* command write index / pending count */
+    OFF_BODY_SLOT_STRIDE = 48,    /* bytes per body hot slot */
+    OFF_CMD_SLOT_STRIDE = 56,     /* bytes per command slot (64 in v3) */
+    OFF_HANDLE_MAP = 64,          /* u64: offset of the index -> handle map */
+    OFF_CMD_RING = 96,            /* u64: offset of the command ring */
+    OFF_CMD_REJECTED = 124,       /* cumulative rejected-command counter */
+    OFF_BODY_SLOTS = 152          /* u64: published base of the body slots */
+};
+
+/* Body hot slot: pos 8..32, linvel 32..56, angvel 56..80. */
+enum { OFF_SLOT_LINVEL_Y = 40 };
+
+static void die(const char *what) {
+    fprintf(stderr, "command ring: %s (error code %u)\n", what, last_error_code());
+    exit(1);
+}
+
+static uint32_t hdr_u32(const unsigned char *base, size_t off) {
+    uint32_t value;
+    memcpy(&value, base + off, sizeof value);
+    return value;
+}
+
+static uint64_t hdr_u64(const unsigned char *base, size_t off) {
+    uint64_t value;
+    memcpy(&value, base + off, sizeof value);
+    return value;
+}
+
+/* Complete one command slot, then publish it with the index bump. The bump is
+ * the release, so every slot byte above must be written before it. */
+static void ring_push(unsigned char *base, uint32_t type, uint32_t body,
+                      double a0, double a1, double a2) {
+    const uint32_t index = hdr_u32(base, OFF_CMD_WRITE);
+    const size_t stride = hdr_u32(base, OFF_CMD_SLOT_STRIDE);
+    unsigned char *slot = base + (size_t)hdr_u64(base, OFF_CMD_RING) + (size_t)index * stride;
+    const double args[3] = {a0, a1, a2};
+
+    memcpy(slot + MPS_CORE_CMD_OFF_TYPE, &type, sizeof type);
+    memcpy(slot + MPS_CORE_CMD_OFF_BODY, &body, sizeof body);
+    for (size_t axis = 0; axis < 3; ++axis)
+        memcpy(slot + MPS_CORE_CMD_OFF_ARG0 + axis * MPS_CORE_CMD_ARG_STRIDE,
+               &args[axis], sizeof args[axis]);
+
+    atomic_store_explicit((_Atomic uint32_t *)(base + OFF_CMD_WRITE), index + 1,
+                          memory_order_release);
+}
+
+static RigidBodyHandleRaw make_body(struct WorldHandle *world, double x) {
+    struct RigidBodyBuilderHandle *builder = rigid_body_builder_create(BodyStatus_Dynamic);
+    if (!builder) die("rigid_body_builder_create");
+    rigid_body_builder_set_translation(builder, (struct Vec3){x, 0.0, 0.0});
+    rigid_body_builder_set_additional_mass(builder, 1.0);   /* 1 kg, no collider */
+    RigidBodyHandleRaw handle = world_insert_rigid_body(world, rigid_body_builder_build(builder));
+    if (handle == 0) die("world_insert_rigid_body");
+    return handle;
+}
+
+int main(void) {
+    struct WorldHandle *world = world_create((struct Vec3){0.0, 0.0, 0.0});
+    if (!world) die("world_create");
+
+    const RigidBodyHandleRaw handles[3] = {
+        make_body(world, 0.0), make_body(world, 2.0), make_body(world, 4.0)
+    };
+
+    /* Every capacity has to be above zero. The two out-parameters are optional:
+     * the descriptor is the one call a host maps with. */
+    if (!world_create_shared_arena(world, 8, 8, 8, 64, NULL, NULL)._0)
+        die("world_create_shared_arena");
+
+    uint64_t descriptor[3];
+    if (world_shared_arena_descriptor(world, descriptor, 3) != 3) die("descriptor");
+    unsigned char *base = (unsigned char *)(uintptr_t)descriptor[0];
+    if (hdr_u32(base, OFF_FLAGS) & MPS_CORE_ARENA_FLAG_SEGMENTED)
+        die("segmented arena: map the segments instead");
+
+    /* Handshake, once, before the first command. */
+    uint32_t flags = hdr_u32(base, OFF_FLAGS);
+    const uint32_t host_bits = MPS_CMD_PROTOCOL_VERSION << MPS_CMD_HOST_PROTOCOL_SHIFT;
+    flags = (flags & ((1u << MPS_CMD_HOST_PROTOCOL_SHIFT) - 1u)) | host_bits;
+    memcpy(base + OFF_FLAGS, &flags, sizeof flags);
+
+    /* One 60 Hz command frame: three commands, three command types. */
+    ring_push(base, CommandType_SetVelocity, 0, 0.0, 5.0, 0.0);
+    ring_push(base, CommandType_ApplyImpulse, 1, 0.0, 2.0, 0.0);
+    ring_push(base, CommandType_AddForce, 2, 0.0, 480.0, 0.0);
+
+    for (int step = 0; step < 4; ++step)     /* four 240 Hz steps = one 1/60 s frame */
+        world_step(world, 1.0 / 240.0);
+
+    /* An arena index is a position, not a handle: prove the map still names the
+     * bodies this scene inserted before trusting indices 0, 1 and 2. */
+    const uint64_t map = hdr_u64(base, OFF_HANDLE_MAP);
+    if (map == 0) die("no body handle map");
+    for (uint32_t index = 0; index < 3; ++index) {
+        uint64_t mapped;
+        memcpy(&mapped, base + (size_t)map + (size_t)index * 8, sizeof mapped);
+        if (mapped != handles[index]) die("arena index no longer matches insert order");
+    }
+
+    const uint64_t body_slots = hdr_u64(base, OFF_BODY_SLOTS);
+    const size_t body_stride = hdr_u32(base, OFF_BODY_SLOT_STRIDE);
+    const double expected[3] = {5.0, 2.0, 2.0};
+    for (uint32_t index = 0; index < 3; ++index) {
+        double from_slot;
+        memcpy(&from_slot, base + (size_t)body_slots + (size_t)index * body_stride +
+                              OFF_SLOT_LINVEL_Y, sizeof from_slot);
+
+        struct Vec3 from_abi;
+        rigid_body_get_linvel_out(world, handles[index], &from_abi);   /* second path */
+        if (from_slot != from_abi.y) die("hot slot and rigid_body_get_linvel_out disagree");
+
+        printf("body%u linvel.y = %.6f (expected %.0f)\n", index, from_slot, expected[index]);
+        if (from_slot < expected[index] - 1e-9 || from_slot > expected[index] + 1e-9)
+            die("velocity mismatch");
+    }
+
+    const uint32_t rejected = hdr_u32(base, OFF_CMD_REJECTED);
+    if (rejected != world_get_shared_arena_rejected_commands(world))
+        die("rejected counter reads differently through the ABI");
+    printf("rejected commands: %u\n", rejected);
+    if (rejected != 0) die("a command was rejected; read last_error_message");
+
+    world_destroy_shared_arena(world);
+    world_destroy(world);
+    puts("command ring ok");
+    return 0;
+}"##;
+
+const CQ_MAIN_JNI: &str = r##"// CommandRing.java — the same frame through the published JNI surface.
+// MPSNative.java already declares every call used here:
+//   boolean worldCreateSharedArena(long, int, int, int, int, long, long)
+//   int     worldArenaDescriptor(long, long, int)
+//   int     worldArenaRejectedCommands(long)
+//   long    worldCreate(double, double, double) / void worldStep(long, double)
+//   long    rigidBodyBuilderCreate(int) / long rigidBodyBuilderBuild(long)
+//   void    rigidBodyBuilderSetTranslation(long, double, double, double)
+//   void    rigidBodyBuilderSetAdditionalMass(long, double)
+//   long    worldInsertRigidBody(long, long)
+//   void    rigidBodyGetLinvelOut(long, long, long) / int abiLastErrorCode()
+package org.polaris2023.mps;
+
+import java.lang.foreign.Arena;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+
+import static org.polaris2023.mps.MPSNative.*;
+
+public final class CommandRing {
+    private static final int DYNAMIC = 0;             // BodyStatus_Dynamic
+    // Arena header words: u32 unless the comment says otherwise.
+    private static final int OFF_FLAGS = 12, OFF_CMD_WRITE = 44, OFF_BODY_SLOT_STRIDE = 48,
+            OFF_CMD_SLOT_STRIDE = 56, OFF_HANDLE_MAP = 64, OFF_CMD_RING = 96,
+            OFF_CMD_REJECTED = 124, OFF_BODY_SLOTS = 152, OFF_SLOT_LINVEL_Y = 40;
+    private static final int PROTOCOL_SHIFT = 16, PROTOCOL_VERSION = 3;
+    private static final int ADD_FORCE = 0, SET_VELOCITY = 2, APPLY_IMPULSE = 4;
+
+    public static void main(String[] args) {
+        System.load(args[0]);
+
+        long world = worldCreate(0, 0, 0);             // zero gravity
+        if (world == 0) throw new IllegalStateException("world: " + abiLastErrorCode());
+        long[] handles = { body(world, 0), body(world, 2), body(world, 4) };
+
+        try (Arena arena = Arena.ofConfined()) {
+            if (!worldCreateSharedArena(world, 8, 8, 8, 64, 0, 0))
+                throw new IllegalStateException("arena: " + abiLastErrorCode());
+
+            MemorySegment out = arena.allocate(24);    // [address, size, epoch]
+            if (worldArenaDescriptor(world, out.address(), 3) != 3)
+                throw new IllegalStateException("descriptor: " + abiLastErrorCode());
+            MemorySegment a = MemorySegment.ofAddress(out.get(ValueLayout.JAVA_LONG, 0))
+                    .reinterpret(out.get(ValueLayout.JAVA_LONG, 8));
+
+            a.set(ValueLayout.JAVA_INT, OFF_FLAGS,      // handshake, once
+                    a.get(ValueLayout.JAVA_INT, OFF_FLAGS)
+                            | (PROTOCOL_VERSION << PROTOCOL_SHIFT));
+
+            command(a, SET_VELOCITY, 0, 0, 5, 0);
+            command(a, APPLY_IMPULSE, 1, 0, 2, 0);
+            command(a, ADD_FORCE, 2, 0, 480, 0);
+
+            for (int step = 0; step < 4; step++) worldStep(world, 1.0 / 240.0);
+
+            long map = a.get(ValueLayout.JAVA_LONG, OFF_HANDLE_MAP);
+            long slots = a.get(ValueLayout.JAVA_LONG, OFF_BODY_SLOTS);
+            int stride = a.get(ValueLayout.JAVA_INT, OFF_BODY_SLOT_STRIDE);
+            MemorySegment velocity = arena.allocate(24);           // Vec3 out-parameter
+            double[] expected = { 5.0, 2.0, 2.0 };
+            for (int i = 0; i < 3; i++) {
+                if (a.get(ValueLayout.JAVA_LONG, map + 8L * i) != handles[i])
+                    throw new IllegalStateException("arena index drifted at " + i);
+
+                double vy = a.get(ValueLayout.JAVA_DOUBLE,
+                        slots + (long) i * stride + OFF_SLOT_LINVEL_Y);
+                rigidBodyGetLinvelOut(world, handles[i], velocity.address());
+                if (vy != velocity.get(ValueLayout.JAVA_DOUBLE, 8))
+                    throw new IllegalStateException("slot and ABI disagree at " + i);
+
+                System.out.printf("body%d linvel.y = %.6f (expected %.0f)%n", i, vy, expected[i]);
+                if (Math.abs(vy - expected[i]) > 1e-9)
+                    throw new IllegalStateException("velocity mismatch at " + i);
+            }
+
+            int rejected = a.get(ValueLayout.JAVA_INT, OFF_CMD_REJECTED);
+            if (rejected != worldArenaRejectedCommands(world))
+                throw new IllegalStateException("rejected counter mismatch");
+            System.out.printf("rejected commands: %d%n", rejected);
+
+            // Stop touching `a` before this: the mapping dies with the arena.
+            worldDestroySharedArena(world);
+        }
+        worldDestroy(world);
+        System.out.println("command ring ok");
+    }
+
+    private static long body(long world, double x) {
+        long builder = rigidBodyBuilderCreate(DYNAMIC);
+        rigidBodyBuilderSetTranslation(builder, x, 0, 0);
+        rigidBodyBuilderSetAdditionalMass(builder, 1.0);           // 1 kg, no collider
+        long handle = worldInsertRigidBody(world, rigidBodyBuilderBuild(builder));
+        if (handle == 0) throw new IllegalStateException("insert: " + abiLastErrorCode());
+        return handle;
+    }
+
+    private static void command(MemorySegment a, int type, int body,
+                                double a0, double a1, double a2) {
+        int index = a.get(ValueLayout.JAVA_INT, OFF_CMD_WRITE);
+        long slot = a.get(ValueLayout.JAVA_LONG, OFF_CMD_RING)
+                + (long) index * a.get(ValueLayout.JAVA_INT, OFF_CMD_SLOT_STRIDE);
+        a.set(ValueLayout.JAVA_INT, slot, type);                   // cmd_type at 0
+        a.set(ValueLayout.JAVA_INT, slot + 4, body);               // body_index at 4
+        a.set(ValueLayout.JAVA_DOUBLE, slot + 8, a0);              // a0 at 8
+        a.set(ValueLayout.JAVA_DOUBLE, slot + 16, a1);             // a1 at 16
+        a.set(ValueLayout.JAVA_DOUBLE, slot + 24, a2);             // a2 at 24
+        a.set(ValueLayout.JAVA_INT, OFF_CMD_WRITE, index + 1);     // publish the command
+    }
+}"##;
+
+const CQ_MAIN_FFM: &str = r##"// CommandRingFfm.java — the same scene over FFM downcalls: no JNI wrapper.
+// mps-ffm itself only answers the probes (abi_version, abi_supports_arena);
+// the ring entries are the mps-core C exports, reached through the Linker.
+import java.lang.foreign.*;
+import java.lang.invoke.MethodHandle;
+
+import static java.lang.foreign.ValueLayout.*;
+
+public final class CommandRingFfm {
+    private static final Linker LINKER = Linker.nativeLinker();
+    private static final MemoryLayout VEC3 =
+            MemoryLayout.structLayout(JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE);
+    private static final int OFF_FLAGS = 12, OFF_CMD_WRITE = 44, OFF_BODY_SLOT_STRIDE = 48,
+            OFF_CMD_SLOT_STRIDE = 56, OFF_HANDLE_MAP = 64, OFF_CMD_RING = 96,
+            OFF_CMD_REJECTED = 124, OFF_BODY_SLOTS = 152, OFF_SLOT_LINVEL_Y = 40;
+    private static final int PROTOCOL_SHIFT = 16, PROTOCOL_VERSION = 3;
+    private static SymbolLookup mps;
+
+    public static void main(String[] args) throws Throwable {
+        mps = SymbolLookup.libraryLookup(args[0], Arena.global());
+
+        MethodHandle worldCreate = down("world_create", FunctionDescriptor.of(ADDRESS, VEC3));
+        MethodHandle builderCreate = down("rigid_body_builder_create",
+                FunctionDescriptor.of(ADDRESS, JAVA_INT));
+        MethodHandle setTranslation = down("rigid_body_builder_set_translation",
+                FunctionDescriptor.ofVoid(ADDRESS, VEC3));
+        MethodHandle setMass = down("rigid_body_builder_set_additional_mass",
+                FunctionDescriptor.ofVoid(ADDRESS, JAVA_DOUBLE));
+        MethodHandle build = down("rigid_body_builder_build",
+                FunctionDescriptor.of(ADDRESS, ADDRESS));
+        MethodHandle insert = down("world_insert_rigid_body",
+                FunctionDescriptor.of(JAVA_LONG, ADDRESS, ADDRESS));
+        // struct Bool is one byte wide, so JAVA_BYTE is the exact return width.
+        MethodHandle createArena = down("world_create_shared_arena",
+                FunctionDescriptor.of(JAVA_BYTE, ADDRESS, JAVA_INT, JAVA_INT, JAVA_INT,
+                        JAVA_INT, ADDRESS, ADDRESS));
+        MethodHandle descriptor = down("world_shared_arena_descriptor",
+                FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, JAVA_INT));
+        MethodHandle step = down("world_step", FunctionDescriptor.ofVoid(ADDRESS, JAVA_DOUBLE));
+        MethodHandle linvel = down("rigid_body_get_linvel_out",
+                FunctionDescriptor.ofVoid(ADDRESS, JAVA_LONG, ADDRESS));
+        MethodHandle rejected = down("world_get_shared_arena_rejected_commands",
+                FunctionDescriptor.of(JAVA_INT, ADDRESS));
+        MethodHandle destroyArena = down("world_destroy_shared_arena",
+                FunctionDescriptor.ofVoid(ADDRESS));
+        MethodHandle destroy = down("world_destroy", FunctionDescriptor.ofVoid(ADDRESS));
+
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment world = (MemorySegment) worldCreate.invokeExact(vec(arena, 0, 0, 0));
+            long[] handles = new long[3];
+            for (int i = 0; i < 3; i++) {
+                MemorySegment builder = (MemorySegment) builderCreate.invokeExact(0);   // Dynamic
+                setTranslation.invokeExact(builder, vec(arena, 2.0 * i, 0, 0));
+                setMass.invokeExact(builder, 1.0);
+                handles[i] = (long) insert.invokeExact(world,
+                        (MemorySegment) build.invokeExact(builder));
+            }
+
+            byte created = (byte) createArena.invokeExact(world, 8, 8, 8, 64,
+                    MemorySegment.NULL, MemorySegment.NULL);
+            if (created == 0) throw new IllegalStateException("arena create");
+
+            MemorySegment out = arena.allocate(24);        // [address, size, epoch]
+            if ((int) descriptor.invokeExact(world, out, 3) != 3)
+                throw new IllegalStateException("descriptor");
+            MemorySegment a = MemorySegment.ofAddress(out.get(JAVA_LONG, 0))
+                    .reinterpret(out.get(JAVA_LONG, 8));
+            a.set(JAVA_INT, OFF_FLAGS,                     // handshake, once
+                    a.get(JAVA_INT, OFF_FLAGS) | (PROTOCOL_VERSION << PROTOCOL_SHIFT));
+
+            command(a, 2, 0, 0, 5, 0);      // SetVelocity
+            command(a, 4, 1, 0, 2, 0);      // ApplyImpulse
+            command(a, 0, 2, 0, 480, 0);    // AddForce
+            for (int i = 0; i < 4; i++) step.invokeExact(world, 1.0 / 240.0);
+
+            long map = a.get(JAVA_LONG, OFF_HANDLE_MAP);
+            long slots = a.get(JAVA_LONG, OFF_BODY_SLOTS);
+            int stride = a.get(JAVA_INT, OFF_BODY_SLOT_STRIDE);
+            MemorySegment vec3 = arena.allocate(VEC3);
+            for (int i = 0; i < 3; i++) {
+                if (a.get(JAVA_LONG, map + 8L * i) != handles[i])
+                    throw new IllegalStateException("arena index drifted at " + i);
+
+                double vy = a.get(JAVA_DOUBLE, slots + (long) i * stride + OFF_SLOT_LINVEL_Y);
+                linvel.invokeExact(world, handles[i], vec3);
+                if (vy != vec3.get(JAVA_DOUBLE, 8))
+                    throw new IllegalStateException("slot and ABI disagree at " + i);
+                System.out.printf("body%d linvel.y = %.6f%n", i, vy);
+            }
+
+            int counted = (int) rejected.invokeExact(world);
+            if (counted != a.get(JAVA_INT, OFF_CMD_REJECTED))
+                throw new IllegalStateException("rejected counter mismatch");
+            System.out.printf("rejected commands: %d%n", counted);
+
+            destroyArena.invokeExact(world);    // stop touching `a` from here
+            destroy.invokeExact(world);
+        }
+        System.out.println("command ring ok");
+    }
+
+    private static MethodHandle down(String name, FunctionDescriptor descriptor) {
+        return LINKER.downcallHandle(mps.find(name).orElseThrow(), descriptor);
+    }
+
+    private static MemorySegment vec(Arena arena, double x, double y, double z) {
+        MemorySegment v = arena.allocate(VEC3);
+        v.set(JAVA_DOUBLE, 0, x);
+        v.set(JAVA_DOUBLE, 8, y);
+        v.set(JAVA_DOUBLE, 16, z);
+        return v;
+    }
+
+    private static void command(MemorySegment a, int type, int body,
+                                double a0, double a1, double a2) {
+        int index = a.get(JAVA_INT, OFF_CMD_WRITE);
+        long slot = a.get(JAVA_LONG, OFF_CMD_RING)
+                + (long) index * a.get(JAVA_INT, OFF_CMD_SLOT_STRIDE);
+        a.set(JAVA_INT, slot, type);
+        a.set(JAVA_INT, slot + 4, body);
+        a.set(JAVA_DOUBLE, slot + 8, a0);
+        a.set(JAVA_DOUBLE, slot + 16, a1);
+        a.set(JAVA_DOUBLE, slot + 24, a2);
+        a.set(JAVA_INT, OFF_CMD_WRITE, index + 1);
+    }
+}"##;
+
+const CQ_SCENE_OUT: &str = r##"body0 linvel.y = 5.000000 (expected 5)
+body1 linvel.y = 2.000000 (expected 2)
+body2 linvel.y = 2.000000 (expected 2)
+rejected commands: 0
+command ring ok"##;
+
+/// Command ring — the fixed-step host loop and the ten CommandType values.
+///
+/// The prose is in `i18n/locales/*.ftl` (`cq-*`); the code lives in the
+/// constants above so the page can never ship a snippet the site's own i18n
+/// pipeline mangles. Every C name is the generated header's, every Java name is
+/// the published `MPSNative` surface, and the header offsets are the ones
+/// `mps-arena` publishes.
+pub fn CommandRingTutorial() -> Element {
+    rsx! {
+        section { id: "sec-tutorial-command-ring", class: "doc-section",
+
+        div { class: "page-head",
+            div {
+                div { class: "page-tag", { t!("cq-tag") } }
+                h1 { class: "page-title", { t!("cq-title") } }
+                p { class: "page-desc", { t!("cq-desc") } }
+            }
+            div { class: "page-index", "T·55" }
+        }
+
+        // ── 1. Two clocks, one ring ─────────────────────────────────────
+        div { class: "section-card",
+            h2 { class: "section-heading", { t!("cq-s1-title") } }
+            p { class: "p-lead", { t!("cq-s1-p1") } }
+            p { class: "p-muted", { t!("cq-s1-p2") } }
+            p { class: "p-muted", { t!("cq-s1-p3") } }
+            p { class: "p-muted", { t!("cq-s1-p4") } }
+        }
+
+        // ── 2. The command set ──────────────────────────────────────────
+        div { class: "section-divider",
+            h2 { class: "section-heading", { t!("cq-s2-title") } }
+            p { class: "p-lead", { t!("cq-s2-p1") } }
+
+            div { class: "table-wrap",
+                table {
+                    thead { tr {
+                        th { { t!("cq-s2-th1") } }
+                        th { { t!("cq-s2-th2") } }
+                        th { { t!("cq-s2-th3") } }
+                    } }
+                    tbody {
+                        tr {
+                            td { { t!("cq-s2-r1c1") } }
+                            td { { t!("cq-s2-r1c2") } }
+                            td { { t!("cq-s2-r1c3") } }
+                        }
+                        tr {
+                            td { { t!("cq-s2-r2c1") } }
+                            td { { t!("cq-s2-r2c2") } }
+                            td { { t!("cq-s2-r2c3") } }
+                        }
+                        tr {
+                            td { { t!("cq-s2-r3c1") } }
+                            td { { t!("cq-s2-r3c2") } }
+                            td { { t!("cq-s2-r3c3") } }
+                        }
+                        tr {
+                            td { { t!("cq-s2-r4c1") } }
+                            td { { t!("cq-s2-r4c2") } }
+                            td { { t!("cq-s2-r4c3") } }
+                        }
+                        tr {
+                            td { { t!("cq-s2-r5c1") } }
+                            td { { t!("cq-s2-r5c2") } }
+                            td { { t!("cq-s2-r5c3") } }
+                        }
+                        tr {
+                            td { { t!("cq-s2-r6c1") } }
+                            td { { t!("cq-s2-r6c2") } }
+                            td { { t!("cq-s2-r6c3") } }
+                        }
+                        tr {
+                            td { { t!("cq-s2-r7c1") } }
+                            td { { t!("cq-s2-r7c2") } }
+                            td { { t!("cq-s2-r7c3") } }
+                        }
+                        tr {
+                            td { { t!("cq-s2-r8c1") } }
+                            td { { t!("cq-s2-r8c2") } }
+                            td { { t!("cq-s2-r8c3") } }
+                        }
+                        tr {
+                            td { { t!("cq-s2-r9c1") } }
+                            td { { t!("cq-s2-r9c2") } }
+                            td { { t!("cq-s2-r9c3") } }
+                        }
+                        tr {
+                            td { { t!("cq-s2-r10c1") } }
+                            td { { t!("cq-s2-r10c2") } }
+                            td { { t!("cq-s2-r10c3") } }
+                        }
+                    }
+                }
+            }
+
+            p { class: "p-muted", { t!("cq-s2-p2") } }
+            p { class: "p-muted", { t!("cq-s2-p3") } }
+        }
+
+        // ── 3. Writing at 60 Hz ─────────────────────────────────────────
+        div { class: "section-divider",
+            h2 { class: "section-heading", { t!("cq-s3-title") } }
+            p { class: "p-lead", { t!("cq-s3-p1") } }
+
+            div { class: "code-block",
+                pre { code { { CQ_LOOP_C } } }
+            }
+
+            p { class: "p-muted", { t!("cq-s3-p2") } }
+
+            div { class: "callout-note",
+                p { { t!("cq-s3-p3") } }
+            }
+
+            p { class: "p-muted", { t!("cq-s3-p4") } }
+        }
+
+        // ── 4. What a step drains ───────────────────────────────────────
+        div { class: "section-divider",
+            h2 { class: "section-heading", { t!("cq-s4-title") } }
+            p { class: "p-lead", { t!("cq-s4-p1") } }
+            ol { class: "ol-plain",
+                li { { t!("cq-s4-li1") } }
+                li { { t!("cq-s4-li2") } }
+                li { { t!("cq-s4-li3") } }
+                li { { t!("cq-s4-li4") } }
+                li { { t!("cq-s4-li5") } }
+                li { { t!("cq-s4-li6") } }
+                li { { t!("cq-s4-li7") } }
+                li { { t!("cq-s4-li8") } }
+            }
+            p { class: "p-muted", { t!("cq-s4-p2") } }
+        }
+
+        // ── 5. Rejections ───────────────────────────────────────────────
+        div { class: "section-divider",
+            h2 { class: "section-heading", { t!("cq-s5-title") } }
+            p { class: "p-lead", { t!("cq-s5-p1") } }
+            p { class: "p-muted", { t!("cq-s5-p2") } }
+
+            div { class: "table-wrap",
+                table {
+                    thead { tr {
+                        th { { t!("cq-s5-th1") } }
+                        th { { t!("cq-s5-th2") } }
+                    } }
+                    tbody {
+                        tr {
+                            td { { t!("cq-s5-r1c1") } }
+                            td { { t!("cq-s5-r1c2") } }
+                        }
+                        tr {
+                            td { { t!("cq-s5-r2c1") } }
+                            td { { t!("cq-s5-r2c2") } }
+                        }
+                        tr {
+                            td { { t!("cq-s5-r3c1") } }
+                            td { { t!("cq-s5-r3c2") } }
+                        }
+                        tr {
+                            td { { t!("cq-s5-r4c1") } }
+                            td { { t!("cq-s5-r4c2") } }
+                        }
+                        tr {
+                            td { { t!("cq-s5-r5c1") } }
+                            td { { t!("cq-s5-r5c2") } }
+                        }
+                        tr {
+                            td { { t!("cq-s5-r6c1") } }
+                            td { { t!("cq-s5-r6c2") } }
+                        }
+                        tr {
+                            td { { t!("cq-s5-r7c1") } }
+                            td { { t!("cq-s5-r7c2") } }
+                        }
+                    }
+                }
+            }
+
+            p { class: "p-muted", { t!("cq-s5-p3") } }
+        }
+
+        // ── 6. The complete scene ───────────────────────────────────────
+        div { class: "section-divider",
+            h2 { class: "section-heading", { t!("cq-s6-title") } }
+            p { class: "p-lead", { t!("cq-s6-p1") } }
+
+            div { class: "code-lang-group",
+                pre { "data-lang": "c", code { { CQ_MAIN_C } } }
+                pre { "data-lang": "jni", code { { CQ_MAIN_JNI } } }
+                pre { "data-lang": "ffm", code { { CQ_MAIN_FFM } } }
+            }
+
+            p { class: "p-muted", { t!("cq-s6-p2") } }
+
+            div { class: "code-block",
+                pre { code { { CQ_SCENE_OUT } } }
+            }
+
+            p { class: "p-muted", { t!("cq-s6-p3") } }
+            p { class: "p-muted", { t!("cq-s6-p4") } }
+        }
+
+        }
+    }
+}

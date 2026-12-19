@@ -201,6 +201,163 @@ try (Arena arena = Arena.ofConfined()) {
             damage, ki / 1e6, kr, ac * 1e3);
 }"##;
 
+// MM_BRACKET_JAVA is the jni frame of the worked example; these two carry the
+// same bracket across C and FFM.
+const MM_BRACKET_C: &str = r##"#include <stdio.h>
+#include <stdlib.h>
+
+#include "rigid_body.h"
+
+/* Every entry answers through one f64 and a struct Bool: a false answer is a
+   hard stop, never a stale value. The second argument is only an address, so
+   `out` is read inside the helper, after the call that filled it. */
+static double checked(struct Bool ok, const double *out)
+{
+    if (ok._0 == 0) {
+        fprintf(stderr, "entry rejected: %s\n", last_error_message());
+        exit(1);
+    }
+    return *out;
+}
+
+/* The bracket: a 0.40 m cantilever arm with a 20 mm x 60 mm section, loaded at
+   the tip. */
+const double E = 200.0e9, SY = 600.0e6, SU = 800.0e6;
+const double KIC = 50.0e6, SF = 1200.0e6, B = -0.09;
+const double L = 0.40, W = 0.02, H = 0.06;
+const double I = W * H * H * H / 12.0;     /* 3.6e-7 m^4 */
+const double C = H / 2.0;                  /* 0.03 m */
+
+/* Two blocks, each from P_min to P_max: 0..12 kN for 2e6 cycles, then 0..10 kN
+   for 8e6. */
+const double blocks[2][3] = { { 12000.0, 0.0, 2.0e6 }, { 10000.0, 0.0, 8.0e6 } };
+double ratios[2];
+double peak_all = 0.0;
+double out = 0.0;
+
+for (int i = 0; i < 2; i++) {
+    double pm = (blocks[i][0] + blocks[i][1]) / 2.0;   /* mean load */
+    double pa = (blocks[i][0] - blocks[i][1]) / 2.0;   /* alternating load */
+    double mm = pm * L, ma = pa * L;                   /* root bending moments */
+
+    double sm = checked(material_mechanics_beam_bending_stress(mm, C, I, &out), &out);
+    double sa = checked(material_mechanics_beam_bending_stress(ma, C, I, &out), &out);
+    double peak = sm + sa;
+    peak_all = peak > peak_all ? peak : peak_all;
+
+    double vm = checked(material_mechanics_von_mises_stress(peak, 0.0, 0.0, 0.0, 0.0, 0.0, &out), &out);
+    double ur = checked(material_mechanics_von_mises_yield_check(vm, SY, &out), &out);
+    double sa_eq = checked(material_mechanics_goodman_correction(sa, sm, SU, &out), &out);
+    double nf = checked(material_mechanics_basquin_cycles_to_failure(sa_eq, SF, B, &out), &out);
+    ratios[i] = blocks[i][2] / nf;
+
+    printf("block %d: sm %.1f sa %.1f peak %.1f MPa, safety %.3f, "
+           "saEq %.1f MPa, Nf %.3e, n/Nf %.4f\n",
+           i, sm / 1e6, sa / 1e6, peak / 1e6, 1.0 / ur,
+           sa_eq / 1e6, nf, blocks[i][2] / nf);
+}
+
+double damage = checked(material_mechanics_miners_damage(ratios, 2, &out), &out);
+double ki = checked(material_mechanics_ki_edge_crack(peak_all, 2.0e-3, &out), &out);
+double kr = checked(material_mechanics_fracture_check(ki, KIC, &out), &out);
+double ac = checked(material_mechanics_critical_crack_length(peak_all, KIC, &out), &out);
+
+printf("damage %.3f, K_I %.2f MPa m^0.5 (%.2f of K_IC), a_c %.2f mm\n",
+       damage, ki / 1e6, kr, ac * 1e3);"##;
+
+const MM_BRACKET_FFM: &str = r##"// FFM carries no Java declaration and needs no world: the material entries are
+// pure formula calls that take doubles plus one out pointer and answer a
+// one-byte struct Bool.
+MemoryLayout BOOL = MemoryLayout.structLayout(JAVA_BYTE);   // struct Bool
+Linker linker = Linker.nativeLinker();
+
+try (Arena arena = Arena.ofConfined()) {
+    SymbolLookup probe = SymbolLookup.libraryLookup(Path.of(probeLib), arena);
+    MethodHandle supportsFfm = linker.downcallHandle(
+            probe.find("abi_supports_ffm").orElseThrow(), FunctionDescriptor.of(BOOL));
+    if (((MemorySegment) supportsFfm.invokeExact((SegmentAllocator) arena)).get(JAVA_BYTE, 0) == 0) {
+        throw new IllegalStateException("cdylib reports no FFM surface");
+    }
+    SymbolLookup lib = SymbolLookup.libraryLookup(Path.of(worldLib), arena);
+
+    MethodHandle beamBending = linker.downcallHandle(
+            lib.find("material_mechanics_beam_bending_stress").orElseThrow(),
+            FunctionDescriptor.of(BOOL, C_DOUBLE, C_DOUBLE, C_DOUBLE, ADDRESS));
+    MethodHandle vonMises = linker.downcallHandle(
+            lib.find("material_mechanics_von_mises_stress").orElseThrow(),
+            FunctionDescriptor.of(BOOL, C_DOUBLE, C_DOUBLE, C_DOUBLE,
+                    C_DOUBLE, C_DOUBLE, C_DOUBLE, ADDRESS));
+    MethodHandle vonMisesYield = linker.downcallHandle(
+            lib.find("material_mechanics_von_mises_yield_check").orElseThrow(),
+            FunctionDescriptor.of(BOOL, C_DOUBLE, C_DOUBLE, ADDRESS));
+    MethodHandle goodman = linker.downcallHandle(
+            lib.find("material_mechanics_goodman_correction").orElseThrow(),
+            FunctionDescriptor.of(BOOL, C_DOUBLE, C_DOUBLE, C_DOUBLE, ADDRESS));
+    MethodHandle basquinCycles = linker.downcallHandle(
+            lib.find("material_mechanics_basquin_cycles_to_failure").orElseThrow(),
+            FunctionDescriptor.of(BOOL, C_DOUBLE, C_DOUBLE, C_DOUBLE, ADDRESS));
+    MethodHandle miners = linker.downcallHandle(
+            lib.find("material_mechanics_miners_damage").orElseThrow(),
+            FunctionDescriptor.of(BOOL, ADDRESS, JAVA_INT, ADDRESS));
+    MethodHandle kiEdge = linker.downcallHandle(
+            lib.find("material_mechanics_ki_edge_crack").orElseThrow(),
+            FunctionDescriptor.of(BOOL, C_DOUBLE, C_DOUBLE, ADDRESS));
+    MethodHandle fractureCheck = linker.downcallHandle(
+            lib.find("material_mechanics_fracture_check").orElseThrow(),
+            FunctionDescriptor.of(BOOL, C_DOUBLE, C_DOUBLE, ADDRESS));
+    MethodHandle criticalCrack = linker.downcallHandle(
+            lib.find("material_mechanics_critical_crack_length").orElseThrow(),
+            FunctionDescriptor.of(BOOL, C_DOUBLE, C_DOUBLE, ADDRESS));
+
+    final double E = 200.0e9, SY = 600.0e6, SU = 800.0e6;
+    final double KIC = 50.0e6, SF = 1200.0e6, B = -0.09;
+    final double L = 0.40, W = 0.02, H = 0.06;
+    final double I = W * H * H * H / 12.0;     // 3.6e-7 m^4
+    final double C = H / 2.0;                  // 0.03 m
+
+    // Two blocks, each from P_min to P_max: 0..12 kN for 2e6 cycles, then 0..10 kN for 8e6.
+    double[][] blocks = { { 12_000.0, 0.0, 2.0e6 }, { 10_000.0, 0.0, 8.0e6 } };
+
+    MemorySegment out = arena.allocate(C_DOUBLE);          // one f64, all entries
+    MemorySegment ratios = arena.allocate(C_DOUBLE, blocks.length);
+    double peakAll = 0.0;
+
+    for (int i = 0; i < blocks.length; i++) {
+        double pm = (blocks[i][0] + blocks[i][1]) / 2.0;   // mean load
+        double pa = (blocks[i][0] - blocks[i][1]) / 2.0;   // alternating load
+        double mm = pm * L, ma = pa * L;                   // root bending moments
+
+        double sm = call((MemorySegment) beamBending.invokeExact(arena, mm, C, I, out), out);
+        double sa = call((MemorySegment) beamBending.invokeExact(arena, ma, C, I, out), out);
+        double peak = sm + sa;
+        peakAll = Math.max(peakAll, peak);
+
+        double vm = call((MemorySegment) vonMises.invokeExact(arena, peak, 0.0, 0.0, 0.0, 0.0, 0.0, out), out);
+        double ur = call((MemorySegment) vonMisesYield.invokeExact(arena, vm, SY, out), out);
+        double saEq = call((MemorySegment) goodman.invokeExact(arena, sa, sm, SU, out), out);
+        double nf = call((MemorySegment) basquinCycles.invokeExact(arena, saEq, SF, B, out), out);
+        ratios.setAtIndex(C_DOUBLE, i, blocks[i][2] / nf);
+
+        System.out.printf("block %d: sm %.1f sa %.1f peak %.1f MPa, safety %.3f, "
+                        + "saEq %.1f MPa, Nf %.3e, n/Nf %.4f%n",
+                i, sm / 1e6, sa / 1e6, peak / 1e6, 1.0 / ur,
+                saEq / 1e6, nf, blocks[i][2] / nf);
+    }
+
+    double damage = call((MemorySegment) miners.invokeExact(arena, ratios, blocks.length, out), out);
+    double ki = call((MemorySegment) kiEdge.invokeExact(arena, peakAll, 2.0e-3, out), out);
+    double kr = call((MemorySegment) fractureCheck.invokeExact(arena, ki, KIC, out), out);
+    double ac = call((MemorySegment) criticalCrack.invokeExact(arena, peakAll, KIC, out), out);
+
+    System.out.printf("damage %.3f, K_I %.2f MPa m^0.5 (%.2f of K_IC), a_c %.2f mm%n",
+            damage, ki / 1e6, kr, ac * 1e3);
+}
+
+static double call(MemorySegment answer, MemorySegment out) {
+    if (answer.get(JAVA_BYTE, 0L) == 0) throw new IllegalStateException("entry rejected");
+    return out.get(C_DOUBLE, 0L);
+}"##;
+
 const MM_OUTPUT: &str = r##"block 0: sm 200.0 sa 200.0 peak 400.0 MPa, safety 1.500, saEq 266.7 MPa, Nf 9.055e+06, n/Nf 0.2209
 block 1: sm 166.7 sa 166.7 peak 333.3 MPa, safety 1.800, saEq 210.5 MPa, Nf 1.252e+08, n/Nf 0.0639
 damage 0.285, K_I 35.51 MPa m^0.5 (0.71 of K_IC), a_c 4.97 mm"##;
@@ -293,8 +450,10 @@ pub fn MaterialTutorial() -> Element {
                 h2 { class: "section-heading", { t!("mm-s6-title") } }
                 p { class: "p-lead", { t!("mm-s6-p1") } }
                 p { class: "p-muted", { t!("mm-s6-p2") } }
-                div { class: "code-block",
-                    pre { code { { MM_BRACKET_JAVA } } }
+                div { class: "code-lang-group",
+                    pre { "data-lang": "c", code { { MM_BRACKET_C } } }
+                    pre { "data-lang": "jni", code { { MM_BRACKET_JAVA } } }
+                    pre { "data-lang": "ffm", code { { MM_BRACKET_FFM } } }
                 }
                 p { class: "p-muted", { t!("mm-s6-p3") } }
                 div { class: "code-block",

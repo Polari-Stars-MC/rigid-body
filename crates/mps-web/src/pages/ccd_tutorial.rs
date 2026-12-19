@@ -111,6 +111,211 @@ try (Arena arena = Arena.ofConfined()) {
     worldDestroy(world);
 }"##;
 
+const CCD_S6_MAIN_C: &str = r##"// Complete scene, C surface: a 900 m/s bullet against a 20 mm wall, CCD on then off.
+// build: cc ccd.c -I crates/mps-core/include -L target/release -lmps
+#include <stdio.h>
+
+#include "rigid_body.h"
+
+int main(void) {
+    struct WorldHandle *world = world_create((struct Vec3){ 0.0, 0.0, 0.0 });
+    if (world == NULL) return 1;
+
+    /* 1. The bullet: dynamic, 10 mm diameter. */
+    struct RigidBodyBuilderHandle *builder =
+        rigid_body_builder_create(BodyStatus_Dynamic);
+    rigid_body_builder_set_translation(builder, (struct Vec3){ 0.0, 0.0, 0.0 });
+    rigid_body_builder_set_linvel(builder, (struct Vec3){ 900.0, 0.0, 0.0 });
+    RigidBodyHandleRaw bullet =
+        world_insert_rigid_body(world, rigid_body_builder_build(builder));
+    if (bullet == 0) return 2;
+    if (world_insert_collider_with_parent(world,
+            collider_builder_build(collider_builder_create_sphere(
+                (struct Sphere){ { 0.0, 0.0, 0.0 }, 0.005 })), bullet) == 0) return 3;
+
+    /* 2. The wall: 20 mm thick, parentless, so it never moves. */
+    struct ColliderMemHandle *wall = collider_builder_build(
+        collider_builder_create_obb((struct Obb){
+            { 4.0, 0.0, 0.0 }, { 0.01, 1.0, 1.0 }, { 0.0, 0.0, 0.0, 1.0 } }));
+    if (world_insert_collider(world, wall) == 0) return 4;
+
+    /* 3. CCD: four substeps and the bullet flag. */
+    if (!world_set_integration_parameters(world, 1.0 / 60.0, 4, 4)._0) return 5;
+    if (!rigid_body_enable_ccd(world, bullet, Bool_TRUE)._0) return 6;
+
+    /* 4. One shot with CCD, then the same shot with the budget at zero. */
+    struct Vec3 x;
+    world_step(world, 1.0 / 60.0);
+    rigid_body_get_translation_out(world, bullet, &x);
+    printf("ccd on : x = %.4f m\n", x.x);
+
+    rigid_body_set_translation(world, bullet, (struct Vec3){ 0.0, 0.0, 0.0 }, Bool_TRUE);
+    rigid_body_set_linvel(world, bullet, (struct Vec3){ 900.0, 0.0, 0.0 }, Bool_TRUE);
+    world_set_integration_parameters(world, 1.0 / 60.0, 4, 0);
+    world_step(world, 1.0 / 60.0);
+    rigid_body_get_translation_out(world, bullet, &x);
+    printf("ccd off: x = %.4f m\n", x.x);
+
+    world_destroy(world);
+    return 0;
+}"##;
+
+const CCD_S6_MAIN_FFM: &str = r##"// The same shot through java.lang.foreign. Every entry is a C symbol here; the
+// only declaration is the layout of each by-value struct.
+import java.lang.foreign.*;
+import java.lang.invoke.MethodHandle;
+import java.nio.file.Path;
+
+import static java.lang.foreign.ValueLayout.*;
+
+public final class CcdFfm {
+    static final MemoryLayout BOOL   = MemoryLayout.structLayout(JAVA_BYTE);
+    static final MemoryLayout VEC3   = MemoryLayout.structLayout(C_DOUBLE, C_DOUBLE, C_DOUBLE);
+    static final MemoryLayout QUAT   = MemoryLayout.structLayout(C_DOUBLE, C_DOUBLE, C_DOUBLE, C_DOUBLE);
+    static final MemoryLayout OBB    = MemoryLayout.structLayout(VEC3, VEC3, QUAT);    // 80 bytes
+    static final MemoryLayout SPHERE = MemoryLayout.structLayout(VEC3, C_DOUBLE);      // 32 bytes
+
+    public static void main(String[] args) throws Throwable {
+        Linker linker = Linker.nativeLinker();
+        try (Arena arena = Arena.ofConfined()) {
+            // A struct return makes the handle take a SegmentAllocator first;
+            // invokeExact matches the static type, so bind it as that type.
+            SegmentAllocator alloc = arena;
+            SymbolLookup probe = SymbolLookup.libraryLookup(Path.of(args[0]), arena);  // mps_ffm
+            SymbolLookup lib = SymbolLookup.libraryLookup(Path.of(args[1]), arena);    // libmps
+
+            MethodHandle supportsFfm = down(linker, probe, "abi_supports_ffm",
+                    FunctionDescriptor.of(BOOL));
+            if (((MemorySegment) supportsFfm.invokeExact(alloc)).get(JAVA_BYTE, 0L) == 0) {
+                throw new IllegalStateException("probe: no FFM surface");
+            }
+
+            MethodHandle worldCreate = down(linker, lib, "world_create",
+                    FunctionDescriptor.of(ADDRESS, VEC3));
+            MethodHandle builderCreate = down(linker, lib, "rigid_body_builder_create",
+                    FunctionDescriptor.of(ADDRESS, JAVA_INT));
+            MethodHandle setTranslation = down(linker, lib, "rigid_body_builder_set_translation",
+                    FunctionDescriptor.ofVoid(ADDRESS, VEC3));
+            MethodHandle setLinvel = down(linker, lib, "rigid_body_builder_set_linvel",
+                    FunctionDescriptor.ofVoid(ADDRESS, VEC3));
+            MethodHandle builderBuild = down(linker, lib, "rigid_body_builder_build",
+                    FunctionDescriptor.of(ADDRESS, ADDRESS));
+            MethodHandle insertBody = down(linker, lib, "world_insert_rigid_body",
+                    FunctionDescriptor.of(JAVA_LONG, ADDRESS, ADDRESS));
+            MethodHandle createSphere = down(linker, lib, "collider_builder_create_sphere",
+                    FunctionDescriptor.of(ADDRESS, SPHERE));
+            MethodHandle createObb = down(linker, lib, "collider_builder_create_obb",
+                    FunctionDescriptor.of(ADDRESS, OBB));
+            MethodHandle buildCollider = down(linker, lib, "collider_builder_build",
+                    FunctionDescriptor.of(ADDRESS, ADDRESS));
+            MethodHandle insertWithParent = down(linker, lib, "world_insert_collider_with_parent",
+                    FunctionDescriptor.of(JAVA_LONG, ADDRESS, ADDRESS, JAVA_LONG));
+            MethodHandle insertCollider = down(linker, lib, "world_insert_collider",
+                    FunctionDescriptor.of(JAVA_LONG, ADDRESS, ADDRESS));
+            MethodHandle setParams = down(linker, lib, "world_set_integration_parameters",
+                    FunctionDescriptor.of(BOOL, ADDRESS, C_DOUBLE, JAVA_INT, JAVA_INT));
+            MethodHandle enableCcd = down(linker, lib, "rigid_body_enable_ccd",
+                    FunctionDescriptor.of(BOOL, ADDRESS, JAVA_LONG, BOOL));
+            MethodHandle worldStep = down(linker, lib, "world_step",
+                    FunctionDescriptor.ofVoid(ADDRESS, C_DOUBLE));
+            MethodHandle readOut = down(linker, lib, "rigid_body_get_translation_out",
+                    FunctionDescriptor.ofVoid(ADDRESS, JAVA_LONG, ADDRESS));
+            MethodHandle setBodyTranslation = down(linker, lib, "rigid_body_set_translation",
+                    FunctionDescriptor.of(BOOL, ADDRESS, JAVA_LONG, VEC3, BOOL));
+            MethodHandle setBodyLinvel = down(linker, lib, "rigid_body_set_linvel",
+                    FunctionDescriptor.of(BOOL, ADDRESS, JAVA_LONG, VEC3, BOOL));
+            MethodHandle worldDestroy = down(linker, lib, "world_destroy",
+                    FunctionDescriptor.ofVoid(ADDRESS));
+
+            MemorySegment yes = bool(arena, true);
+            MemorySegment world = (MemorySegment) worldCreate.invokeExact(vec(arena, 0.0, 0.0, 0.0));
+
+            // 1. The bullet: dynamic, 10 mm diameter.
+            MemorySegment builder = (MemorySegment) builderCreate.invokeExact(0);  // Dynamic
+            setTranslation.invokeExact(builder, vec(arena, 0.0, 0.0, 0.0));
+            setLinvel.invokeExact(builder, vec(arena, 900.0, 0.0, 0.0));
+            long bullet = (long) insertBody.invokeExact(world,
+                    (MemorySegment) builderBuild.invokeExact(builder));
+            if (bullet == 0L) throw new IllegalStateException("bullet refused");
+            MemorySegment bulletHull = (MemorySegment) createSphere.invokeExact(
+                    sphere(arena, 0.0, 0.0, 0.0, 0.005));
+            if ((long) insertWithParent.invokeExact(world,
+                    (MemorySegment) buildCollider.invokeExact(bulletHull), bullet) == 0L) {
+                throw new IllegalStateException("bullet collider refused");
+            }
+
+            // 2. The wall: 20 mm thick, parentless, so it never moves.
+            MemorySegment wall = (MemorySegment) createObb.invokeExact(
+                    obb(arena, 4.0, 0.0, 0.0, 0.01, 1.0, 1.0));
+            if ((long) insertCollider.invokeExact(world,
+                    (MemorySegment) buildCollider.invokeExact(wall)) == 0L) {
+                throw new IllegalStateException("wall refused");
+            }
+
+            // 3. CCD: four substeps and the bullet flag.
+            if (((MemorySegment) setParams.invokeExact(alloc, world, 1.0 / 60.0, 4, 4))
+                    .get(JAVA_BYTE, 0L) == 0) throw new IllegalStateException("substeps refused");
+            if (((MemorySegment) enableCcd.invokeExact(alloc, world, bullet, yes))
+                    .get(JAVA_BYTE, 0L) == 0) throw new IllegalStateException("enable refused");
+
+            // 4. One shot with CCD, then the same shot with the budget at zero.
+            MemorySegment x = arena.allocate(VEC3, 8);
+            worldStep.invokeExact(world, 1.0 / 60.0);
+            readOut.invokeExact(world, bullet, x);
+            System.out.printf("ccd on : x = %.4f m%n", x.get(C_DOUBLE, 0L));
+
+            setBodyTranslation.invokeExact(alloc, world, bullet, vec(arena, 0.0, 0.0, 0.0), yes);
+            setBodyLinvel.invokeExact(alloc, world, bullet, vec(arena, 900.0, 0.0, 0.0), yes);
+            setParams.invokeExact(alloc, world, 1.0 / 60.0, 4, 0);
+            worldStep.invokeExact(world, 1.0 / 60.0);
+            readOut.invokeExact(world, bullet, x);
+            System.out.printf("ccd off: x = %.4f m%n", x.get(C_DOUBLE, 0L));
+
+            worldDestroy.invokeExact(world);
+        }
+    }
+
+    static MethodHandle down(Linker linker, SymbolLookup lib, String name, FunctionDescriptor fd) {
+        return linker.downcallHandle(lib.find(name).orElseThrow(), fd);
+    }
+
+    static MemorySegment vec(Arena arena, double x, double y, double z) {
+        MemorySegment v = arena.allocate(VEC3);
+        v.set(C_DOUBLE, 0L, x);
+        v.set(C_DOUBLE, 8L, y);
+        v.set(C_DOUBLE, 16L, z);
+        return v;
+    }
+
+    static MemorySegment sphere(Arena arena, double cx, double cy, double cz, double radius) {
+        MemorySegment s = arena.allocate(SPHERE);
+        s.set(C_DOUBLE, 0L, cx);
+        s.set(C_DOUBLE, 8L, cy);
+        s.set(C_DOUBLE, 16L, cz);
+        s.set(C_DOUBLE, 24L, radius);
+        return s;
+    }
+
+    static MemorySegment obb(Arena arena, double cx, double cy, double cz,
+                             double hx, double hy, double hz) {
+        MemorySegment o = arena.allocate(OBB);
+        o.set(C_DOUBLE, 0L, cx);
+        o.set(C_DOUBLE, 8L, cy);
+        o.set(C_DOUBLE, 16L, cz);
+        o.set(C_DOUBLE, 24L, hx);
+        o.set(C_DOUBLE, 32L, hy);
+        o.set(C_DOUBLE, 40L, hz);
+        o.set(C_DOUBLE, 72L, 1.0);              // quat w; i/j/k stay zero
+        return o;
+    }
+
+    static MemorySegment bool(Arena arena, boolean value) {
+        MemorySegment b = arena.allocate(BOOL);
+        b.set(JAVA_BYTE, 0L, (byte) (value ? 1 : 0));
+        return b;
+    }
+}"##;
+
 /// CCD and fast projectiles — the arithmetic of tunnelling, the two switches,
 /// the measured cost, and one complete bullet-versus-thin-wall scene.
 ///
@@ -227,8 +432,10 @@ pub fn CcdTutorial() -> Element {
             h2 { class: "section-heading", { t!("ccd-s6-title") } }
             p { class: "p-lead", { t!("ccd-s6-p1") } }
             p { class: "p-muted", { t!("ccd-s6-p2") } }
-            div { class: "code-block",
-                pre { code { { CCD_S6_C1 } } }
+            div { class: "code-lang-group",
+                pre { "data-lang": "c", code { { CCD_S6_MAIN_C } } }
+                pre { "data-lang": "jni", code { { CCD_S6_C1 } } }
+                pre { "data-lang": "ffm", code { { CCD_S6_MAIN_FFM } } }
             }
         }
 

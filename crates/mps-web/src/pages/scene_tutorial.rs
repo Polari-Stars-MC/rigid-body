@@ -161,7 +161,7 @@ int main(void) {
     // The same batch attaches the mover's collider; a parented request is never
     // merged, so it comes back as a handle of its own.
     struct RigidBodyBuilderHandle *builder = rigid_body_builder_create(BodyStatus_Dynamic);
-    rigid_body_builder_set_translation(builder, 0.0, 2.0, -18.0);
+    rigid_body_builder_set_translation(builder, (struct Vec3){ 0.0, 2.0, -18.0 });
     RigidBodyHandleRaw ball = world_insert_rigid_body(world, rigid_body_builder_build(builder));
 
     struct ColliderRequest ball_req = { 0 };
@@ -195,6 +195,226 @@ int main(void) {
 
     world_destroy(world);
     return 0;
+}"##;
+
+const SCENE_FULL_FFM: &str = r##"// scene.c through java.lang.foreign. The batch entry is the reason this page has
+// an FFM host at all: mps-jni publishes no world_merge_static_shapes.
+import java.lang.foreign.*;
+import java.lang.invoke.MethodHandle;
+import java.nio.file.Path;
+
+import static java.lang.foreign.ValueLayout.*;
+
+public final class SceneFfm {
+    static final int COLS = 20, ROWS = 20, STATIC_COUNT = COLS * ROWS + 2;
+
+    static final MemoryLayout BOOL   = MemoryLayout.structLayout(JAVA_BYTE);
+    static final MemoryLayout VEC3   = MemoryLayout.structLayout(C_DOUBLE, C_DOUBLE, C_DOUBLE);
+    static final MemoryLayout QUAT   = MemoryLayout.structLayout(C_DOUBLE, C_DOUBLE, C_DOUBLE, C_DOUBLE);
+    static final MemoryLayout GROUPS = MemoryLayout.structLayout(JAVA_INT, JAVA_INT);
+    // ShapeDesc is u32 + four f64; structLayout sums sizes, so the pad is explicit.
+    static final MemoryLayout SHAPE  = MemoryLayout.structLayout(JAVA_INT, MemoryLayout.paddingLayout(4),
+            C_DOUBLE, C_DOUBLE, C_DOUBLE, C_DOUBLE);
+    // Box3DPreset: six f64 then two u32, 56 bytes.
+    static final MemoryLayout PRESET = MemoryLayout.structLayout(C_DOUBLE, C_DOUBLE, C_DOUBLE,
+            C_DOUBLE, C_DOUBLE, C_DOUBLE, JAVA_INT, JAVA_INT);
+    // ColliderRequest, 168 bytes, in field order.
+    static final MemoryLayout REQUEST = MemoryLayout.structLayout(SHAPE, VEC3, QUAT,
+            C_DOUBLE,                 // friction           96
+            C_DOUBLE,                 // restitution        104
+            C_DOUBLE,                 // density            112
+            GROUPS, GROUPS,           // collision / solver 120, 128
+            JAVA_LONG,                // body_parent        136
+            BOOL, MemoryLayout.paddingLayout(3),
+            JAVA_INT,                 // active_events      148
+            JAVA_INT,                 // active_hooks       152
+            MemoryLayout.paddingLayout(4),
+            C_DOUBLE);                // erosion_margin     160
+    // RayHit: u64, f64, Vec3, u32; 48 bytes with the tail pad.
+    static final MemoryLayout RAYHIT = MemoryLayout.structLayout(JAVA_LONG, C_DOUBLE, VEC3, JAVA_INT);
+    // QueryFilterDesc, all zero here: 48 bytes.
+    static final MemoryLayout FILTER = MemoryLayout.structLayout(JAVA_INT, GROUPS, BOOL,
+            MemoryLayout.paddingLayout(3), JAVA_LONG, BOOL, MemoryLayout.paddingLayout(7),
+            JAVA_LONG, BOOL);
+
+    public static void main(String[] args) throws Throwable {
+        Linker linker = Linker.nativeLinker();
+        try (Arena arena = Arena.ofConfined()) {
+            // A struct return makes the handle take a SegmentAllocator first;
+            // invokeExact matches the static type, so bind it as that type.
+            SegmentAllocator alloc = arena;
+            SymbolLookup probe = SymbolLookup.libraryLookup(Path.of(args[0]), arena);  // mps_ffm
+            SymbolLookup lib = SymbolLookup.libraryLookup(Path.of(args[1]), arena);    // libmps
+
+            // struct Bool returns are groups: the handle takes the arena first.
+            MethodHandle abiVersion = linker.downcallHandle(
+                    probe.find("abi_version").orElseThrow(), FunctionDescriptor.of(JAVA_INT));
+            MethodHandle supportsFfm = linker.downcallHandle(
+                    probe.find("abi_supports_ffm").orElseThrow(), FunctionDescriptor.of(BOOL));
+            int version = (int) abiVersion.invokeExact();
+            boolean ffm = ((MemorySegment) supportsFfm.invokeExact(alloc)).get(JAVA_BYTE, 0L) != 0;
+            if (version != 5 || !ffm) throw new IllegalStateException("probe: " + version);
+
+            MethodHandle worldCreate = linker.downcallHandle(lib.find("world_create").orElseThrow(),
+                    FunctionDescriptor.of(ADDRESS, VEC3));
+            MethodHandle presetSticky = linker.downcallHandle(
+                    lib.find("box3d_preset_sticky").orElseThrow(),
+                    FunctionDescriptor.of(PRESET));                       // struct by value out
+            MethodHandle mergeStatic = linker.downcallHandle(
+                    lib.find("world_merge_static_shapes").orElseThrow(),
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, JAVA_INT,
+                            PRESET, ADDRESS, JAVA_INT));
+            MethodHandle castRay = linker.downcallHandle(lib.find("query_cast_ray").orElseThrow(),
+                    FunctionDescriptor.of(RAYHIT, ADDRESS, VEC3, VEC3, C_DOUBLE, BOOL, FILTER));
+            MethodHandle shapeCount = linker.downcallHandle(
+                    lib.find("collider_get_shape_count").orElseThrow(),
+                    FunctionDescriptor.of(JAVA_LONG, ADDRESS, JAVA_LONG));
+            MethodHandle builderCreate = linker.downcallHandle(
+                    lib.find("rigid_body_builder_create").orElseThrow(),
+                    FunctionDescriptor.of(ADDRESS, JAVA_INT));
+            MethodHandle setTranslation = linker.downcallHandle(
+                    lib.find("rigid_body_builder_set_translation").orElseThrow(),
+                    FunctionDescriptor.ofVoid(ADDRESS, VEC3));
+            MethodHandle builderBuild = linker.downcallHandle(
+                    lib.find("rigid_body_builder_build").orElseThrow(),
+                    FunctionDescriptor.of(ADDRESS, ADDRESS));
+            MethodHandle insertBody = linker.downcallHandle(
+                    lib.find("world_insert_rigid_body").orElseThrow(),
+                    FunctionDescriptor.of(JAVA_LONG, ADDRESS, ADDRESS));
+            MethodHandle addColliders = linker.downcallHandle(
+                    lib.find("world_batch_add_colliders").orElseThrow(),
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, JAVA_INT,
+                            PRESET, ADDRESS, JAVA_INT));
+            MethodHandle setThreshold = linker.downcallHandle(
+                    lib.find("collider_set_contact_force_event_threshold").orElseThrow(),
+                    FunctionDescriptor.of(BOOL, ADDRESS, JAVA_LONG, C_DOUBLE));
+            MethodHandle runtimeSettings = linker.downcallHandle(
+                    lib.find("world_apply_runtime_settings").orElseThrow(),
+                    FunctionDescriptor.of(BOOL, ADDRESS, JAVA_INT, JAVA_INT, JAVA_INT,
+                            JAVA_INT, JAVA_INT, JAVA_INT));
+            MethodHandle worldStep = linker.downcallHandle(lib.find("world_step").orElseThrow(),
+                    FunctionDescriptor.ofVoid(ADDRESS, C_DOUBLE));
+            MethodHandle readOut = linker.downcallHandle(
+                    lib.find("rigid_body_get_translation_out").orElseThrow(),
+                    FunctionDescriptor.ofVoid(ADDRESS, JAVA_LONG, ADDRESS));
+            MethodHandle eventCount = linker.downcallHandle(
+                    lib.find("world_contact_force_event_count").orElseThrow(),
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS));
+            MethodHandle lastCode = linker.downcallHandle(
+                    lib.find("last_error_code").orElseThrow(), FunctionDescriptor.of(JAVA_INT));
+            MethodHandle worldDestroy = linker.downcallHandle(
+                    lib.find("world_destroy").orElseThrow(), FunctionDescriptor.ofVoid(ADDRESS));
+
+            MemorySegment world = (MemorySegment) worldCreate.invokeExact(vec(arena, 0.0, -9.81, 0.0));
+            if (world.address() == 0L) throw new IllegalStateException("world_create refused");
+
+            // One contiguous array of 402 requests; the arena zero-fills it, which
+            // is the C `{ 0 }` initialiser.
+            MemorySegment requests = arena.allocate(REQUEST.byteSize() * STATIC_COUNT, 8);
+            for (int c = 0; c < COLS; c++)
+                for (int r = 0; r < ROWS; r++)
+                    cuboid(requests, c * ROWS + r, (c - COLS / 2) * 2.0, 0.0,
+                            (r - ROWS / 2) * 2.0, 1.0, 0.5, 1.0, 0.0);
+            cuboid(requests, COLS * ROWS,       8.0, 0.9, -8.0, 2.0, 0.1, 2.0,  0.35);
+            cuboid(requests, COLS * ROWS + 1,  -8.0, 0.9,  8.0, 2.0, 0.1, 2.0, -0.35);
+
+            MemorySegment preset = (MemorySegment) presetSticky.invokeExact(alloc);
+            MemorySegment handles = arena.allocate(8L * STATIC_COUNT, 8);  // out_capacity >= count
+            int written = (int) mergeStatic.invokeExact(world, requests, STATIC_COUNT,
+                    preset, handles, STATIC_COUNT);
+            if (written != 1 || (int) lastCode.invokeExact() != 0) {
+                throw new IllegalStateException("merge: " + written);
+            }
+            long scene = handles.get(JAVA_LONG, 0L);
+
+            // The ray: origin, direction, max toi, solid, all-zero filter.
+            MemorySegment hit = (MemorySegment) castRay.invokeExact(alloc, world,
+                    vec(arena, 0.0, 6.0, -18.0), vec(arena, 0.0, -1.0, 0.0), 20.0,
+                    bool(arena, true), arena.allocate(FILTER));
+            long hitCollider = hit.get(JAVA_LONG, 0L);
+            if (hitCollider == 0L) throw new IllegalStateException("ray missed");
+            long parts = (long) shapeCount.invokeExact(world, hitCollider);
+            System.out.printf("ray hit the scene at y = %.3f, %d parts%n",
+                    6.0 - hit.get(C_DOUBLE, 8L), parts);
+
+            // The mover: one parented request, so the batch never merges it.
+            MemorySegment builder = (MemorySegment) builderCreate.invokeExact(0);  // Dynamic
+            setTranslation.invokeExact(builder, vec(arena, 0.0, 2.0, -18.0));
+            long ball = (long) insertBody.invokeExact(world,
+                    (MemorySegment) builderBuild.invokeExact(builder));
+            if (ball == 0L) throw new IllegalStateException("ball refused");
+
+            MemorySegment ballReq = arena.allocate(REQUEST);
+            ballReq.set(JAVA_INT, 0L, 0);                  // ShapeType_Ball
+            ballReq.set(C_DOUBLE, 8L, 0.35);               // a = radius
+            ballReq.set(C_DOUBLE, 88L, 1.0);               // rotation w
+            ballReq.set(C_DOUBLE, 96L, 0.4);               // friction
+            ballReq.set(C_DOUBLE, 104L, 0.1);              // restitution
+            ballReq.set(C_DOUBLE, 112L, 1.0);              // density
+            ballReq.set(JAVA_INT, 120L, 1);                // collision memberships
+            ballReq.set(JAVA_INT, 124L, 1);                // collision filter
+            ballReq.set(JAVA_INT, 128L, 1);                // solver memberships
+            ballReq.set(JAVA_INT, 132L, 1);                // solver filter
+            ballReq.set(JAVA_LONG, 136L, ball);            // body_parent
+            MemorySegment ballOut = arena.allocate(8, 8);
+            if ((int) addColliders.invokeExact(world, ballReq, 1, preset, ballOut, 1) != 1) {
+                throw new IllegalStateException("ball collider refused");
+            }
+
+            // The batch carries no threshold and no runtime switches: set both here.
+            setThreshold.invokeExact(alloc, world, scene, 500.0);
+            runtimeSettings.invokeExact(alloc, world, 4, 1, 0, 1, 1, 1);
+
+            for (int i = 0; i < 240; i++) {
+                worldStep.invokeExact(world, 1.0 / 60.0);
+                if ((int) lastCode.invokeExact() != 0) throw new IllegalStateException("step " + i);
+            }
+
+            MemorySegment p = arena.allocate(VEC3, 8);
+            readOut.invokeExact(world, ball, p);
+            System.out.printf("ball at (%.3f, %.3f, %.3f), %d contact-force events%n",
+                    p.get(C_DOUBLE, 0L), p.get(C_DOUBLE, 8L), p.get(C_DOUBLE, 16L),
+                    (int) eventCount.invokeExact(world));
+
+            worldDestroy.invokeExact(world);
+        }
+    }
+
+    // One static cuboid request; the offsets are the fields of REQUEST.
+    static void cuboid(MemorySegment req, int index, double x, double y, double z,
+                       double hx, double hy, double hz, double tiltX) {
+        long b = index * REQUEST.byteSize();
+        req.set(JAVA_INT, b, 1);                                 // ShapeType_Cuboid
+        req.set(C_DOUBLE, b + 8L, hx);
+        req.set(C_DOUBLE, b + 16L, hy);
+        req.set(C_DOUBLE, b + 24L, hz);
+        req.set(C_DOUBLE, b + 40L, x);
+        req.set(C_DOUBLE, b + 48L, y);
+        req.set(C_DOUBLE, b + 56L, z);
+        req.set(C_DOUBLE, b + 64L, Math.sin(0.5 * tiltX));       // quat i
+        req.set(C_DOUBLE, b + 88L, Math.cos(0.5 * tiltX));       // quat w
+        req.set(C_DOUBLE, b + 96L, 0.9);                         // friction
+        req.set(C_DOUBLE, b + 112L, 1.0);                        // density
+        req.set(JAVA_INT, b + 120L, 1);                          // collision memberships
+        req.set(JAVA_INT, b + 124L, 1);                          // collision filter
+        req.set(JAVA_INT, b + 128L, 1);                          // solver memberships
+        req.set(JAVA_INT, b + 132L, 1);                          // solver filter
+        req.set(JAVA_INT, b + 148L, 2);                          // CONTACT_FORCE_EVENTS
+    }
+
+    static MemorySegment vec(Arena arena, double x, double y, double z) {
+        MemorySegment v = arena.allocate(VEC3);
+        v.set(C_DOUBLE, 0L, x);
+        v.set(C_DOUBLE, 8L, y);
+        v.set(C_DOUBLE, 16L, z);
+        return v;
+    }
+
+    static MemorySegment bool(Arena arena, boolean value) {
+        MemorySegment b = arena.allocate(BOOL);
+        b.set(JAVA_BYTE, 0L, (byte) (value ? 1 : 0));
+        return b;
+    }
 }"##;
 
 /// Baking a static scene — batch requests, merge keys, presets, groups, limits.
@@ -357,8 +577,10 @@ pub fn SceneTutorial() -> Element {
             h2 { class: "section-heading", { t!("sc-s6-title") } }
             p { class: "p-lead", { t!("sc-s6-lead") } }
             p { class: "p-muted", { t!("sc-s6-out") } }
-            div { class: "code-block",
-                pre { code { { SCENE_FULL_C } } }
+            // No JNI surface: mps-jni exports no world_merge_static_shapes / batch entry.
+            div { class: "code-lang-group",
+                pre { "data-lang": "c", code { { SCENE_FULL_C } } }
+                pre { "data-lang": "ffm", code { { SCENE_FULL_FFM } } }
             }
         }
 

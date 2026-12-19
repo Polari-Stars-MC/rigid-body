@@ -368,6 +368,297 @@ public static void main(String[] args) {
     }
 }"##;
 
+const CT_ALL_FFM: &str = r##"// CityFfm.java -- the same simulation through java.lang.foreign: six fracture
+// meshes, three sources, 600 frames, and every entry by its C symbol name.
+package org.polaris2023.mps;
+
+import java.lang.foreign.Arena;
+import java.lang.foreign.FunctionDescriptor;
+import java.lang.foreign.Linker;
+import java.lang.foreign.MemoryLayout;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.SymbolLookup;
+import java.lang.invoke.MethodHandle;
+import java.nio.file.Path;
+
+import static java.lang.foreign.ValueLayout.*;
+
+public final class CityFfm {
+    private static final Linker LINKER = Linker.nativeLinker();
+
+    private static final MemoryLayout VEC3 = MemoryLayout.structLayout(C_DOUBLE, C_DOUBLE, C_DOUBLE);
+    private static final MemoryLayout QUAT = MemoryLayout.structLayout(C_DOUBLE, C_DOUBLE, C_DOUBLE, C_DOUBLE);
+    private static final MemoryLayout BOOL = MemoryLayout.structLayout(JAVA_BYTE);
+    // struct Obb { Vec3 center; Vec3 half_extents; Quat rotation; }
+    private static final MemoryLayout OBB  = MemoryLayout.structLayout(VEC3, VEC3, QUAT);
+    // struct ShapeDesc { uint32_t shape_type; double a, b, c, d; } -- 4 pad bytes.
+    private static final MemoryLayout SHAPE = MemoryLayout.structLayout(
+            JAVA_INT, MemoryLayout.paddingLayout(4), C_DOUBLE, C_DOUBLE, C_DOUBLE, C_DOUBLE);
+    // struct FractureMaterial { double youngs, poisson, toughness, energy, density; }
+    private static final MemoryLayout MATERIAL = MemoryLayout.structLayout(
+            C_DOUBLE, C_DOUBLE, C_DOUBLE, C_DOUBLE, C_DOUBLE);
+
+    private static MethodHandle down(SymbolLookup lib, String name, FunctionDescriptor fd) {
+        return LINKER.downcallHandle(lib.find(name).orElseThrow(
+                () -> new IllegalStateException("missing export: " + name)), fd);
+    }
+
+    private static MemorySegment vec(Arena arena, double x, double y, double z) {
+        MemorySegment v = arena.allocate(VEC3);
+        v.set(C_DOUBLE, 0, x);
+        v.set(C_DOUBLE, 8, y);
+        v.set(C_DOUBLE, 16, z);
+        return v;
+    }
+
+    private static MemorySegment obb(Arena arena,
+                                     double cx, double cy, double cz,
+                                     double hx, double hy, double hz) {
+        MemorySegment o = arena.allocate(OBB);
+        o.set(C_DOUBLE, 0, cx);
+        o.set(C_DOUBLE, 8, cy);
+        o.set(C_DOUBLE, 16, cz);
+        o.set(C_DOUBLE, 24, hx);
+        o.set(C_DOUBLE, 32, hy);
+        o.set(C_DOUBLE, 40, hz);
+        o.set(C_DOUBLE, 48, 0.0);   // Quat.i
+        o.set(C_DOUBLE, 56, 0.0);   // Quat.j
+        o.set(C_DOUBLE, 64, 0.0);   // Quat.k
+        o.set(C_DOUBLE, 72, 1.0);   // Quat.w
+        return o;
+    }
+
+    public static void main(String[] args) throws Throwable {
+        try (Arena arena = Arena.ofConfined()) {
+            SymbolLookup probe = SymbolLookup.libraryLookup(Path.of(args[0]), arena);  // mps_ffm
+            MethodHandle supports = down(probe, "abi_supports_ffm", FunctionDescriptor.of(BOOL));
+            if (((MemorySegment) supports.invokeExact((SegmentAllocator) arena)).get(JAVA_BYTE, 0) == 0)
+                throw new IllegalStateException("cdylib reports no FFM surface");
+
+            SymbolLookup lib = SymbolLookup.libraryLookup(Path.of(args[1]), arena);    // libmps
+            MethodHandle worldCreate  = down(lib, "world_create", FunctionDescriptor.of(ADDRESS, VEC3));
+            MethodHandle worldStep    = down(lib, "world_step", FunctionDescriptor.ofVoid(ADDRESS, C_DOUBLE));
+            MethodHandle worldDestroy = down(lib, "world_destroy", FunctionDescriptor.ofVoid(ADDRESS));
+
+            MethodHandle bodyCreate  = down(lib, "rigid_body_builder_create",
+                    FunctionDescriptor.of(ADDRESS, JAVA_INT));
+            MethodHandle bodyBuild   = down(lib, "rigid_body_builder_build",
+                    FunctionDescriptor.of(ADDRESS, ADDRESS));
+            MethodHandle bodyInsert  = down(lib, "world_insert_rigid_body",
+                    FunctionDescriptor.of(JAVA_LONG, ADDRESS, ADDRESS));
+            MethodHandle obbCreate   = down(lib, "collider_builder_create_obb",
+                    FunctionDescriptor.of(ADDRESS, OBB));
+            MethodHandle colliderBuild = down(lib, "collider_builder_build",
+                    FunctionDescriptor.of(ADDRESS, ADDRESS));
+            MethodHandle colliderInsert = down(lib, "world_insert_collider_with_parent",
+                    FunctionDescriptor.of(JAVA_LONG, ADDRESS, ADDRESS, JAVA_LONG));
+
+            MethodHandle granularCreate   = down(lib, "granular_create",
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, VEC3,
+                            C_DOUBLE, C_DOUBLE, C_DOUBLE, C_DOUBLE, C_DOUBLE));
+            MethodHandle granularEnable   = down(lib, "granular_enable_collision",
+                    FunctionDescriptor.of(BOOL, ADDRESS, JAVA_INT, C_DOUBLE, BOOL));
+            MethodHandle grainCount       = down(lib, "granular_particle_count",
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT));
+
+            // Ten parameters: the shape, the placement, the fracture box, a Vec3 seed
+            // array, the material by value and the one-byte connect flag.
+            MethodHandle meshCreate = down(lib, "fracture_mesh_body_create_with_voronoi",
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, SHAPE, VEC3, VEC3, VEC3,
+                            ADDRESS, JAVA_INT, MATERIAL, BOOL, C_DOUBLE));
+            MethodHandle meshTrigger = down(lib, "fracture_mesh_body_set_trigger",
+                    FunctionDescriptor.of(BOOL, ADDRESS, JAVA_INT, JAVA_INT, C_DOUBLE));
+            MethodHandle meshDebris = down(lib, "fracture_mesh_body_link_granular_debris",
+                    FunctionDescriptor.of(BOOL, ADDRESS, JAVA_INT, JAVA_INT,
+                            C_DOUBLE, C_DOUBLE, C_DOUBLE));
+            MethodHandle meshFractured = down(lib, "fracture_mesh_body_is_fractured",
+                    FunctionDescriptor.of(BOOL, ADDRESS, JAVA_INT));
+            MethodHandle meshStress = down(lib, "fracture_mesh_body_set_stress",
+                    FunctionDescriptor.of(BOOL, ADDRESS, JAVA_INT, C_DOUBLE));
+            MethodHandle meshRemove = down(lib, "fracture_mesh_body_remove",
+                    FunctionDescriptor.of(BOOL, ADDRESS, JAVA_INT));
+
+            MethodHandle typhoon = down(lib, "disaster_add_typhoon",
+                    FunctionDescriptor.of(JAVA_BYTE, ADDRESS, VEC3, C_DOUBLE, C_DOUBLE,
+                            VEC3, C_DOUBLE, C_DOUBLE, C_DOUBLE, C_DOUBLE, ADDRESS));
+            MethodHandle tornado = down(lib, "disaster_add_tornado",
+                    FunctionDescriptor.of(JAVA_BYTE, ADDRESS, VEC3, C_DOUBLE, C_DOUBLE,
+                            C_DOUBLE, VEC3, C_DOUBLE, C_DOUBLE, ADDRESS));
+            MethodHandle hail = down(lib, "disaster_add_hail",
+                    FunctionDescriptor.of(JAVA_BYTE, ADDRESS, VEC3,
+                            C_DOUBLE, C_DOUBLE, C_DOUBLE, ADDRESS));
+            MethodHandle advance = down(lib, "disaster_advance",
+                    FunctionDescriptor.of(JAVA_BYTE, ADDRESS, C_DOUBLE));
+            MethodHandle apply = down(lib, "disaster_apply_forces",
+                    FunctionDescriptor.of(JAVA_BYTE, ADDRESS,
+                            C_DOUBLE, C_DOUBLE, C_DOUBLE, C_DOUBLE,
+                            BOOL, ADDRESS, ADDRESS));
+            MethodHandle sampleWind = down(lib, "disaster_sample_wind",
+                    FunctionDescriptor.of(JAVA_BYTE, ADDRESS, VEC3, ADDRESS));
+            MethodHandle disasterRemove = down(lib, "disaster_remove",
+                    FunctionDescriptor.of(JAVA_BYTE, ADDRESS, JAVA_INT));
+
+            MemorySegment world = (MemorySegment) worldCreate.invokeExact(vec(arena, 0.0, -9.81, 0.0));
+            if (world.address() == 0L) throw new IllegalStateException("world_create refused");
+            try {
+                // 1. Ground, pile, material and the six buildings.
+                long ground = (long) bodyInsert.invokeExact(world,
+                        (MemorySegment) bodyBuild.invokeExact(
+                                (MemorySegment) bodyCreate.invokeExact(1)));   // BodyStatus_Fixed
+                colliderInsert.invokeExact(world,
+                        (MemorySegment) colliderBuild.invokeExact(
+                                (MemorySegment) obbCreate.invokeExact(
+                                        obb(arena, 0, -0.5, 0, 200, 0.5, 200))),
+                        ground);
+
+                int pile = (int) granularCreate.invokeExact(world, vec(arena, 0, -9.81, 0),
+                        0.6, 2.0e5, 40.0, 0.6, 0.2);
+                if (pile < 0) throw new IllegalStateException("pile");
+
+                MemorySegment material = arena.allocate(MATERIAL);
+                material.set(C_DOUBLE, 0, 30e9);      // youngs_modulus (Pa)
+                material.set(C_DOUBLE, 8, 0.2);       // poisson_ratio
+                material.set(C_DOUBLE, 16, 1.0e6);    // fracture_toughness
+                material.set(C_DOUBLE, 24, 100.0);    // surface_energy
+                material.set(C_DOUBLE, 32, 400.0);    // density (kg/m3)
+
+                MemorySegment seeds = arena.allocate(24L * 24, 8);   // 24 Vec3, reused per building
+                MemorySegment shape = arena.allocate(SHAPE);
+                shape.set(JAVA_INT, 0, 1);            // ShapeType_Cuboid
+                shape.set(C_DOUBLE, 8, 2.0);          // half extents, after the padded u32
+                shape.set(C_DOUBLE, 16, 4.0);
+                shape.set(C_DOUBLE, 24, 2.0);
+                shape.set(C_DOUBLE, 32, 0.0);         // d is unused
+
+                MemorySegment noConnect = arena.allocate(BOOL);
+                noConnect.set(JAVA_BYTE, 0, (byte) 0);   // connect_fragments 0
+
+                int[] buildings = new int[6];
+                for (int b = 0; b < 6; b++) {
+                    double bx = -12.0 + (b % 3) * 12.0;
+                    double bz = -6.0 + (b / 3) * 12.0;
+
+                    int s = 0;
+                    for (int ix = 0; ix < 2; ix++)
+                        for (int iy = 0; iy < 4; iy++)
+                            for (int iz = 0; iz < 3; iz++) {
+                                seeds.set(C_DOUBLE, s * 24L, -1.0 + ix * 2.0);
+                                seeds.set(C_DOUBLE, s * 24L + 8, -2.4 + iy * 1.6);
+                                seeds.set(C_DOUBLE, s * 24L + 16, -1.2 + iz * 1.2);
+                                s++;
+                            }
+
+                    int raw = (int) meshCreate.invokeExact(world, shape,
+                            vec(arena, bx, 4.0, bz),
+                            vec(arena, -2.0, -4.0, -2.0),
+                            vec(arena, 2.0, 4.0, 2.0),
+                            seeds, 24, material, noConnect, 0.05);
+                    if (raw < 0)                     // 0xFFFF_FFFF: the create was rejected
+                        throw new IllegalStateException("building");
+                    buildings[b] = raw;              // the stable mesh id, not a body handle
+
+                    if (((MemorySegment) meshTrigger.invokeExact(arena, world, buildings[b],
+                            1, 2_000.0)).get(JAVA_BYTE, 0) == 0)
+                        throw new IllegalStateException("trigger");
+                    if (((MemorySegment) meshDebris.invokeExact(arena, world, buildings[b], pile,
+                            2.0, 2_000.0, 0.6)).get(JAVA_BYTE, 0) == 0)
+                        throw new IllegalStateException("debris link");
+                }
+
+                // 2. The three sources.
+                MemorySegment outId = arena.allocate(4);
+                if ((byte) typhoon.invokeExact(world, vec(arena, 30_000, 0, 0), 45.0, 30_000.0,
+                        vec(arena, -8.0, 0, -3.0), 1.0, 0.0, 0.0, 0.0, outId) != 0)
+                    throw new IllegalStateException("typhoon");
+                int typhoonId = outId.get(JAVA_INT, 0);
+
+                if ((byte) tornado.invokeExact(world, vec(arena, 0, 0, 0), 80.0, 12.0, 600.0,
+                        vec(arena, 4.0, 0, 0), 1.0, 0.35, outId) != 0)
+                    throw new IllegalStateException("tornado");
+                int tornadoId = outId.get(JAVA_INT, 0);
+
+                if ((byte) hail.invokeExact(world, vec(arena, 0, 0, 0),
+                        40.0, 400.0, 0.01, outId) != 0)
+                    throw new IllegalStateException("hail");
+                int hailId = outId.get(JAVA_INT, 0);
+
+                // 3. The frame loop.
+                MemorySegment outBodies  = arena.allocate(4);
+                MemorySegment outImpacts = arena.allocate(4);
+                MemorySegment wind       = arena.allocate(VEC3);
+                MemorySegment wake       = arena.allocate(BOOL);
+                wake.set(JAVA_BYTE, 0, (byte) 1);
+                double dt = 1.0 / 60.0;
+                int collapsed = 0;
+
+                for (int f = 0; f < 600; f++) {
+                    if ((byte) advance.invokeExact(world, dt) != 0)
+                        throw new IllegalStateException("advance");
+
+                    for (int b = 0; b < 6; b++) {
+                        boolean broken = ((MemorySegment) meshFractured.invokeExact(
+                                arena, world, buildings[b])).get(JAVA_BYTE, 0) != 0;
+                        if (broken) continue;        // false also answers for a stale id
+
+                        if ((byte) sampleWind.invokeExact(world,
+                                vec(arena, -12.0 + (b % 3) * 12.0, 8.0, -6.0 + (b / 3) * 12.0),
+                                wind) != 0)
+                            throw new IllegalStateException("wind");
+
+                        double vx = wind.get(C_DOUBLE, 0);
+                        double vy = wind.get(C_DOUBLE, 8);
+                        double vz = wind.get(C_DOUBLE, 16);
+                        if (((MemorySegment) meshStress.invokeExact(arena, world, buildings[b],
+                                0.5 * 1.225 * (vx * vx + vy * vy + vz * vz))).get(JAVA_BYTE, 0) == 0)
+                            throw new IllegalStateException("stress");
+                    }
+
+                    if ((byte) apply.invokeExact(world, 1.225, 1.0, 4.0, dt, wake,
+                            outBodies, outImpacts) != 0)
+                        throw new IllegalStateException("apply");
+
+                    worldStep.invokeExact(world, dt);
+
+                    int down = 0;
+                    for (int b = 0; b < 6; b++)
+                        if (((MemorySegment) meshFractured.invokeExact(arena, world, buildings[b]))
+                                .get(JAVA_BYTE, 0) != 0) down++;
+                    if (down != collapsed) {
+                        collapsed = down;
+                        if (((MemorySegment) granularEnable.invokeExact(arena, world, pile, 0.6, wake))
+                                .get(JAVA_BYTE, 0) == 0)
+                            throw new IllegalStateException("coupling");
+                    }
+
+                    if (f % 120 == 0)
+                        System.out.printf("t=%5.1f s collapsed=%d grains=%3d windy=%3d hail=%4d%n",
+                                f * dt, collapsed,
+                                (int) grainCount.invokeExact(world, pile),
+                                outBodies.get(JAVA_INT, 0),
+                                outImpacts.get(JAVA_INT, 0));
+                }
+
+                // 4. The summary.
+                int down = 0;
+                for (int b = 0; b < 6; b++)
+                    if (((MemorySegment) meshFractured.invokeExact(arena, world, buildings[b]))
+                            .get(JAVA_BYTE, 0) != 0) down++;
+                System.out.printf("collapsed %d of 6, %d grains%n",
+                        down, (int) grainCount.invokeExact(world, pile));
+
+                // 5. Teardown in dependency order: meshes, sources, world.
+                for (int b = 0; b < 6; b++)
+                    meshRemove.invokeExact(arena, world, buildings[b]);   // a no-op after a break
+                if ((byte) disasterRemove.invokeExact(world, hailId) != 0) throw new IllegalStateException("hail id");
+                if ((byte) disasterRemove.invokeExact(world, tornadoId) != 0) throw new IllegalStateException("tornado id");
+                if ((byte) disasterRemove.invokeExact(world, typhoonId) != 0) throw new IllegalStateException("typhoon id");
+            } finally {
+                worldDestroy.invokeExact(world);
+            }
+        }
+    }
+}"##;
+
 /// City tutorial — a block of fracture meshes hit by a typhoon, a tornado and a
 /// hailstorm, with the debris routed into a granular body.
 ///
@@ -501,8 +792,11 @@ pub fn CityTutorial() -> Element {
         div { class: "section-divider",
             h2 { class: "section-heading", { t!("ct-s6-title") } }
             p { class: "p-lead", { t!("ct-s6-p1") } }
-            div { class: "code-block",
-                pre { code { { CT_ALL } } }
+            // No C frame: this program is already the JNI host, so the original
+            // stays in the jni frame and only the FFM variant is added.
+            div { class: "code-lang-group",
+                pre { "data-lang": "jni", code { { CT_ALL } } }
+                pre { "data-lang": "ffm", code { { CT_ALL_FFM } } }
             }
             p { class: "p-muted", { t!("ct-s6-p2") } }
         }

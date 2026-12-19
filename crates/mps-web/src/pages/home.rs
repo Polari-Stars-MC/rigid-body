@@ -58,6 +58,21 @@ use crate::metrics::{
     INTEGRATOR_COUNT, JNI_METHOD_COUNT, TEST_COUNT,
 };
 
+use crate::pages::force_field_tutorial::ForceFieldTutorial;
+use crate::pages::servo_tutorial::ServoTutorial;
+use crate::pages::trajectory_tutorial::TrajectoryTutorial;
+use crate::pages::tire_tutorial::TireTutorial;
+use crate::pages::hair_tutorial::HairTutorial;
+use crate::pages::rope_knot_tutorial::RopeKnotTutorial;
+use crate::pages::balloon_tutorial::BalloonTutorial;
+use crate::pages::soft_rigid_tutorial::SoftRigidTutorial;
+use crate::pages::black_hole_merger_tutorial::BlackHoleMergerTutorial;
+use crate::pages::exoplanet_tutorial::ExoplanetTutorial;
+use crate::pages::roche_tutorial::RocheTutorial;
+use crate::pages::lambert_tutorial::LambertTutorial;
+use crate::pages::ffm_host_tutorial::FfmHostTutorial;
+use crate::pages::sleep_tutorial::SleepTutorial;
+use crate::pages::command_ring_tutorial::CommandRingTutorial;
 use crate::pages::api::Api;
 use crate::pages::architecture::Architecture;
 use crate::pages::arena::Arena;
@@ -234,6 +249,10 @@ pub fn Home() -> Element {
                     CollisionFilterTutorial {}
                     RagdollTutorial {}
                     CcdTutorial {}
+                    ForceFieldTutorial {}
+                    ServoTutorial {}
+                    TrajectoryTutorial {}
+                    TireTutorial {}
                     FluidTutorial {}
                     ClothTutorial {}
                     JellyTutorial {}
@@ -241,6 +260,10 @@ pub fn Home() -> Element {
                     GranularTutorial {}
                     TearTutorial {}
                     TerrainTutorial {}
+                    HairTutorial {}
+                    RopeKnotTutorial {}
+                    BalloonTutorial {}
+                    SoftRigidTutorial {}
                     ReentryTutorial {}
                     PerturbationTutorial {}
                     SatelliteTutorial {}
@@ -252,6 +275,10 @@ pub fn Home() -> Element {
                     SpinTutorial {}
                     JupiterTutorial {}
                     StarBlackholeTutorial {}
+                    BlackHoleMergerTutorial {}
+                    ExoplanetTutorial {}
+                    RocheTutorial {}
+                    LambertTutorial {}
                     RendezvousTutorial {}
                     MarsTutorial {}
                     WeatherTutorial {}
@@ -259,6 +286,9 @@ pub fn Home() -> Element {
                     CityTutorial {}
                     TornadoTutorial {}
                     HailTutorial {}
+                    FfmHostTutorial {}
+                    SleepTutorial {}
+                    CommandRingTutorial {}
                     TimelineTutorial {}
                     DebugReplay {}
                     Jni {}

@@ -46,6 +46,43 @@ const RKT_S5_C4: &str = r##"ideal     10 189.800 m/s   (3 281.195 + 4 177.955 + 
 delivered  9 399.860 m/s   (3 281.189 + 4 177.955 + 1 940.716, integral of T/m(t) over the burn)
 required   8 269.506 m/s   (7 371.378 speed + 882.667 gravity + 15.461 drag)"##;
 
+const RKT_S4_C1_FFM: &str = r##"import java.lang.foreign.FunctionDescriptor;
+import java.lang.foreign.Linker;
+import java.lang.foreign.MemoryLayout;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.SymbolLookup;
+import java.lang.invoke.MethodHandle;
+import java.nio.file.Path;
+
+import static java.lang.foreign.ValueLayout.*;
+
+// RocketBurnFfm.java -- the burn loop's one native call through FFM. The stage
+// table, the mass arithmetic and the shared-arena command stay host code, so this
+// is RKT_S4_C1 with `world` as an ADDRESS instead of the JNI handle.
+Linker linker = Linker.nativeLinker();
+SymbolLookup lib = SymbolLookup.libraryLookup(Path.of(worldLib), arena);
+MemoryLayout BOOL = MemoryLayout.structLayout(JAVA_BYTE);   // struct Bool
+
+// Probe the cdylib before the first call: a Bool return goes through an allocator.
+MethodHandle supportsFfm = linker.downcallHandle(
+        lib.find("abi_supports_ffm").orElseThrow(), FunctionDescriptor.of(BOOL));
+if (((MemorySegment) supportsFfm.invokeExact((SegmentAllocator) arena)).get(JAVA_BYTE, 0L) == 0)
+    throw new IllegalStateException("not an FFM-capable build");
+
+MethodHandle cosmosWorldStep = linker.downcallHandle(
+        lib.find("cosmos_world_step").orElseThrow(),
+        FunctionDescriptor.of(JAVA_INT, ADDRESS, C_DOUBLE));
+MethodHandle lastErrorCode = linker.downcallHandle(
+        lib.find("last_error_code").orElseThrow(), FunctionDescriptor.of(JAVA_INT));
+
+// per step, inside the burn: the arithmetic and the command are the lines above,
+// and only the step call changes shape.
+writeCommand(arena, 0 /*AddForce*/, 0 /*body index*/, fx, fy, fz);
+commit(arena);
+int r = (int) cosmosWorldStep.invokeExact(world, DT);  // drain -> integrate -> publish
+if (r < 0) throw new IllegalStateException(
+        "step " + r + ", err " + (int) lastErrorCode.invokeExact());"##;
+
 /// A three-stage rocket reaches orbit — migrated from the README.
 ///
 /// Prose lives in `i18n/locales/*.ftl`; code lives in the constants above so a
@@ -139,8 +176,10 @@ pub fn RocketTutorial() -> Element {
 
             div { class: "section-divider",
                 h2 { class: "section-heading", { t!("rkt-s4-title") } }
-                div { class: "code-block",
-                    pre { code { { RKT_S4_C1 } } }
+                // No C frame: RKT_S4_C1 is a Java-side sketch whose launch body is elided.
+                div { class: "code-lang-group",
+                    pre { "data-lang": "jni", code { { RKT_S4_C1 } } }
+                    pre { "data-lang": "ffm", code { { RKT_S4_C1_FFM } } }
                 }
                 p { class: "p-muted", { t!("rkt-s4-p2") } }
             }

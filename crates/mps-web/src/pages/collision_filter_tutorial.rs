@@ -129,7 +129,7 @@ static struct InteractionGroupsDesc groups(unsigned memberships, unsigned filter
 static RigidBodyHandleRaw falling_body(struct WorldHandle *world, double x, double y, double z,
                                        double vx, double vy, double vz) {
     struct RigidBodyBuilderHandle *b = rigid_body_builder_create(BodyStatus_Dynamic);
-    rigid_body_builder_set_translation(b, x, y, z);
+    rigid_body_builder_set_translation(b, (struct Vec3){ x, y, z });
     rigid_body_builder_set_linvel(b, (struct Vec3){ vx, vy, vz });
     return world_insert_rigid_body(world, rigid_body_builder_build(b));
 }
@@ -237,6 +237,254 @@ int main(void) {
     printf("last error %u\n", last_error_code());
     world_destroy(world);
     return 0;
+}"##;
+
+const FLT_SCENE_FFM: &str = r##"// filters.c through java.lang.foreign. The explicit pair switch is the reason
+// this page has an FFM host: mps-jni exports no world_set_collision_enabled.
+import java.lang.foreign.*;
+import java.lang.invoke.MethodHandle;
+import java.nio.file.Path;
+
+import static java.lang.foreign.ValueLayout.*;
+
+public final class FiltersFfm {
+    static final int TEAM_A = 0x1, TEAM_B = 0x2, WORLD = 0x4, GATE = 0x8;
+
+    static final MemoryLayout BOOL   = MemoryLayout.structLayout(JAVA_BYTE);
+    static final MemoryLayout VEC3   = MemoryLayout.structLayout(C_DOUBLE, C_DOUBLE, C_DOUBLE);
+    static final MemoryLayout GROUPS = MemoryLayout.structLayout(JAVA_INT, JAVA_INT);
+    static final MemoryLayout SHAPE  = MemoryLayout.structLayout(JAVA_INT, MemoryLayout.paddingLayout(4),
+            C_DOUBLE, C_DOUBLE, C_DOUBLE, C_DOUBLE);
+    static final MemoryLayout SPHERE = MemoryLayout.structLayout(VEC3, C_DOUBLE);
+    // QueryFilterDesc: flags, groups, use_groups, exclude_collider,
+    // use_exclude_collider, exclude_rigid_body, use_exclude_rigid_body.
+    static final MemoryLayout FILTER = MemoryLayout.structLayout(JAVA_INT, GROUPS, BOOL,
+            MemoryLayout.paddingLayout(3), JAVA_LONG, BOOL, MemoryLayout.paddingLayout(7),
+            JAVA_LONG, BOOL);
+
+    public static void main(String[] args) throws Throwable {
+        Linker linker = Linker.nativeLinker();
+        try (Arena arena = Arena.ofConfined()) {
+            // A struct return makes the handle take a SegmentAllocator first;
+            // invokeExact matches the static type, so bind it as that type.
+            SegmentAllocator alloc = arena;
+            SymbolLookup probe = SymbolLookup.libraryLookup(Path.of(args[0]), arena);  // mps_ffm
+            SymbolLookup lib = SymbolLookup.libraryLookup(Path.of(args[1]), arena);    // libmps
+
+            MethodHandle supportsFfm = linker.downcallHandle(
+                    probe.find("abi_supports_ffm").orElseThrow(), FunctionDescriptor.of(BOOL));
+            if (((MemorySegment) supportsFfm.invokeExact(alloc)).get(JAVA_BYTE, 0L) == 0) {
+                throw new IllegalStateException("probe: no FFM surface");
+            }
+
+            Api api = new Api(linker, lib);
+            MemorySegment world = (MemorySegment) api.worldCreate.invokeExact(vec(arena, 0.0, -9.81, 0.0));
+            if (world.address() == 0L) throw new IllegalStateException("world_create refused");
+
+            // The world: one static cuboid whose top face is y = 0.1.
+            MemorySegment floor = (MemorySegment) api.createEx.invokeExact(
+                    shape(arena, 1 /* Cuboid */, 20.0, 0.1, 20.0));
+            api.setGroups.invokeExact(floor, groups(arena, WORLD, TEAM_A | TEAM_B | WORLD));
+            api.insertCollider.invokeExact(world, (MemorySegment) api.colliderBuild.invokeExact(floor));
+
+            // Player: falls onto the world.
+            long player = api.fallingBody(arena, world, 3.0, 1.0, 0.0, 0.0, 0.0, 0.0);
+            api.ballOn(arena, world, 0.5, groups(arena, TEAM_A, WORLD | TEAM_B | GATE), player);
+
+            // Sensor: the player spawns inside it. Its masks admit the player, so
+            // only the sensor flag keeps it from pushing; it still reports overlaps.
+            MemorySegment gateBuilder = (MemorySegment) api.createSphere.invokeExact(
+                    sphere(arena, 3.0, 1.0, 0.0, 1.5));
+            api.setSensor.invokeExact(gateBuilder, bool(arena, true));
+            api.setGroups.invokeExact(gateBuilder, groups(arena, GATE, TEAM_A));
+            long gate = (long) api.insertCollider.invokeExact(world,
+                    (MemorySegment) api.colliderBuild.invokeExact(gateBuilder));
+
+            // Teammate: TEAM_B, standing in the bullet's path.
+            long mate = api.fallingBody(arena, world, 0.0, 1.0, 4.0, 0.0, 0.0, 0.0);
+            api.ballOn(arena, world, 0.5, groups(arena, TEAM_B, WORLD | TEAM_A), mate);
+
+            // Bullet: TEAM_A, admitting only the world. It and the teammate share
+            // no admitted bit in either direction, so it passes through the mate.
+            long bullet = api.fallingBody(arena, world, 0.0, 1.0, 8.0, 0.0, 0.0, -20.0);
+            api.ballOn(arena, world, 0.05, groups(arena, TEAM_A, WORLD), bullet);
+
+            // Two props whose masks do admit each other.
+            long propA = api.fallingBody(arena, world, -6.0, 5.0, 0.0, 0.0, 0.0, 0.0);
+            long propACollider = api.ballOn(arena, world, 0.5,
+                    groups(arena, WORLD, WORLD), propA);
+            MemorySegment propB = (MemorySegment) api.createSphere.invokeExact(
+                    sphere(arena, -6.0, 2.0, 0.0, 0.5));
+            api.setGroups.invokeExact(propB, groups(arena, WORLD, WORLD));
+            long propBCollider = (long) api.insertCollider.invokeExact(world,
+                    (MemorySegment) api.colliderBuild.invokeExact(propB));
+
+            // The explicit exclusion: prop A drops through prop B onto the world.
+            api.setPair.invokeExact(world, propACollider, propBCollider, bool(arena, false));
+
+            for (int i = 0; i < 120; i++) api.step.invokeExact(world, 1.0 / 60.0);
+
+            MemorySegment p = arena.allocate(VEC3, 8);
+            MemorySegment mateP = arena.allocate(VEC3, 8);
+            MemorySegment bulletP = arena.allocate(VEC3, 8);
+            MemorySegment propP = arena.allocate(VEC3, 8);
+            api.readOut.invokeExact(world, player, p);
+            api.readOut.invokeExact(world, mate, mateP);
+            api.readOut.invokeExact(world, bullet, bulletP);
+            api.readOut.invokeExact(world, propA, propP);
+            System.out.printf("player y %.3f  teammate x %.3f  bullet z %.3f  prop y %.3f%n",
+                    p.get(C_DOUBLE, 8L), mateP.get(C_DOUBLE, 0L),
+                    bulletP.get(C_DOUBLE, 16L), propP.get(C_DOUBLE, 8L));
+
+            // A probe centred on the sensor: three hits, then two after each removal.
+            MemorySegment probeSphere = sphere(arena, 3.0, 1.0, 0.0, 2.0);
+            MemorySegment hits = arena.allocate(64, 8);    // 8 ColliderHandleRaw slots
+
+            MemorySegment plain = arena.allocate(FILTER);
+            int all = (int) api.intersect.invokeExact(world, probeSphere, plain, hits, 8);
+
+            plain.set(JAVA_INT, 0L, 8);                    // drop sensors
+            int noSensor = (int) api.intersect.invokeExact(world, probeSphere, plain, hits, 8);
+
+            MemorySegment noPlayer = arena.allocate(FILTER);
+            noPlayer.set(JAVA_LONG, 32L, player);          // exclude_rigid_body
+            noPlayer.set(JAVA_BYTE, 40L, (byte) 1);        // use_exclude_rigid_body
+            int noBody = (int) api.intersect.invokeExact(world, probeSphere, noPlayer, hits, 8);
+
+            MemorySegment noGate = arena.allocate(FILTER);
+            noGate.set(JAVA_LONG, 16L, gate);              // exclude_collider
+            noGate.set(JAVA_BYTE, 24L, (byte) 1);          // use_exclude_collider
+            int noCollider = (int) api.intersect.invokeExact(world, probeSphere, noGate, hits, 8);
+
+            System.out.printf("probe: all %d, no sensors %d, no player body %d, no sensor collider %d%n",
+                    all, noSensor, noBody, noCollider);
+
+            // The disabled pair is still two hits: exclusion here is per call.
+            MemorySegment propProbe = sphere(arena, -6.0, 2.0, 0.0, 2.0);
+            int propsAll = (int) api.intersect.invokeExact(world, propProbe,
+                    arena.allocate(FILTER), hits, 8);
+
+            MemorySegment noB = arena.allocate(FILTER);
+            noB.set(JAVA_LONG, 16L, propBCollider);        // exclude_collider
+            noB.set(JAVA_BYTE, 24L, (byte) 1);             // use_exclude_collider
+            int propsOneLess = (int) api.intersect.invokeExact(world, propProbe, noB, hits, 8);
+
+            System.out.printf("props: with the disabled pair %d, after excluding prop B %d%n",
+                    propsAll, propsOneLess);
+
+            System.out.printf("last error %d%n", (int) api.lastCode.invokeExact());
+            api.destroy.invokeExact(world);
+        }
+    }
+
+    // The handles that need more than one call each, kept in one place.
+    static final class Api {
+        final MethodHandle worldCreate, createEx, createSphere, setGroups, setSensor,
+                colliderBuild, insertCollider, insertWithParent, builderCreate, setTranslation,
+                setLinvel, builderBuild, insertBody, setPair, step, readOut, intersect,
+                lastCode, destroy;
+
+        Api(Linker linker, SymbolLookup lib) {
+            worldCreate = down(linker, lib, "world_create",
+                    FunctionDescriptor.of(ADDRESS, VEC3));
+            createEx = down(linker, lib, "collider_builder_create_ex",
+                    FunctionDescriptor.of(ADDRESS, SHAPE));
+            createSphere = down(linker, lib, "collider_builder_create_sphere",
+                    FunctionDescriptor.of(ADDRESS, SPHERE));
+            setGroups = down(linker, lib, "collider_builder_set_collision_groups",
+                    FunctionDescriptor.ofVoid(ADDRESS, GROUPS));
+            setSensor = down(linker, lib, "collider_builder_set_sensor",
+                    FunctionDescriptor.ofVoid(ADDRESS, BOOL));
+            colliderBuild = down(linker, lib, "collider_builder_build",
+                    FunctionDescriptor.of(ADDRESS, ADDRESS));
+            insertCollider = down(linker, lib, "world_insert_collider",
+                    FunctionDescriptor.of(JAVA_LONG, ADDRESS, ADDRESS));
+            insertWithParent = down(linker, lib, "world_insert_collider_with_parent",
+                    FunctionDescriptor.of(JAVA_LONG, ADDRESS, ADDRESS, JAVA_LONG));
+            builderCreate = down(linker, lib, "rigid_body_builder_create",
+                    FunctionDescriptor.of(ADDRESS, JAVA_INT));
+            setTranslation = down(linker, lib, "rigid_body_builder_set_translation",
+                    FunctionDescriptor.ofVoid(ADDRESS, VEC3));
+            setLinvel = down(linker, lib, "rigid_body_builder_set_linvel",
+                    FunctionDescriptor.ofVoid(ADDRESS, VEC3));
+            builderBuild = down(linker, lib, "rigid_body_builder_build",
+                    FunctionDescriptor.of(ADDRESS, ADDRESS));
+            insertBody = down(linker, lib, "world_insert_rigid_body",
+                    FunctionDescriptor.of(JAVA_LONG, ADDRESS, ADDRESS));
+            setPair = down(linker, lib, "world_set_collision_enabled",
+                    FunctionDescriptor.ofVoid(ADDRESS, JAVA_LONG, JAVA_LONG, BOOL));
+            step = down(linker, lib, "world_step",
+                    FunctionDescriptor.ofVoid(ADDRESS, C_DOUBLE));
+            readOut = down(linker, lib, "rigid_body_get_translation_out",
+                    FunctionDescriptor.ofVoid(ADDRESS, JAVA_LONG, ADDRESS));
+            intersect = down(linker, lib, "query_intersect_sphere",
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, SPHERE, FILTER, ADDRESS, JAVA_INT));
+            lastCode = down(linker, lib, "last_error_code", FunctionDescriptor.of(JAVA_INT));
+            destroy = down(linker, lib, "world_destroy", FunctionDescriptor.ofVoid(ADDRESS));
+        }
+
+        long fallingBody(Arena arena, MemorySegment world, double x, double y, double z,
+                         double vx, double vy, double vz) throws Throwable {
+            MemorySegment b = (MemorySegment) builderCreate.invokeExact(0);  // Dynamic
+            setTranslation.invokeExact(b, vec(arena, x, y, z));
+            setLinvel.invokeExact(b, vec(arena, vx, vy, vz));
+            return (long) insertBody.invokeExact(world,
+                    (MemorySegment) builderBuild.invokeExact(b));
+        }
+
+        long ballOn(Arena arena, MemorySegment world, double radius,
+                    MemorySegment mask, long body) throws Throwable {
+            MemorySegment b = (MemorySegment) createSphere.invokeExact(
+                    sphere(arena, 0.0, 0.0, 0.0, radius));
+            setGroups.invokeExact(b, mask);
+            MemorySegment built = (MemorySegment) colliderBuild.invokeExact(b);
+            return body == 0L ? (long) insertCollider.invokeExact(world, built)
+                              : (long) insertWithParent.invokeExact(world, built, body);
+        }
+    }
+
+    static MethodHandle down(Linker linker, SymbolLookup lib, String name, FunctionDescriptor fd) {
+        return linker.downcallHandle(lib.find(name).orElseThrow(), fd);
+    }
+
+    static MemorySegment vec(Arena arena, double x, double y, double z) {
+        MemorySegment v = arena.allocate(VEC3);
+        v.set(C_DOUBLE, 0L, x);
+        v.set(C_DOUBLE, 8L, y);
+        v.set(C_DOUBLE, 16L, z);
+        return v;
+    }
+
+    static MemorySegment groups(Arena arena, int memberships, int filter) {
+        MemorySegment g = arena.allocate(GROUPS);
+        g.set(JAVA_INT, 0L, memberships);
+        g.set(JAVA_INT, 4L, filter);
+        return g;
+    }
+
+    static MemorySegment shape(Arena arena, int type, double a, double b, double c) {
+        MemorySegment s = arena.allocate(SHAPE);
+        s.set(JAVA_INT, 0L, type);
+        s.set(C_DOUBLE, 8L, a);
+        s.set(C_DOUBLE, 16L, b);
+        s.set(C_DOUBLE, 24L, c);
+        return s;
+    }
+
+    static MemorySegment sphere(Arena arena, double cx, double cy, double cz, double radius) {
+        MemorySegment s = arena.allocate(SPHERE);
+        s.set(C_DOUBLE, 0L, cx);
+        s.set(C_DOUBLE, 8L, cy);
+        s.set(C_DOUBLE, 16L, cz);
+        s.set(C_DOUBLE, 24L, radius);
+        return s;
+    }
+
+    static MemorySegment bool(Arena arena, boolean value) {
+        MemorySegment b = arena.allocate(BOOL);
+        b.set(JAVA_BYTE, 0L, (byte) (value ? 1 : 0));
+        return b;
+    }
 }"##;
 
 /// Collision filtering and layers — one scene with teams, a query-only sensor,
@@ -407,8 +655,10 @@ pub fn CollisionFilterTutorial() -> Element {
             p { class: "p-muted", { t!("flt-s5-groups") } }
             p { class: "p-muted", { t!("flt-s5-what") } }
 
-            div { class: "code-block",
-                pre { code { { FLT_SCENE_C } } }
+            // No JNI surface: mps-jni exports no world_set_collision_enabled.
+            div { class: "code-lang-group",
+                pre { "data-lang": "c", code { { FLT_SCENE_C } } }
+                pre { "data-lang": "ffm", code { { FLT_SCENE_FFM } } }
             }
         }
 

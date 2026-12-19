@@ -1,0 +1,497 @@
+use dioxus::prelude::*;
+use dioxus_i18n::t;
+
+// The C program is one translation unit against cosmos.h only: rigid_body.h
+// typedefs struct Bool as well, so the two published headers cannot share a
+// translation unit, and the Lambert solver has no C exit at all. The solve is
+// therefore the Rust block below, and the C program flies the arc it printed -
+// the impulse components are the solver's own output, not a second derivation.
+//
+// The snippets live in module-level constants: a literal inside `rsx!` is
+// parsed as a format string, so every brace in C or Java would start an
+// interpolation. Interpolating the constant as an expression renders verbatim.
+
+const LB_PLAN_RUST: &str = r##"use mps_formula::celestial_data::EARTH_GM;
+use mps_formula::ffi::Vec3;
+use mps_formula::spaceflight::lambert_universal_variable;
+
+// The geometry the C program below flies: a target on the 7 000 km circle and
+// an interceptor 20 deg behind it on the same circle, with 1 800 s to intercept.
+let r_t = 7.0e6;
+let behind = 20.0_f64.to_radians();
+let tof = 1800.0;
+
+// The aim point is analytic: the target's circle advances by n_t tof, so the
+// arc ends at 111.1775 deg and spans 131.1775 deg.
+let n_t = (EARTH_GM / (r_t * r_t * r_t)).sqrt();
+let theta = n_t * tof;
+let r1 = Vec3 { x: r_t * behind.cos(), y: -r_t * behind.sin(), z: 0.0 };
+let r2 = Vec3 { x: r_t * theta.cos(), y: r_t * theta.sin(), z: 0.0 };
+let v_circ = (EARTH_GM / r_t).sqrt();
+
+// The solve: two position vectors, one time of flight, one mu. Prograde true
+// takes the short way (131.1775 deg); false takes the long way (228.8225 deg)
+// through the same two points, which is a different and far more expensive arc.
+let (v1, v2) = lambert_universal_variable(r1, r2, tof, EARTH_GM, true)
+    .expect("the short-way arc converges");
+let (v1_long, _) = lambert_universal_variable(r1, r2, tof, EARTH_GM, false)
+    .expect("the long-way arc converges too");
+
+// Vec3 is a plain repr(C) struct, so the arithmetic is written out. The impulse
+// is v1 minus the circular velocity the interceptor already owns; the speed
+// change alone is only the along-track part of it.
+let speed = |v: Vec3| (v.x * v.x + v.y * v.y + v.z * v.z).sqrt();
+let dvx = v1.x - v_circ * behind.sin();
+let dvy = v1.y - v_circ * behind.cos();
+let dv = (dvx * dvx + dvy * dvy).sqrt();
+let dv_long = ((v1_long.x - v_circ * behind.sin()).powi(2)
+    + (v1_long.y - v_circ * behind.cos()).powi(2)).sqrt();
+
+println!("n_t {n_t:.10e} rad/s, target travel {:.4} deg", theta.to_degrees());
+println!("v1 ({:.4}, {:.4}) m/s, |v1| {:.4}", v1.x, v1.y, speed(v1));
+println!("v2 ({:.4}, {:.4}) m/s, |v2| {:.4}", v2.x, v2.y, speed(v2));
+println!("impulse {dv:.4} m/s, speed-only {:.4} m/s", speed(v2) - v_circ);
+println!("long way {dv_long:.4} m/s");
+
+// n_t 1.0780076125e-3 rad/s, target travel 111.1775 deg
+// v1 (1499.2994, 7793.8783) m/s, |v1| 7936.7775
+// v2 (-7761.4217, -1659.1476) m/s, |v2| 7936.7775
+// impulse 1289.9395 m/s, speed-only 390.7242 m/s
+// long way 14837.6362 m/s
+"##;
+
+const LB_MAIN_C: &str = r##"/* lambert.c - a Lambert interceptor: one impulse puts the interceptor on the
+   transfer arc a two-body solve planned, and the arrival is measured rather
+   than assumed. Build: cc lambert.c -lm -l:libmps.so
+
+   cosmos.h only: rigid_body.h typedefs struct Bool as well, so the two
+   published headers cannot share a translation unit. The solve is the Rust
+   block on this page; this program flies the arc it printed. */
+#include "cosmos.h"
+#include <math.h>
+#include <stdio.h>
+
+#define MU        3.986004415e14       /* m^3/s^2, EARTH_GM */
+#define R_T       7.0e6                /* m, the target's circle */
+#define BEHIND    0.34906585039886590  /* rad, 20 deg behind the target */
+#define TOF       1800.0               /* s, the planned time of flight */
+#define DT        1.0                  /* s, one world step and one burn step */
+#define ISP       300.0                /* s */
+#define G0        9.80665              /* m/s^2, standard gravity */
+#define M_DRY     600.0                /* kg */
+#define M_PROP    900.0                /* kg */
+#define M_TGT     4000.0               /* kg */
+#define MISS_MAX  100.0                /* m, the arrival check */
+
+/* The plan: the Lambert departure velocity at the interceptor's start point,
+   printed by the formula block on this page for this exact geometry. */
+#define V1X 1499.299417
+#define V1Y 7793.878289
+#define V1Z 0.0
+
+/* One impulse of (dvx, dvy, dvz). The burn step is inverted so that its
+   average-mass rule buys exactly this delta-v: consumed = m dv / (Isp g0 +
+   dv / 2), and the mass flow over one step is that consumption over dt. */
+static int burn(struct CosmosWorld *w, uint64_t body, double dvx, double dvy,
+                double dvz, double *mass)
+{
+    double dv = sqrt(dvx * dvx + dvy * dvy + dvz * dvz);
+    struct Vec3 dir = { dvx, dvy, dvz };    /* normalised inside the entry */
+    if (!(dv > 0.0)) return 0;
+    double m = cosmos_body_mass(w, body);
+    if (!(m > M_DRY)) return 0;
+    double consumed = m * dv / (ISP * G0 + 0.5 * dv);
+    if (consumed > m - M_DRY) consumed = m - M_DRY;
+    return cosmos_apply_body_burn(w, body, M_DRY, ISP, consumed / DT, dir, DT,
+                                  mass) == 0;
+}
+
+int main(void)
+{
+    /* 1. One world, Earth as the only field: degree 0 is a point mass, so the
+          two-body arc is the whole dynamics. */
+    struct CosmosWorld *w = cosmos_world_create(DT, 8, 0, 2, 1, 0.0);
+    if (w == NULL) return 1;
+    if (!cosmos_world_set_central_body(w, 3)) return 1;   /* Earth */
+    if (cosmos_world_add_celestial(w, 3, 0) < 0) return 1;
+
+    /* 2. The target runs the 7 000 km circle; the interceptor trails it by
+          20 deg on the same circle at the same speed, so a coast never closes
+          the gap - the arc is the only thing that can. */
+    double v_t = sqrt(MU / R_T);
+    uint64_t target = cosmos_world_insert_body(w,
+        cosmos_satellite_builder(M_TGT, R_T, 0.0, 0.0, 0.0, v_t, 0.0, 5.0));
+    uint64_t interceptor = cosmos_world_insert_body(w,
+        cosmos_satellite_builder(M_DRY + M_PROP, R_T * cos(BEHIND),
+            -R_T * sin(BEHIND), 0.0, v_t * sin(BEHIND), v_t * cos(BEHIND), 0.0,
+            5.0));
+    if (target == 0 || interceptor == 0) return 1;
+
+    /* 3. The aim point is where the target will be, not where it is: its
+          circle advances by n_t TOF, so r2 needs no lookahead state. */
+    double n_t = 0.0;
+    if (cosmos_mean_motion(MU, R_T, &n_t) != 0) return 1;
+    double th = n_t * TOF;
+    struct Vec3 r2 = { R_T * cos(th), R_T * sin(th), 0.0 };
+
+    /* 4. One impulse onto the arc, measured against the velocity the body
+          actually has: the solver planned v1, the burner adds v1 - v_now. */
+    struct Vec3 v_now, v1 = { V1X, V1Y, V1Z };
+    if (cosmos_body_linvel_out(w, interceptor, &v_now) != 1) return 1;
+    double ax = v1.x - v_now.x, ay = v1.y - v_now.y, az = v1.z - v_now.z;
+    double mass = M_DRY + M_PROP;
+    if (!burn(w, interceptor, ax, ay, az, &mass)) return 1;
+    printf("aim %.0f %.0f m, target travel %.4f deg, burn %.3f m/s,"
+           " mass %.2f kg\n", r2.x, r2.y, th * 57.29577951308232,
+           sqrt(ax * ax + ay * ay + az * az), mass);
+
+    /* 5. Coast the planned time of flight, then measure the miss, which is the
+          only claim this program makes about the solve. */
+    for (int i = 0; i < (int)(TOF / DT + 0.5); i++)
+        if (cosmos_world_step(w, DT) < 0) return 1;
+
+    struct Vec3 pc, pt;
+    if (cosmos_body_translation_out(w, interceptor, &pc) != 1) return 1;
+    if (cosmos_body_translation_out(w, target, &pt) != 1) return 1;
+    double rx = pc.x - pt.x, ry = pc.y - pt.y, rz = pc.z - pt.z;
+    double miss = sqrt(rx * rx + ry * ry + rz * rz);
+    printf("arrival miss %.3f m (limit %.0f)\n", miss, MISS_MAX);
+    cosmos_world_destroy(w);
+    if (miss > MISS_MAX) {
+        printf("intercept failed\n");
+        return 1;
+    }
+    printf("intercept ok\n");
+    return 0;
+}
+"##;
+
+const LB_MAIN_JNI: &str = r##"// LambertIntercept.java - the same intercept through the JNI surface.
+package org.polaris2023.mps;
+
+import java.lang.foreign.Arena;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+
+import static org.polaris2023.mps.MPSNative.*;
+
+public final class LambertIntercept {
+    private static final double MU = 3.986004415e14;            // EARTH_GM, m^3/s^2
+    private static final double R_T = 7.0e6;                    // m, the target's circle
+    private static final double BEHIND = 0.34906585039886590;   // rad, 20 deg
+    private static final double TOF = 1800.0;                   // s
+    private static final double DT = 1.0;                       // s
+    private static final double V1X = 1499.299417;              // the plan, m/s
+    private static final double V1Y = 7793.878289;
+    private static final double M_AFTER = 960.5720;             // kg, after the 1289.94 m/s burn
+    private static final double LIMIT = 100.0;                  // m
+
+    public static void main(String[] args) {
+        System.load(args[0]);                                   // libmps.so / mps.dll / libmps.dylib
+
+        // Handles are -1 on failure on the JNI side, because 0 is a real body
+        // handle; the C entry returns NULL and the layer translates it.
+        long world = cosmosWorldCreate(DT, 8, 0, 2, 1, 0.0);
+        if (world == -1) throw new IllegalStateException("world creation failed");
+        if (!cosmosWorldSetCentralBody(world, 3)) throw new IllegalStateException("no Earth");
+        if (cosmosWorldAddCelestial(world, 3, 0) < 0) throw new IllegalStateException("no field");
+
+        double vT = Math.sqrt(MU / R_T);
+        long target = cosmosWorldInsertBody(world,
+                cosmosSatelliteBuilder(4000.0, R_T, 0.0, 0.0, 0.0, vT, 0.0, 5.0));
+        // The JNI surface publishes no burn entry and no velocity setter for a
+        // cosmos body, so the plan goes where a velocity is accepted: the builder.
+        // A body inserted with v1 at the interceptor's position is a body that has
+        // already burned, and the two-body arc never reads its mass.
+        long interceptor = cosmosWorldInsertBody(world, cosmosSatelliteBuilder(M_AFTER,
+                R_T * Math.cos(BEHIND), -R_T * Math.sin(BEHIND), 0.0,
+                V1X, V1Y, 0.0, 5.0));
+        if (target == -1 || interceptor == -1) throw new IllegalStateException("insert failed");
+
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment p = arena.allocate(24);               // Vec3 = 3 x f64
+            for (int i = 0; i < (int) (TOF / DT + 0.5); i++) {
+                if (cosmosWorldStep(world, DT) < 0) throw new IllegalStateException("step");
+            }
+            if (cosmosBodyTranslationOut(world, interceptor, p.address()) != 1)
+                throw new IllegalStateException("read interceptor");
+            double px = p.get(ValueLayout.JAVA_DOUBLE, 0);
+            double py = p.get(ValueLayout.JAVA_DOUBLE, 8);
+            if (cosmosBodyTranslationOut(world, target, p.address()) != 1)
+                throw new IllegalStateException("read target");
+            double miss = Math.hypot(px - p.get(ValueLayout.JAVA_DOUBLE, 0),
+                                     py - p.get(ValueLayout.JAVA_DOUBLE, 8));
+            System.out.printf("arrival miss %.3f m%n", miss);
+            if (miss > LIMIT) throw new IllegalStateException("intercept failed");
+            System.out.println("intercept ok");
+        } finally {
+            cosmosWorldDestroy(world);
+        }
+    }
+}
+"##;
+
+const LB_MAIN_FFM: &str = r##"// LambertInterceptFfm.java - the same intercept, C symbols through java.lang.foreign.
+package org.polaris2023.mps;
+
+import java.lang.foreign.Arena;
+import java.lang.foreign.FunctionDescriptor;
+import java.lang.foreign.Linker;
+import java.lang.foreign.MemoryLayout;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.SymbolLookup;
+import java.lang.invoke.MethodHandle;
+
+import static java.lang.foreign.ValueLayout.*;
+
+public final class LambertInterceptFfm {
+    private static final Linker LINKER = Linker.nativeLinker();
+    private static final MemoryLayout VEC3 = MemoryLayout.structLayout(
+            JAVA_DOUBLE.withName("x"), JAVA_DOUBLE.withName("y"), JAVA_DOUBLE.withName("z"));
+
+    private static final double MU = 3.986004415e14;
+    private static final double R_T = 7.0e6;
+    private static final double BEHIND = 0.34906585039886590;
+    private static final double TOF = 1800.0, DT = 1.0;
+    private static final double V1X = 1499.299417, V1Y = 7793.878289;
+    private static final double M0 = 1500.0, M_DRY = 600.0, ISP = 300.0, G0 = 9.80665;
+    private static final double LIMIT = 100.0;
+
+    private static MethodHandle find(SymbolLookup lookup, String symbol,
+                                     MemoryLayout result, MemoryLayout... args) {
+        return LINKER.downcallHandle(
+                lookup.find(symbol).orElseThrow(() -> new IllegalStateException("missing " + symbol)),
+                FunctionDescriptor.of(result, args));
+    }
+
+    public static void main(String[] args) throws Throwable {
+        System.load(args[0]);        // libmps: the cosmos entries, the probe, and the burn
+
+        SymbolLookup lookup = SymbolLookup.loaderLookup();
+        // struct Bool is one byte and arrives in the integer return register.
+        if ((byte) find(lookup, "abi_supports_ffm", JAVA_BYTE).invokeExact() == 0)
+            throw new IllegalStateException("abi_supports_ffm() is false");
+
+        MethodHandle worldCreate = find(lookup, "cosmos_world_create", ADDRESS,
+                JAVA_DOUBLE, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_DOUBLE);
+        MethodHandle setCentral = find(lookup, "cosmos_world_set_central_body", JAVA_BYTE,
+                ADDRESS, JAVA_INT);
+        MethodHandle addCelestial = find(lookup, "cosmos_world_add_celestial", JAVA_INT,
+                ADDRESS, JAVA_INT, JAVA_INT);
+        MethodHandle satellite = find(lookup, "cosmos_satellite_builder", ADDRESS,
+                JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE,
+                JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE);
+        MethodHandle insertBody = find(lookup, "cosmos_world_insert_body", JAVA_LONG,
+                ADDRESS, ADDRESS);
+        MethodHandle linvelOut = find(lookup, "cosmos_body_linvel_out", JAVA_INT,
+                ADDRESS, JAVA_LONG, ADDRESS);
+        MethodHandle translationOut = find(lookup, "cosmos_body_translation_out", JAVA_INT,
+                ADDRESS, JAVA_LONG, ADDRESS);
+        MethodHandle step = find(lookup, "cosmos_world_step", JAVA_INT,
+                ADDRESS, JAVA_DOUBLE);
+        // struct Vec3 travels by value, so the direction is a 24-byte group.
+        MethodHandle burn = find(lookup, "cosmos_apply_body_burn", JAVA_INT,
+                ADDRESS, JAVA_LONG, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE,
+                VEC3, JAVA_DOUBLE, ADDRESS);
+        MethodHandle destroy = LINKER.downcallHandle(
+                lookup.find("cosmos_world_destroy").orElseThrow(),
+                FunctionDescriptor.ofVoid(ADDRESS));
+
+        MemorySegment world = (MemorySegment) worldCreate.invokeExact(DT, 8, 0, 2, 1, 0.0);
+        if (world.address() == 0) throw new IllegalStateException("world creation failed");
+        try (Arena arena = Arena.ofConfined()) {
+            if ((byte) setCentral.invokeExact(world, 3) == 0)
+                throw new IllegalStateException("no Earth");
+            if ((int) addCelestial.invokeExact(world, 3, 0) < 0)
+                throw new IllegalStateException("no field");
+
+            double vT = Math.sqrt(MU / R_T);
+            MemorySegment targetBuilder = (MemorySegment) satellite.invokeExact(
+                    4000.0, R_T, 0.0, 0.0, 0.0, vT, 0.0, 5.0);
+            long target = (long) insertBody.invokeExact(world, targetBuilder);
+            MemorySegment interceptorBuilder = (MemorySegment) satellite.invokeExact(M0,
+                    R_T * Math.cos(BEHIND), -R_T * Math.sin(BEHIND), 0.0,
+                    vT * Math.sin(BEHIND), vT * Math.cos(BEHIND), 0.0, 5.0);
+            long interceptor = (long) insertBody.invokeExact(world, interceptorBuilder);
+            // The C contract answers 0 for a failed insert; the JNI layer has to
+            // translate that to -1, because 0 is a legitimate packed handle here.
+            if (target == 0 || interceptor == 0) throw new IllegalStateException("insert failed");
+
+            // v1 - v_now, then the burn step's average-mass rule inverted, so the
+            // impulse is sized in m/s and bought exactly.
+            MemorySegment out = arena.allocate(24);
+            if ((int) linvelOut.invokeExact(world, interceptor, out) != 1)
+                throw new IllegalStateException("read velocity");
+            double dvx = V1X - out.get(JAVA_DOUBLE, 0);
+            double dvy = V1Y - out.get(JAVA_DOUBLE, 8);
+            double dv = Math.hypot(dvx, dvy);
+            double consumed = M0 * dv / (ISP * G0 + 0.5 * dv);
+            MemorySegment v = arena.allocate(VEC3);
+            v.set(JAVA_DOUBLE, 0, dvx);
+            v.set(JAVA_DOUBLE, 8, dvy);
+            v.set(JAVA_DOUBLE, 16, 0.0);
+            MemorySegment massOut = arena.allocate(8);
+            if ((int) burn.invokeExact(world, interceptor, M_DRY, ISP, consumed / DT,
+                    v, DT, massOut) != 0)
+                throw new IllegalStateException("burn rejected");
+
+            for (int i = 0; i < (int) (TOF / DT + 0.5); i++)
+                if ((int) step.invokeExact(world, DT) < 0) throw new IllegalStateException("step");
+
+            if ((int) translationOut.invokeExact(world, interceptor, out) != 1)
+                throw new IllegalStateException("read interceptor");
+            double px = out.get(JAVA_DOUBLE, 0), py = out.get(JAVA_DOUBLE, 8);
+            if ((int) translationOut.invokeExact(world, target, out) != 1)
+                throw new IllegalStateException("read target");
+            double miss = Math.hypot(px - out.get(JAVA_DOUBLE, 0),
+                                     py - out.get(JAVA_DOUBLE, 8));
+            System.out.printf("burn %.3f m/s, mass %.3f kg, arrival miss %.3f m%n",
+                    dv, massOut.get(JAVA_DOUBLE, 0), miss);
+            if (miss > LIMIT) throw new IllegalStateException("intercept failed");
+            System.out.println("intercept ok");
+        } finally {
+            destroy.invokeExact(world);
+        }
+    }
+}
+"##;
+
+/// Lambert intercept - one impulse onto a transfer arc solved from two positions.
+///
+/// Prose lives in `i18n/locales/*.ftl` (`lb-*`); the code lives in the constants
+/// above, so no snippet passes through the i18n pipeline. The C program is
+/// cosmos-only and the Lambert solve is the Rust block, because `cosmos.h` and
+/// `rigid_body.h` both typedef `struct Bool` and the solver has no C exit.
+pub fn LambertTutorial() -> Element {
+    rsx! {
+        section { id: "sec-tutorial-lambert", class: "doc-section",
+
+        div { class: "page-head",
+            div {
+                div { class: "page-tag", { t!("lb-tag") } }
+                h1 { class: "page-title", { t!("lb-title") } }
+                p { class: "page-desc", { t!("lb-desc") } }
+            }
+            div { class: "page-index", "T·52" }
+        }
+
+            // ── Page intro ─────────────────────────────────────────────
+            div { class: "section-card",
+                p { class: "p-lead", { t!("lb-intro") } }
+            }
+
+            // ── 1. The time-of-flight equation ─────────────────────────
+            div { class: "section-divider",
+                h2 { class: "section-heading", { t!("lb-s1-title") } }
+                p { class: "p-lead", { t!("lb-s1-p1") } }
+                p { class: "p-muted", { t!("lb-s1-p2") } }
+                p { class: "p-muted", { t!("lb-s1-p3") } }
+                p { class: "p-muted", { t!("lb-s1-p4") } }
+                div { class: "callout-note",
+                    p { { t!("lb-s1-note") } }
+                }
+            }
+
+            // ── 2. The worked intercept ────────────────────────────────
+            div { class: "section-divider",
+                h2 { class: "section-heading", { t!("lb-s2-title") } }
+                p { class: "p-lead", { t!("lb-s2-p1") } }
+
+                div { class: "table-wrap",
+                    table {
+                        thead { tr {
+                            th { { t!("lb-s2-th1") } }
+                            th { { t!("lb-s2-th2") } }
+                            th { { t!("lb-s2-th3") } }
+                        } }
+                        tbody {
+                            tr {
+                                td { { t!("lb-s2-r1") } }
+                                td { "131.1775 deg" }
+                                td { "acos(r1 . r2 / (r1 r2))" }
+                            }
+                            tr {
+                                td { { t!("lb-s2-r2") } }
+                                td { "111.1775 deg, 1.940413702 rad" }
+                                td { "n_t TOF" }
+                            }
+                            tr {
+                                td { { t!("lb-s2-r3") } }
+                                td { "(1499.2994, 7793.8783) m/s" }
+                                td { "lambert_universal_variable" }
+                            }
+                            tr {
+                                td { { t!("lb-s2-r4") } }
+                                td { "1289.9395 m/s" }
+                                td { "|v1 - v_now|" }
+                            }
+                            tr {
+                                td { { t!("lb-s2-r5") } }
+                                td { "(-7761.4217, -1659.1476) m/s" }
+                                td { "lambert_universal_variable" }
+                            }
+                            tr {
+                                td { { t!("lb-s2-r6") } }
+                                td { "7832065 m, e 0.1899422" }
+                                td { "vis-viva and the conic" }
+                            }
+                            tr {
+                                td { { t!("lb-s2-r7") } }
+                                td { "14.286 m" }
+                                td { "1.8e-3 s times 7936.7775 m/s" }
+                            }
+                        }
+                    }
+                }
+
+                p { class: "p-muted", { t!("lb-s2-p2") } }
+                p { class: "p-muted", { t!("lb-s2-p3") } }
+                p { class: "p-muted", { t!("lb-s2-p4") } }
+            }
+
+            // ── 3. The formula-layer solve ─────────────────────────────
+            div { class: "section-divider",
+                h2 { class: "section-heading", { t!("lb-s3-title") } }
+                p { class: "p-lead", { t!("lb-s3-p1") } }
+                p { class: "p-muted", { t!("lb-s3-p2") } }
+                div { class: "code-block",
+                    pre { code { { LB_PLAN_RUST } } }
+                }
+                p { class: "p-muted", { t!("lb-s3-p3") } }
+                p { class: "p-muted", { t!("lb-s3-p4") } }
+            }
+
+            // ── 4. The burn and the miss, three hosts ──────────────────
+            div { class: "section-divider",
+                h2 { class: "section-heading", { t!("lb-s4-title") } }
+                p { class: "p-lead", { t!("lb-s4-p1") } }
+                div { class: "code-lang-group",
+                    pre { "data-lang": "c", code { { LB_MAIN_C } } }
+                    pre { "data-lang": "jni", code { { LB_MAIN_JNI } } }
+                    pre { "data-lang": "ffm", code { { LB_MAIN_FFM } } }
+                }
+                p { class: "p-muted", { t!("lb-s4-p2") } }
+                p { class: "p-muted", { t!("lb-s4-p3") } }
+                p { class: "p-muted", { t!("lb-s4-p4") } }
+                div { class: "callout-note",
+                    p { { t!("lb-s4-note") } }
+                }
+            }
+
+            // ── 5. Pitfalls ────────────────────────────────────────────
+            div { class: "section-divider",
+                h2 { class: "section-heading", { t!("lb-s5-title") } }
+                ul { class: "ul-plain",
+                    li { { t!("lb-s5-li-1") } }
+                    li { { t!("lb-s5-li-2") } }
+                    li { { t!("lb-s5-li-3") } }
+                    li { { t!("lb-s5-li-4") } }
+                    li { { t!("lb-s5-li-5") } }
+                    li { { t!("lb-s5-li-6") } }
+                    li { { t!("lb-s5-li-7") } }
+                }
+            }
+
+        }
+    }
+}

@@ -583,3 +583,21 @@ code { font-family: var(--mono); font-size: 13px; }
   .sidebar, .topbar, .toc-rail, .search-modal, .scrim, .starfield { display: none !important; }
   .content-col { margin: 0; }
 }
+
+/* ===================== Code language switch ===================== */
+.code-lang-pick {
+  display: inline-flex; align-items: center; gap: 8px;
+  font: 600 10.5px/1 var(--mono); letter-spacing: 1.2px; text-transform: uppercase; color: var(--faint);
+}
+.code-lang-pick select {
+  appearance: none; padding: 6px 24px 6px 10px; border-radius: 8px;
+  background: transparent; border: 1px solid var(--border-strong);
+  color: var(--dim); font: 11.5px/1 var(--sans); cursor: pointer;
+}
+.code-lang-pick select:hover { color: var(--ink); border-color: var(--accent); }
+.code-lang-group { margin: 16px 0; }
+.code-lang-group pre[data-lang] { margin: 0; }
+.code-lang-group:has(pre[data-lang="c"]) pre[data-lang]:not([data-lang="c"]) { display: none; }
+.code-lang-group .code-frame { display: none; }
+.code-lang-group .code-frame.is-active { display: block; }
+.code-lang-group .code-frame.is-active pre { display: block; }

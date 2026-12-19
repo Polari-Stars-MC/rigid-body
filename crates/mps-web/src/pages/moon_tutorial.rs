@@ -75,8 +75,8 @@ int main(void) {
     // Mean motion n = sqrt(gm / a^3) twice: the transfer's half period is
     // pi / n, and the Moon's n says how far it travels in that time.
     double n_tli = 0.0, n_moon = 0.0;
-    if (cosmos_mean_motion(MU_EARTH, 0.5 * (R_LEO + R_MOON - AIM), &n_tli) == 0) return 1;
-    if (cosmos_mean_motion(MU_EARTH, R_MOON, &n_moon) == 0) return 1;
+    if (cosmos_mean_motion(MU_EARTH, 0.5 * (R_LEO + R_MOON - AIM), &n_tli) != 0) return 1;
+    if (cosmos_mean_motion(MU_EARTH, R_MOON, &n_moon) != 0) return 1;
     double tof   = PI / n_tli;
     double phase = PI - n_moon * tof;
     printf("v_leo %.2f  dv1 %.2f  v_tli %.2f m/s\n", v_leo, dv1, v_tli.y);
@@ -241,8 +241,8 @@ int main(void) {
     double dv1 = sqrt(v_tli.x * v_tli.x + v_tli.y * v_tli.y + v_tli.z * v_tli.z) - v_leo;
 
     double n_tli = 0.0, n_moon = 0.0;
-    if (cosmos_mean_motion(MU_EARTH, 0.5 * (R_LEO + R_MOON - AIM), &n_tli) == 0) return 1;
-    if (cosmos_mean_motion(MU_EARTH, R_MOON, &n_moon) == 0) return 1;
+    if (cosmos_mean_motion(MU_EARTH, 0.5 * (R_LEO + R_MOON - AIM), &n_tli) != 0) return 1;
+    if (cosmos_mean_motion(MU_EARTH, R_MOON, &n_moon) != 0) return 1;
     double tof   = PI / n_tli;
     double phase = PI - n_moon * tof;
     printf("v_leo %.2f  dv1 %.2f  v_tli %.2f m/s\n", v_leo, dv1, v_tli.y);
@@ -357,6 +357,245 @@ int main(void) {
 }
 "##;
 
+const MO_RUN_FFM: &str = r##"// MoonTransferFfm.java -- the complete Earth-Moon transfer through java.lang.foreign.
+package org.polaris2023.mps;
+
+import java.lang.foreign.Arena;
+import java.lang.foreign.FunctionDescriptor;
+import java.lang.foreign.Linker;
+import java.lang.foreign.MemoryLayout;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.SymbolLookup;
+import java.lang.invoke.MethodHandle;
+
+import static java.lang.foreign.ValueLayout.*;
+
+public final class MoonTransferFfm {
+    private static final double MU_EARTH = 3.986004415e14;   // m^3/s^2, EARTH_GM
+    private static final double MU_MOON  = 4.9028e12;        // m^3/s^2, MOONS[0].gm
+    private static final double G_SI     = 6.6743e-11;       // m^3/(kg s^2)
+    private static final double R_LEO    = 7.0e6;            // m, 622 km above the equator
+    private static final double R_MOON   = 3.844e8;          // m, the Moon's semi-major axis
+    private static final double E_MOON   = 0.0549;           // eccentricity of the lunar orbit
+    private static final double R_SELENE = 1.7374e6;         // m, the Moon's mean radius
+    private static final double AIM      = 1.0e7;            // m, aimed miss distance
+    private static final double DT       = 10.0;             // s, one world step (the ABI cap)
+    private static final double PROBE_KG = 1000.0;
+
+    private static final MemoryLayout VEC3 = MemoryLayout.structLayout(C_DOUBLE, C_DOUBLE, C_DOUBLE);
+    // struct Bool is one byte: a Bool return is a group layout, so the handle takes
+    // a SegmentAllocator first and hands back the segment that holds the byte.
+    private static final MemoryLayout BOOL = MemoryLayout.structLayout(JAVA_BYTE);
+    private static final Linker LINKER = Linker.nativeLinker();
+
+    private static MethodHandle fn(SymbolLookup lib, String name, FunctionDescriptor fd) {
+        return LINKER.downcallHandle(lib.find(name).orElseThrow(), fd);
+    }
+
+    private static MemorySegment vec(Arena arena, double x, double y, double z) {
+        MemorySegment v = arena.allocate(VEC3);
+        v.set(C_DOUBLE, 0L, x);
+        v.set(C_DOUBLE, 8L, y);
+        v.set(C_DOUBLE, 16L, z);
+        return v;
+    }
+
+    public static void main(String[] args) throws Throwable {
+        System.load(args[0]);                              // the mps-jni cdylib (libmps)
+        SymbolLookup lib = SymbolLookup.loaderLookup();
+
+        try (Arena arena = Arena.ofConfined()) {
+            if (((MemorySegment) fn(lib, "abi_supports_ffm", FunctionDescriptor.of(BOOL))
+                    .invokeExact((SegmentAllocator) arena)).get(JAVA_BYTE, 0L) == 0) {
+                throw new IllegalStateException("not an FFM-capable build");
+            }
+
+            MethodHandle worldCreate = fn(lib, "cosmos_world_create", FunctionDescriptor.of(
+                    ADDRESS, C_DOUBLE, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, C_DOUBLE));
+            MethodHandle setCentral = fn(lib, "cosmos_world_set_central_body",
+                    FunctionDescriptor.of(JAVA_BYTE, ADDRESS, JAVA_INT));
+            MethodHandle addCelestial = fn(lib, "cosmos_world_add_celestial",
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, JAVA_INT));
+            MethodHandle satellite = fn(lib, "cosmos_satellite_builder", FunctionDescriptor.of(
+                    ADDRESS, C_DOUBLE, C_DOUBLE, C_DOUBLE, C_DOUBLE,
+                    C_DOUBLE, C_DOUBLE, C_DOUBLE, C_DOUBLE));
+            MethodHandle insert = fn(lib, "cosmos_world_insert_body",
+                    FunctionDescriptor.of(JAVA_LONG, ADDRESS, ADDRESS));
+            MethodHandle insertSource = fn(lib, "cosmos_world_insert_body_as_gravity_source",
+                    FunctionDescriptor.of(JAVA_LONG, ADDRESS, ADDRESS, C_DOUBLE));
+            MethodHandle hill = fn(lib, "cosmos_hill_radius_for",
+                    FunctionDescriptor.of(C_DOUBLE, ADDRESS, JAVA_LONG, C_DOUBLE, C_DOUBLE));
+            MethodHandle createArena = fn(lib, "cosmos_world_create_shared_arena",
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, JAVA_INT, ADDRESS, ADDRESS));
+            MethodHandle step = fn(lib, "cosmos_world_step",
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, C_DOUBLE));
+            MethodHandle rejected = fn(lib, "cosmos_world_get_shared_arena_rejected_commands",
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS));
+            MethodHandle translation = fn(lib, "cosmos_body_translation_out",
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS));
+            MethodHandle linvel = fn(lib, "cosmos_body_linvel_out",
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS));
+            MethodHandle snapshot = fn(lib, "cosmos_world_dynamic_body_snapshot",
+                    FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS, JAVA_INT));
+            MethodHandle worldDestroy = fn(lib, "cosmos_world_destroy",
+                    FunctionDescriptor.ofVoid(ADDRESS));
+            MethodHandle departure = fn(lib, "cosmos_hohmann_departure_velocity",
+                    FunctionDescriptor.of(JAVA_INT, C_DOUBLE, C_DOUBLE, C_DOUBLE, VEC3, ADDRESS));
+            MethodHandle meanMotion = fn(lib, "cosmos_mean_motion",
+                    FunctionDescriptor.of(JAVA_INT, C_DOUBLE, C_DOUBLE, ADDRESS));
+
+            // ---- 1. the analytic budget -------------------------------------
+            double vLeo = Math.sqrt(MU_EARTH / R_LEO);
+            MemorySegment vTli = arena.allocate(VEC3);
+            if ((int) departure.invokeExact(MU_EARTH, R_LEO, R_MOON - AIM,
+                    vec(arena, 0.0, vLeo, 0.0), vTli) != 0) {
+                throw new IllegalStateException("departure velocity");
+            }
+            double dv1 = Math.sqrt(vTli.get(C_DOUBLE, 0L) * vTli.get(C_DOUBLE, 0L)
+                    + vTli.get(C_DOUBLE, 8L) * vTli.get(C_DOUBLE, 8L)
+                    + vTli.get(C_DOUBLE, 16L) * vTli.get(C_DOUBLE, 16L)) - vLeo;
+
+            MemorySegment nTli = arena.allocate(C_DOUBLE), nMoon = arena.allocate(C_DOUBLE);
+            // 0 = ERR_OK; a non-zero status is the rejection.
+            if ((int) meanMotion.invokeExact(MU_EARTH, 0.5 * (R_LEO + R_MOON - AIM), nTli) != 0
+                    || (int) meanMotion.invokeExact(MU_EARTH, R_MOON, nMoon) != 0) {
+                throw new IllegalStateException("mean motion");
+            }
+            double tof = Math.PI / nTli.get(C_DOUBLE, 0L);
+            double phase = Math.PI - nMoon.get(C_DOUBLE, 0L) * tof;
+            System.out.printf("v_leo %.2f  dv1 %.2f  v_tli %.2f m/s%n",
+                    vLeo, dv1, vTli.get(C_DOUBLE, 8L));
+            System.out.printf("tof %.1f s  phase %.3f deg%n", tof, Math.toDegrees(phase));
+
+            // ---- 2. the world: Earth's field, the Moon as a moving source ----
+            MemorySegment world = (MemorySegment) worldCreate.invokeExact(10.0, 8, 0, 2, 1, 0.0);
+            if (world.address() == 0L) throw new IllegalStateException("world create failed");
+            if ((byte) setCentral.invokeExact(world, 3) == 0) {
+                throw new IllegalStateException("central body");
+            }
+            if ((int) addCelestial.invokeExact(world, 3, 0) < 0) {
+                throw new IllegalStateException("celestial");
+            }
+
+            long probe = (long) insert.invokeExact(world, (MemorySegment) satellite.invokeExact(
+                    PROBE_KG, R_LEO, 0.0, 0.0, 0.0, vLeo, 0.0, 10.0));
+            if (probe == 0L) throw new IllegalStateException("probe insert failed");
+
+            double vMoon = Math.sqrt(MU_EARTH / R_MOON);
+            double mMoon = MU_MOON / G_SI;      // the mass whose GM the world feels
+            long moon = (long) insertSource.invokeExact(world,
+                    (MemorySegment) satellite.invokeExact(mMoon,
+                            R_MOON * Math.cos(phase), R_MOON * Math.sin(phase), 0.0,
+                            -vMoon * Math.sin(phase), vMoon * Math.cos(phase), 0.0, R_SELENE),
+                    mMoon);
+            if (moon == 0L) throw new IllegalStateException("moon insert failed");
+
+            double hillRadius = (double) hill.invokeExact(world, moon, R_MOON, E_MOON);
+            System.out.printf("hill %.4e m  v_moon %.2f m/s%n", hillRadius, vMoon);
+
+            // ---- 3. trans-lunar injection through the command ring -----------
+            MemorySegment base = arena.allocate(JAVA_LONG), bytes = arena.allocate(JAVA_LONG);
+            if ((int) createArena.invokeExact(world, 4, 8, base, bytes) != 1) {
+                throw new IllegalStateException("arena create failed");
+            }
+            MemorySegment a = MemorySegment.ofAddress(base.get(JAVA_LONG, 0L))
+                    .reinterpret(bytes.get(JAVA_LONG, 0L));
+            // Mandatory handshake: flags bits 16..32 declare command protocol 3.
+            a.set(JAVA_INT, 12L, (a.get(JAVA_INT, 12L) & 0xFFFF) | (3 << 16));
+
+            long ring = a.get(JAVA_LONG, 96L);          // cmd_ring_offset
+            int stride = a.get(JAVA_INT, 56L);          // cmd_slot_stride
+            int cap = a.get(JAVA_INT, 28L);             // max_commands
+            int n = a.get(JAVA_INT, 44L);               // cmd_write
+            long slot = ring + (long) (n % cap) * stride;
+            a.set(JAVA_INT, slot, 2);                   // SetVelocity
+            a.set(JAVA_INT, slot + 4L, 0);              // arena index of the probe
+            a.set(C_DOUBLE, slot + 8L, vTli.get(C_DOUBLE, 0L));
+            a.set(C_DOUBLE, slot + 16L, vTli.get(C_DOUBLE, 8L));
+            a.set(C_DOUBLE, slot + 24L, vTli.get(C_DOUBLE, 16L));
+            a.set(JAVA_INT, 44L, n + 1);                // commit
+
+            if ((int) step.invokeExact(world, DT) < 0) throw new IllegalStateException("step");
+            if ((int) rejected.invokeExact(world) != 0) {
+                throw new IllegalStateException("the injection command was rejected");
+            }
+
+            // ---- 4. the coast to the lunar periapsis --------------------------
+            MemorySegment p = arena.allocate(VEC3), v = arena.allocate(VEC3);
+            MemorySegment mp = arena.allocate(VEC3), mv = arena.allocate(VEC3);
+            boolean inside = false, reached = false;
+            double prev = 0.0, dist = 0.0, vRel = 0.0;
+            int steps = 0;
+            for (; steps < 60_000; steps++) {
+                if ((int) step.invokeExact(world, DT) < 0) throw new IllegalStateException("step");
+                if ((int) translation.invokeExact(world, probe, p) != 1) throw new IllegalStateException("probe position");
+                if ((int) linvel.invokeExact(world, probe, v) != 1) throw new IllegalStateException("probe velocity");
+                if ((int) translation.invokeExact(world, moon, mp) != 1) throw new IllegalStateException("moon position");
+                if ((int) linvel.invokeExact(world, moon, mv) != 1) throw new IllegalStateException("moon velocity");
+
+                double dx = p.get(C_DOUBLE, 0L) - mp.get(C_DOUBLE, 0L);
+                double dy = p.get(C_DOUBLE, 8L) - mp.get(C_DOUBLE, 8L);
+                double dz = p.get(C_DOUBLE, 16L) - mp.get(C_DOUBLE, 16L);
+                double wx = v.get(C_DOUBLE, 0L) - mv.get(C_DOUBLE, 0L);
+                double wy = v.get(C_DOUBLE, 8L) - mv.get(C_DOUBLE, 8L);
+                double wz = v.get(C_DOUBLE, 16L) - mv.get(C_DOUBLE, 16L);
+                dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
+                vRel = Math.sqrt(wx * wx + wy * wy + wz * wz);
+                double rdot = dx * wx + dy * wy + dz * wz;
+
+                if (!inside) {                          // wait for the Hill sphere
+                    if (dist < hillRadius) { inside = true; prev = rdot; }
+                    continue;
+                }
+                if (prev <= 0.0 && rdot > 0.0) {         // the range rate turns
+                    reached = true;
+                    break;
+                }
+                prev = rdot;
+            }
+            if (!reached) {
+                throw new IllegalStateException("no lunar periapsis in " + steps + " steps");
+            }
+            System.out.printf("steps %d  r_min %.4e m  v_rel %.2f m/s%n", steps, dist, vRel);
+
+            // ---- 5. read-back: state entries, batch snapshot, capture budget --
+            if ((int) translation.invokeExact(world, probe, p) != 1) throw new IllegalStateException("state position");
+            if ((int) linvel.invokeExact(world, probe, v) != 1) throw new IllegalStateException("state velocity");
+
+            MemorySegment handles = arena.allocate(4 * 8L);
+            MemorySegment values = arena.allocate(4 * 7 * 8L);
+            int written = (int) snapshot.invokeExact(world, handles, values, 4);
+            if (written == 0) throw new IllegalStateException("snapshot");
+
+            int row = 0;                                // match the handle, never the order
+            for (int i = 0; i < written; i++) {
+                if (handles.get(JAVA_LONG, i * 8L) == probe) row = i;
+            }
+
+            double rGeo = Math.sqrt(p.get(C_DOUBLE, 0L) * p.get(C_DOUBLE, 0L)
+                    + p.get(C_DOUBLE, 8L) * p.get(C_DOUBLE, 8L)
+                    + p.get(C_DOUBLE, 16L) * p.get(C_DOUBLE, 16L));
+            double speed = Math.sqrt(v.get(C_DOUBLE, 0L) * v.get(C_DOUBLE, 0L)
+                    + v.get(C_DOUBLE, 8L) * v.get(C_DOUBLE, 8L)
+                    + v.get(C_DOUBLE, 16L) * v.get(C_DOUBLE, 16L));
+            System.out.printf("state r %.6e m  speed %.2f m/s%n", rGeo, speed);
+            System.out.printf("slot %d (%.6e, %.6e, %.6e) m%n", row,
+                    values.get(C_DOUBLE, row * 56L),
+                    values.get(C_DOUBLE, row * 56L + 8L),
+                    values.get(C_DOUBLE, row * 56L + 16L));
+
+            // Capture at the measured periapsis: circularise where the probe is.
+            double vCirc = Math.sqrt(MU_MOON / dist);
+            double aLun = 1.0 / (2.0 / dist - vRel * vRel / MU_MOON);
+            System.out.printf("lunar alt %.0f km  v_circ %.2f  burn %.2f m/s  a %.4e m %s%n",
+                    (dist - R_SELENE) / 1e3, vCirc, vRel - vCirc, aLun,
+                    aLun > 0.0 ? "bound" : "hyperbolic");
+
+            worldDestroy.invokeExact(world);
+        }
+    }
+}"##;
+
 /// Earth-Moon transfer — a patched-conic walkthrough on `mps-cosmos`.
 ///
 /// Prose lives in `i18n/locales/*.ftl`; the code lives in the constants above so
@@ -447,8 +686,11 @@ pub fn MoonTutorial() -> Element {
             div { class: "section-divider",
                 h2 { class: "section-heading", { t!("mo-s6-title") } }
                 p { class: "p-lead", { t!("mo-s6-p1") } }
-                div { class: "code-block",
-                    pre { code { { MO_RUN_C } } }
+                // No Java JNI frame: cosmos_hohmann_departure_velocity and
+                // cosmos_world_get_shared_arena_rejected_commands export no Java_* entry.
+                div { class: "code-lang-group",
+                    pre { "data-lang": "c", code { { MO_RUN_C } } }
+                    pre { "data-lang": "ffm", code { { MO_RUN_FFM } } }
                 }
                 p { class: "p-muted", { t!("mo-s6-p2") } }
             }
