@@ -1,0 +1,275 @@
+use dioxus::prelude::*;
+use dioxus_i18n::t;
+
+// The snippets stay in module-level constants: a literal inside `rsx!` is parsed
+// as a format string, so a brace in Java would start an interpolation. Every
+// symbol below is a published entry of the C header and of the JNI surface.
+
+const FL_S1_C1: &str = r##"long world = worldCreate(0, -9.81, 0);
+
+// h = 0.25 m, k = 2000, rho0 = 1000, mu = 0.01, sigma = 0.02
+int fluid = fluidCreate(world, 0, -9.81, 0, 0.25, 2000.0, 1000.0, 0.01, 0.02);
+if (fluid < 0) throw new IllegalStateException("fluidCreate: " + abiLastErrorCode());
+
+// Fill the cloud before the first step; every call returns the particle index or -1
+for (int x = 0; x < 32; x++)
+    for (int y = 0; y < 32; y++)
+        for (int z = 0; z < 8; z++)
+            if (fluidAddParticle(world, fluid, x * 0.2, 2.0 + z * 0.2, y * 0.2,
+                    0, 0, 0, 1.0e-3) < 0)
+                throw new IllegalStateException("particle: " + abiLastErrorCode());
+
+// The pipeline re-reads these on every step, so they can change while it runs
+fluidSetPipelineLimits(world, fluid,
+        1 << 20 /* particle cap, 0 = no cap */,
+        256 /* cells per axis */, 1 << 20 /* cells */, 1 << 22 /* pairs */);
+fluidSetStackMode(world, fluid, 1);              // 1 = one stack per cell
+fluidSetStepOptions(world, fluid, 1, 1, 1, 0);   // stack / SIMD / parallel / keep the sweep"##;
+
+const FL_S2_C1: &str = r##"// The world owns the frame: bodies, then every fluid, then the proxy read-back
+long world = worldCreate(0, -9.81, 0);
+// ... create the pool and add its particles ...
+
+// One dynamic ball collider per particle, built now, for the particles that exist now
+if (!fluidEnableCollision(world, fluid, 0.1, 1))
+    throw new IllegalStateException("coupling: " + abiLastErrorCode());
+
+for (int f = 0; f < 240; f++) {
+    worldStep(world, 1.0 / 60.0);                // sync, rigid step, SPH step, read-back
+}"##;
+
+const FL_S2_C2: &str = r##"// The pool owns the frame: no rigid body needs the same step
+for (int f = 0; f < 240; f++) {
+    if (!fluidStep(world, fluid, 1.0 / 60.0))
+        throw new IllegalStateException("fluidStep: " + abiLastErrorCode());
+    // worldStep(world, 1.0 / 60.0);   <- would advance the same pool a second time
+}"##;
+
+const FL_S3_C1: &str = r##"// One registration per field; every call returns an id, -1 on failure
+long gravity = fluidForceFieldAddUniform(world, fluid, 0, -9.81, 0, 1);   // persistent
+long wind    = fluidForceFieldAddWind(world, fluid, 6, 0, 0, 0.5, 1);    // target 6 m/s, rate 0.5 /s
+long well    = fluidForceFieldAddPointGravity(world, fluid, 4, 5, 4, 2.0, 0.5, 1);
+long swirl   = fluidForceFieldAddVortex(world, fluid, 4, 5, 4, 0, 1, 0, 1.5, 1);
+if (gravity < 0 || wind < 0 || well < 0 || swirl < 0)
+    throw new IllegalStateException("field: " + abiLastErrorCode());
+
+// A one-step gust: persistent = 0 drops it at the end of the step it acts on
+long gust = fluidForceFieldAddUniform(world, fluid, 12, 0, 0, 0);
+fluidForceFieldSetMask(world, fluid, gust, 0xFFFF);                      // one u32: particles 0..31
+fluidStep(world, fluid, 1.0 / 60.0);
+
+fluidForceFieldRemove(world, fluid, gravity);                            // persistent fields stay otherwise
+System.out.printf("%d fields, %d transient%n",
+        fluidForceFieldCount(world, fluid), fluidForceFieldTransientCount(world, fluid));"##;
+
+const FL_S4_C1: &str = r##"fluidSetGpuMode(world, fluid, 0);                 // 0 = AUTO, 1 = OFF
+fluidSetGpuThreshold(world, fluid, 4096);         // particles < 4096 stay on the CPU (default 512)
+fluidSetGpuAdapterPolicy(world, fluid, 0, 1, 1);  // software off / virtual off / f32 flag ignored
+
+fluidStep(world, fluid, 1.0 / 60.0);
+
+// The switch is permission; this report is the answer
+MemorySegment backend = arena.allocate(16);       // FluidBackendReport: u32, u8, u32, u8
+if (!fluidGetBackend(world, fluid, backend.address()))
+    throw new IllegalStateException("backend: " + abiLastErrorCode());
+int     code      = backend.get(ValueLayout.JAVA_INT, 0);
+boolean onGpu     = backend.get(ValueLayout.JAVA_BYTE, 4) != 0;
+int     reason    = backend.get(ValueLayout.JAVA_INT, 8);
+boolean hasDevice = backend.get(ValueLayout.JAVA_BYTE, 12) != 0;
+System.out.printf("backend=%d gpu=%b reason=%d device=%b%n", code, onGpu, reason, hasDevice);
+
+// One-way: after a latch, AUTO is refused with ERR_UNSUPPORTED (5)
+fluidDisableGpu(world, fluid);
+if (fluidSetGpuMode(world, fluid, 0) || abiLastErrorCode() != 5)
+    throw new IllegalStateException("the latch must refuse AUTO");"##;
+
+const FL_S5_C1: &str = r##"// One particle at a time: position, velocity, density and pressure
+MemorySegment p = arena.allocate(24), v = arena.allocate(24);
+MemorySegment rho = arena.allocate(8), pressure = arena.allocate(8);
+if (!fluidReadParticleState(world, fluid, 0,
+        p.address(), v.address(), rho.address(), pressure.address()))
+    throw new IllegalStateException("particle 0: " + abiLastErrorCode());
+
+// The whole cloud as columns: n = min(particle count, capacity)
+int n = fluidParticleCount(world, fluid);
+MemorySegment pos  = arena.allocate(24L * n, 8);     // 3 f64 per particle
+MemorySegment mass = arena.allocate(8L * n, 8);
+int written = fluidReadSoaVector(world, fluid, 0 /* position */, pos.address(), n);
+fluidReadSoaScalar(world, fluid, 3 /* mass */, mass.address(), n);
+System.out.printf("%d of %d particles streamed%n", written, n);
+
+// What the last step did (FluidPipelineStats, 80 bytes)
+MemorySegment stats = arena.allocate(80);
+if (!fluidGetPipelineStats(world, fluid, stats.address()))
+    throw new IllegalStateException("stats: " + abiLastErrorCode());
+long simulated = stats.get(ValueLayout.JAVA_LONG, 0);    // particles
+long pairs     = stats.get(ValueLayout.JAVA_LONG, 8);    // neighbour pairs
+int  backendId = stats.get(ValueLayout.JAVA_INT, 72);    // 0 scalar / 1 SIMD / 2 parallel / 3 GPU
+System.out.printf("particles=%d pairs=%d backend=%d%n", simulated, pairs, backendId);
+
+// The device exists only when the last step ran on one (FluidGpuDetails, seven u32)
+MemorySegment details = arena.allocate(28);
+if (fluidGetGpuDetails(world, fluid, details.address()))
+    System.out.printf("api=%d class=%d vendor=0x%04x precision=%d nameBytes=%d%n",
+            details.get(ValueLayout.JAVA_INT, 0),
+            details.get(ValueLayout.JAVA_INT, 4),
+            details.get(ValueLayout.JAVA_INT, 8),
+            details.get(ValueLayout.JAVA_INT, 12),
+            details.get(ValueLayout.JAVA_INT, 20));"##;
+
+/// SPH fluid and the particle pipeline — one pool followed end to end.
+///
+/// Prose lives in `i18n/locales/*.ftl` (`fl-*`); the code lives in the
+/// constants above so a snippet can never be mangled by the i18n pipeline.
+pub fn FluidTutorial() -> Element {
+    rsx! {
+        section { id: "sec-tutorial-fluid", class: "doc-section",
+
+        div { class: "page-head",
+            div {
+                div { class: "page-tag", { t!("fl-tag") } }
+                h1 { class: "page-title", { t!("fl-title") } }
+                p { class: "page-desc", { t!("fl-desc") } }
+            }
+            div { class: "page-index", "T·10" }
+        }
+
+        // ── Opening ─────────────────────────────────────────────────────
+        div { class: "section-card",
+            p { class: "p-lead", { t!("fl-intro") } }
+        }
+
+        // ── 1. The pool and its cloud ───────────────────────────────────
+        div { class: "section-divider",
+            h2 { class: "section-heading", { t!("fl-s1-title") } }
+            p { class: "p-lead", { t!("fl-s1-p1") } }
+            p { class: "p-muted", { t!("fl-s1-p2") } }
+            div { class: "code-block",
+                pre { code { { FL_S1_C1 } } }
+            }
+            p { class: "p-muted", { t!("fl-s1-p3") } }
+        }
+
+        // ── 2. Stepping ─────────────────────────────────────────────────
+        div { class: "section-divider",
+            h2 { class: "section-heading", { t!("fl-s2-title") } }
+            p { class: "p-lead", { t!("fl-s2-p1") } }
+            div { class: "code-block",
+                pre { code { { FL_S2_C1 } } }
+            }
+            p { class: "p-muted", { t!("fl-s2-p2") } }
+            div { class: "code-block",
+                pre { code { { FL_S2_C2 } } }
+            }
+            p { class: "p-muted", { t!("fl-s2-p3") } }
+        }
+
+        // ── 3. Force fields ─────────────────────────────────────────────
+        div { class: "section-divider",
+            h2 { class: "section-heading", { t!("fl-s3-title") } }
+            p { class: "p-lead", { t!("fl-s3-p1") } }
+            div { class: "code-block",
+                pre { code { { FL_S3_C1 } } }
+            }
+            p { class: "p-muted", { t!("fl-s3-p2") } }
+        }
+
+        // ── 4. GPU switch and reason codes ──────────────────────────────
+        div { class: "section-divider",
+            h2 { class: "section-heading", { t!("fl-s4-title") } }
+            p { class: "p-lead", { t!("fl-s4-p1") } }
+            div { class: "code-block",
+                pre { code { { FL_S4_C1 } } }
+            }
+            p { class: "p-lead", { t!("fl-s4-p2") } }
+            p { class: "p-muted", { t!("fl-s4-p3") } }
+            div { class: "table-wrap",
+                table {
+                    thead { tr {
+                        th { { t!("fl-s4-t-h1") } }
+                        th { { t!("fl-s4-t-h2") } }
+                    } }
+                    tbody {
+                        tr {
+                            td { { t!("fl-s4-t-r1c1") } }
+                            td { { t!("fl-s4-t-r1c2") } }
+                        }
+                        tr {
+                            td { { t!("fl-s4-t-r2c1") } }
+                            td { { t!("fl-s4-t-r2c2") } }
+                        }
+                        tr {
+                            td { { t!("fl-s4-t-r3c1") } }
+                            td { { t!("fl-s4-t-r3c2") } }
+                        }
+                        tr {
+                            td { { t!("fl-s4-t-r4c1") } }
+                            td { { t!("fl-s4-t-r4c2") } }
+                        }
+                        tr {
+                            td { { t!("fl-s4-t-r5c1") } }
+                            td { { t!("fl-s4-t-r5c2") } }
+                        }
+                        tr {
+                            td { { t!("fl-s4-t-r6c1") } }
+                            td { { t!("fl-s4-t-r6c2") } }
+                        }
+                        tr {
+                            td { { t!("fl-s4-t-r7c1") } }
+                            td { { t!("fl-s4-t-r7c2") } }
+                        }
+                        tr {
+                            td { { t!("fl-s4-t-r8c1") } }
+                            td { { t!("fl-s4-t-r8c2") } }
+                        }
+                        tr {
+                            td { { t!("fl-s4-t-r9c1") } }
+                            td { { t!("fl-s4-t-r9c2") } }
+                        }
+                        tr {
+                            td { { t!("fl-s4-t-r10c1") } }
+                            td { { t!("fl-s4-t-r10c2") } }
+                        }
+                        tr {
+                            td { { t!("fl-s4-t-r11c1") } }
+                            td { { t!("fl-s4-t-r11c2") } }
+                        }
+                        tr {
+                            td { { t!("fl-s4-t-r12c1") } }
+                            td { { t!("fl-s4-t-r12c2") } }
+                        }
+                    }
+                }
+            }
+            p { class: "p-muted", { t!("fl-s4-p4") } }
+        }
+
+        // ── 5. Read-back ────────────────────────────────────────────────
+        div { class: "section-divider",
+            h2 { class: "section-heading", { t!("fl-s5-title") } }
+            p { class: "p-lead", { t!("fl-s5-p1") } }
+            p { class: "p-muted", { t!("fl-s5-p2") } }
+            div { class: "code-block",
+                pre { code { { FL_S5_C1 } } }
+            }
+            p { class: "p-muted", { t!("fl-s5-p3") } }
+            p { class: "p-muted", { t!("fl-s5-p4") } }
+        }
+
+        // ── 6. Pitfalls ─────────────────────────────────────────────────
+        div { class: "section-divider",
+            h2 { class: "section-heading", { t!("fl-s6-title") } }
+            ul { class: "ul-plain",
+                li { { t!("fl-s6-ul1-1") } }
+                li { { t!("fl-s6-ul1-2") } }
+                li { { t!("fl-s6-ul1-3") } }
+                li { { t!("fl-s6-ul1-4") } }
+                li { { t!("fl-s6-ul1-5") } }
+                li { { t!("fl-s6-ul1-6") } }
+                li { { t!("fl-s6-ul1-7") } }
+            }
+        }
+
+        }
+    }
+}

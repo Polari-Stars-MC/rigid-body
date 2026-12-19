@@ -50,13 +50,40 @@ const NAV: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
-        "nav-group-tutorials",
+        "nav-group-tutorials-core",
         &[
             ("sec-recipes", "nav-recipes"),
-            ("sec-examples", "nav-examples"),
+            ("sec-tutorial-arena", "nav-tutorial-arena"),
+            ("sec-tutorial-formula", "nav-tutorial-formula"),
+            ("sec-tutorial-pipeline", "nav-tutorial-pipeline"),
+            ("sec-tutorial-query-character", "nav-tutorial-query-character"),
+            ("sec-tutorial-vehicle-trigger", "nav-tutorial-vehicle-trigger"),
+            ("sec-tutorial-fracture-voxel", "nav-tutorial-fracture-voxel"),
+            ("sec-tutorial-event-replay", "nav-tutorial-event-replay"),
+            ("sec-tutorial-joints", "nav-tutorial-joints"),
+            ("sec-tutorial-fluid", "nav-tutorial-fluid"),
+            ("sec-tutorial-material", "nav-tutorial-material"),
+            ("sec-tutorial-cloth", "nav-tutorial-cloth"),
+            ("sec-tutorial-jelly", "nav-tutorial-jelly"),
+            ("sec-tutorial-scene", "nav-tutorial-scene"),
+        ],
+    ),
+    (
+        "nav-group-tutorials-hazards",
+        &[
+            ("sec-tutorial-weather", "nav-tutorial-weather"),
+            ("sec-tutorial-volcano", "nav-tutorial-volcano"),
+        ],
+    ),
+    (
+        "nav-group-tutorials-space",
+        &[
+            ("sec-tutorial-satellite", "nav-tutorial-satellite"),
             ("sec-tutorial-solar", "nav-tutorial-solar"),
             ("sec-tutorial-rocket", "nav-tutorial-rocket"),
             ("sec-tutorial-spectrum", "nav-tutorial-spectrum"),
+            ("sec-tutorial-maneuver", "nav-tutorial-maneuver"),
+            ("sec-tutorial-moon", "nav-tutorial-moon"),
         ],
     ),
     (

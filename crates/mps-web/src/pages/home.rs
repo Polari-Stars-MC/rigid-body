@@ -61,9 +61,11 @@ use crate::metrics::{
 use crate::pages::api::Api;
 use crate::pages::architecture::Architecture;
 use crate::pages::arena::Arena;
+use crate::pages::arena_advanced_tutorial::ArenaAdvancedTutorial;
 use crate::pages::batch::Batch;
 use crate::pages::changelog::Changelog;
 use crate::pages::character_body::CharacterBody;
+use crate::pages::cloth_tutorial::ClothTutorial;
 use crate::pages::cosmos::Cosmos;
 use crate::pages::cosmos_arena::CosmosArena;
 use crate::pages::cosmos_flight::CosmosFlight;
@@ -73,22 +75,37 @@ use crate::pages::cosmos_orbit::CosmosOrbit;
 use crate::pages::cosmos_world::CosmosWorld;
 use crate::pages::debug_replay::DebugReplay;
 use crate::pages::disasters::Disasters;
-use crate::pages::examples::Examples;
+use crate::pages::event_replay_tutorial::EventReplayTutorial;
 use crate::pages::events::Events;
 use crate::pages::ffm::Ffm;
+use crate::pages::fluid_tutorial::FluidTutorial;
 use crate::pages::force_queue::ForceQueue;
 use crate::pages::formula::Formula;
+use crate::pages::formula_tutorial::FormulaTutorial;
+use crate::pages::fracture_voxel_tutorial::FractureVoxelTutorial;
 use crate::pages::gravity::Gravity;
 use crate::pages::integrators::Integrators;
 use crate::pages::jni::Jni;
+use crate::pages::joint_tutorial::JointTutorial;
+use crate::pages::jelly_tutorial::JellyTutorial;
+use crate::pages::maneuver_tutorial::ManeuverTutorial;
+use crate::pages::material_tutorial::MaterialTutorial;
+use crate::pages::moon_tutorial::MoonTutorial;
 use crate::pages::moons::Moons;
+use crate::pages::pipeline_tutorial::PipelineTutorial;
 use crate::pages::quickstart::Quickstart;
+use crate::pages::query_character_tutorial::QueryCharacterTutorial;
 use crate::pages::recipes::Recipes;
 use crate::pages::rocket_tutorial::RocketTutorial;
+use crate::pages::satellite_tutorial::SatelliteTutorial;
+use crate::pages::scene_tutorial::SceneTutorial;
 use crate::pages::sensor_zone::SensorZone;
 use crate::pages::soft_body::SoftBody;
 use crate::pages::solar_tutorial::SolarTutorial;
 use crate::pages::spectrum_tutorial::SpectrumTutorial;
+use crate::pages::vehicle_trigger_tutorial::VehicleTriggerTutorial;
+use crate::pages::volcano_tutorial::VolcanoTutorial;
+use crate::pages::weather_tutorial::WeatherTutorial;
 use crate::pages::vehicle_controller::VehicleController;
 use crate::pages::volcano::Volcano;
 use crate::pages::voxel::Voxel;
@@ -186,10 +203,27 @@ pub fn Home() -> Element {
                     CosmosArena {}
                     Moons {}
                     Recipes {}
-                    Examples {}
+                    ArenaAdvancedTutorial {}
+                    FormulaTutorial {}
+                    PipelineTutorial {}
+                    QueryCharacterTutorial {}
+                    VehicleTriggerTutorial {}
+                    FractureVoxelTutorial {}
+                    EventReplayTutorial {}
+                    JointTutorial {}
+                    FluidTutorial {}
+                    MaterialTutorial {}
+                    ClothTutorial {}
+                    JellyTutorial {}
+                    SceneTutorial {}
+                    WeatherTutorial {}
+                    VolcanoTutorial {}
+                    SatelliteTutorial {}
                     SolarTutorial {}
                     RocketTutorial {}
                     SpectrumTutorial {}
+                    ManeuverTutorial {}
+                    MoonTutorial {}
                     DebugReplay {}
                     Jni {}
                     Ffm {}

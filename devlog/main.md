@@ -263,3 +263,4 @@ log: 2026-12-18 02:55:52 - [Replace the four f32 GPU backends with one f64 Vulka
 log: 2026-12-18 12:01:02 - [Restore Ascend NPU acceleration on the f64 contract with three f32 limbs](logs/2026-12-18_12-01-02.md).
 log: 2026-12-19 01:54:52 - [Refresh the mps-web chapters against the current implementation and fold the practical pages into the tutorial group](logs/2026-12-19_01-54-52.md).
 log: 2026-12-19 11:10:31 - [Add the scene-baking tutorial page to the docs site](logs/2026-12-19_11-10-31.md).
+log: 2026-12-19 11:16:05 - [Split the practical examples chapter into focused tutorial pages and regroup the sidebar](logs/2026-12-19_11-16-05.md).

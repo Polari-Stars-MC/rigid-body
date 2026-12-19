@@ -1,0 +1,288 @@
+use dioxus::prelude::*;
+use dioxus_i18n::t;
+
+// The four C snippets concatenate into one program: setup, budget, burn loop and
+// read-back; the last constant is a separate formula-layer Rust block. The code
+// lives in module constants because an rsx! string literal is parsed as a format
+// string, and the braces in C would start an interpolation.
+
+const MN_SETUP_C: &str = r##"// One world, one satellite, one arena. This program includes cosmos.h only:
+// both published headers typedef struct Bool, so one translation unit cannot
+// include rigid_body.h and cosmos.h together. The budget program above is its
+// own translation unit and prints the numbers used here.
+#include "cosmos.h"
+#include <math.h>
+#include <stdio.h>
+
+#define MU    3.986004415e14   // EARTH_GM, m^3/s^2
+#define R_LEO 7.0e6            // 7 000 km radius, 622 km altitude
+#define R_GEO 4.2164e7         // 42 164 km radius, 35 786 km altitude
+#define MASS  5000.0           // kg at departure
+#define DT    1.0              // s, one world step and one burn step
+#define DV1   3029.82          // m/s, printed by the budget program for these radii
+
+// CommandType 4 = ApplyImpulse: a0..a2 are N s at the centre of mass.
+// The slot offsets are the shared arena protocol v3, not this page's choice.
+static void write_impulse(unsigned char *a, uint32_t body_index,
+                          double jx, double jy, double jz) {
+    uint64_t ring   = *(uint64_t *)(a + 96);   // cmd_ring_offset
+    uint32_t stride = *(uint32_t *)(a + 56);   // cmd_slot_stride
+    uint32_t cap    = *(uint32_t *)(a + 28);   // max_commands
+    uint32_t n      = *(uint32_t *)(a + 44);   // cmd_write = pending commands
+    unsigned char *slot = a + ring + (uint64_t)(n % cap) * stride;
+    *(uint32_t *)(slot + 0)  = 4;              // ApplyImpulse
+    *(uint32_t *)(slot + 4)  = body_index;     // arena index, not the handle
+    *(double *)(slot + 8)    = jx;
+    *(double *)(slot + 16)   = jy;
+    *(double *)(slot + 24)   = jz;
+    *(uint32_t *)(a + 44)    = n + 1;          // commit: the next step drains it
+}
+
+int main(void) {
+    // dt, solver iterations, ccd substeps, 2 = Yoshida4, verlet substeps, softening
+    struct CosmosWorld *world = cosmos_world_create(DT, 8, 0, 2, 1, 0.0);
+    if (world == NULL) { printf("world creation failed\n"); return 1; }
+
+    if (!cosmos_world_set_central_body(world, 3)) return 1;     // Earth, diagnostics
+    if (cosmos_world_add_celestial(world, 3, 0) < 0) return 1;  // degree 0 = point mass
+
+    double v_leo = sqrt(MU / R_LEO);                            // 7 546.05 m/s
+    uint64_t sat = cosmos_world_insert_body(world,
+            cosmos_satellite_builder(MASS, R_LEO, 0.0, 0.0, 0.0, v_leo, 0.0, 10.0));
+    if (sat == 0) { printf("insert failed\n"); return 1; }
+
+    uint64_t base = 0, size = 0;
+    if (cosmos_world_create_shared_arena(world, 4, 64, &base, &size) != 1) return 1;
+    unsigned char *a = (unsigned char *)base;
+
+    // Mandatory handshake: flags bits 16..32 must declare command protocol 3.
+    uint32_t flags = *(uint32_t *)(a + 12);
+    *(uint32_t *)(a + 12) = (flags & 0xFFFFu) | (3u << 16);
+"##;
+
+const MN_BUDGET_C: &str = r##"// budget.c -- its own translation unit, rigid_body.h only: the formula exits
+// live there, and this header cannot be mixed with cosmos.h.
+#include "rigid_body.h"
+#include <math.h>
+#include <stdio.h>
+
+#define MU    3.986004415e14   // EARTH_GM, m^3/s^2
+#define R_LEO 7.0e6
+#define R_GEO 4.2164e7
+
+int main(void) {
+    struct HohmannTransfer plan;
+    if (!space_hohmann_transfer(MU, R_LEO, R_GEO, &plan)._0) return 1;
+
+    printf("v_leo %.2f  v_geo %.2f m/s\n", sqrt(MU / R_LEO), sqrt(MU / R_GEO));
+    printf("dv1 %.2f  dv2 %.2f  total %.2f m/s  tof %.2f s\n",
+           plan.delta_v1, plan.delta_v2, plan.total_delta_v, plan.transfer_time);
+    printf("mass ratio %.4f at 320 s Isp\n",
+           exp(plan.total_delta_v / (320.0 * 9.80665)));
+    return 0;
+}"##;
+
+const MN_BURN_C: &str = r##"    // ---- departure: mass * DV1 along the current velocity ----------------
+    struct Vec3 v0 = { 0.0, v_leo, 0.0 }, departure;
+    if (cosmos_hohmann_departure_velocity(MU, R_LEO, R_GEO, v0, &departure) != 0) return 1;
+    printf("departure %.2f m/s along the velocity\n", departure.y);
+
+    struct Vec3 p, v;
+    cosmos_body_linvel_out(world, sat, &v);
+    double speed = sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
+    write_impulse(a, 0, MASS * DV1 * v.x / speed,
+                       MASS * DV1 * v.y / speed,
+                       MASS * DV1 * v.z / speed);
+    if (cosmos_world_step(world, DT) < 0) return 1;
+    if (cosmos_world_get_shared_arena_rejected_commands(world) != 0) return 1;
+
+    // ---- coast to apoapsis: r dot v changes sign there -----------------
+    int climbed = 0, steps = 0;
+    for (; steps < 20000; steps++) {
+        if (cosmos_world_step(world, DT) < 0) return 1;
+        cosmos_body_translation_out(world, sat, &p);
+        cosmos_body_linvel_out(world, sat, &v);
+        double rdot = p.x * v.x + p.y * v.y + p.z * v.z;
+        if (rdot > 0.0) climbed = 1;
+        if (climbed && rdot <= 0.0) break;
+    }
+
+    // ---- circularise at the radius actually reached --------------------
+    cosmos_body_translation_out(world, sat, &p);
+    cosmos_body_linvel_out(world, sat, &v);
+    double r = sqrt(p.x * p.x + p.y * p.y + p.z * p.z);
+    speed = sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
+    double dv2 = sqrt(MU / r) - speed;
+    write_impulse(a, 0, MASS * dv2 * v.x / speed,
+                       MASS * dv2 * v.y / speed,
+                       MASS * dv2 * v.z / speed);
+    if (cosmos_world_step(world, DT) < 0) return 1;
+
+    printf("apoapsis after %d steps: r %.3f km, dv2 %.2f m/s\n",
+           steps, r / 1e3, dv2);
+"##;
+
+const MN_READ_C: &str = r##"    // ---- read the orbit back -------------------------------------------
+    struct Vec3 pos, vel;
+    if (cosmos_body_translation_out(world, sat, &pos) != 1) return 1;
+    if (cosmos_body_linvel_out(world, sat, &vel) != 1) return 1;
+
+    // Elements without the formula header: vis-viva gives a, the eccentricity
+    // vector gives e, and cosmos_mean_motion gives n.
+    double r2 = pos.x * pos.x + pos.y * pos.y + pos.z * pos.z;
+    double v2 = vel.x * vel.x + vel.y * vel.y + vel.z * vel.z;
+    double r  = sqrt(r2);
+    double a  = 1.0 / (2.0 / r - v2 / MU);
+    double rv = pos.x * vel.x + pos.y * vel.y + pos.z * vel.z;
+    double ex = ((v2 - MU / r) * pos.x - rv * vel.x) / MU;
+    double ey = ((v2 - MU / r) * pos.y - rv * vel.y) / MU;
+    double ez = ((v2 - MU / r) * pos.z - rv * vel.z) / MU;
+    double e  = sqrt(ex * ex + ey * ey + ez * ez);
+
+    double n = 0.0;
+    if (cosmos_mean_motion(MU, a, &n) != 0) return 1;
+    printf("a %.1f m  e %.3e  period %.2f s\n", a, e, 6.283185307179586 / n);
+
+    // The batch form: 7 f64 per dynamic body, position + quaternion i j k w.
+    uint64_t handles[4];
+    double values[4 * 7];
+    uint32_t written = cosmos_world_dynamic_body_snapshot(world, handles, values, 4);
+    printf("%u bodies: first at %.3e %.3e %.3e m\n",
+           written, values[0], values[1], values[2]);
+
+    cosmos_world_destroy(world);
+    return 0;
+}
+"##;
+
+const MN_VARIANTS_RUST: &str = r##"use mps_formula::celestial_data::EARTH_GM;
+use mps_formula::ffi::Vec3;
+use mps_formula::spaceflight::{
+    combined_maneuver_delta_v, lambert_universal_variable, plane_change_delta_v,
+};
+
+let r_leo = 7.0e6;
+let r_geo = 4.2164e7;
+let v_geo = (EARTH_GM / r_geo).sqrt();
+let di = 28.5_f64.to_radians();
+
+// The same 28.5 deg at GEO: 2 v sin(di / 2) = 1 513.68 m/s.
+let plane = plane_change_delta_v(v_geo, di).expect("positive speed and angle");
+
+// Folded into the apogee circularisation: 1 810.75 m/s, not 1 433.93 + 1 513.68.
+let (_, combined, total) =
+    combined_maneuver_delta_v(EARTH_GM, r_leo, r_geo, di).expect("valid radii");
+
+// Lambert quarter circle: unit radius, unit mu, dt = pi / 2. The solver's own
+// test case returns the unit circular velocity at each end.
+let (v1, v2) = lambert_universal_variable(
+    Vec3 { x: 1.0, y: 0.0, z: 0.0 },
+    Vec3 { x: 0.0, y: 1.0, z: 0.0 },
+    std::f64::consts::FRAC_PI_2,
+    1.0,
+    true,
+).expect("the circular arc converges");
+
+println!("plane {plane:.2} m/s, combined {combined:.2} (total {total:.2})");
+println!("Lambert departure ({:.0}, {:.0}, {:.0}), arrival ({:.0}, {:.0}, {:.0})",
+         v1.x, v1.y, v1.z, v2.x, v2.y, v2.z);
+"##;
+
+/// Orbital maneuvers - a complete LEO-to-GEO walkthrough on `mps-cosmos`.
+///
+/// Prose lives in `i18n/locales/*.ftl`; the code lives in the constants above so
+/// a snippet can never be mangled by the i18n pipeline.
+pub fn ManeuverTutorial() -> Element {
+    rsx! {
+        section { id: "sec-tutorial-maneuver", class: "doc-section",
+
+        div { class: "page-head",
+            div {
+                div { class: "page-tag", { t!("mn-tag") } }
+                h1 { class: "page-title", { t!("mn-title") } }
+                p { class: "page-desc", { t!("mn-desc") } }
+            }
+            div { class: "page-index", "T·21" }
+        }
+
+            // ── Page intro ─────────────────────────────────────────────
+            div { class: "section-card",
+                p { class: "p-lead", { t!("mn-intro") } }
+            }
+
+            // ── 1. Orbit setup ─────────────────────────────────────────
+            div { class: "section-divider",
+                h2 { class: "section-heading", { t!("mn-s1-title") } }
+                div { class: "code-block",
+                    pre { code { { MN_SETUP_C } } }
+                }
+                p { class: "p-muted", { t!("mn-s1-p2") } }
+                p { class: "p-muted", { t!("mn-s1-p3") } }
+            }
+
+            // ── 2. Analytic budget ─────────────────────────────────────
+            div { class: "section-divider",
+                h2 { class: "section-heading", { t!("mn-s2-title") } }
+                p { class: "p-lead", { t!("mn-s2-p1") } }
+                div { class: "code-block",
+                    pre { code { { MN_BUDGET_C } } }
+                }
+                p { class: "p-muted", { t!("mn-s2-p2") } }
+                p { class: "p-muted", { t!("mn-s2-p3") } }
+                p { class: "p-muted", { t!("mn-s2-p4") } }
+            }
+
+            // ── 3. Burn loop ───────────────────────────────────────────
+            div { class: "section-divider",
+                h2 { class: "section-heading", { t!("mn-s3-title") } }
+                p { class: "p-lead", { t!("mn-s3-p1") } }
+                div { class: "code-block",
+                    pre { code { { MN_BURN_C } } }
+                }
+                p { class: "p-muted", { t!("mn-s3-p2") } }
+                p { class: "p-muted", { t!("mn-s3-p3") } }
+                div { class: "callout-note",
+                    p { { t!("mn-s3-note") } }
+                }
+            }
+
+            // ── 4. Read-back ───────────────────────────────────────────
+            div { class: "section-divider",
+                h2 { class: "section-heading", { t!("mn-s4-title") } }
+                p { class: "p-lead", { t!("mn-s4-p1") } }
+                div { class: "code-block",
+                    pre { code { { MN_READ_C } } }
+                }
+                p { class: "p-muted", { t!("mn-s4-p2") } }
+                p { class: "p-muted", { t!("mn-s4-p3") } }
+            }
+
+            // ── 5. Variants ────────────────────────────────────────────
+            div { class: "section-divider",
+                h2 { class: "section-heading", { t!("mn-s5-title") } }
+                p { class: "p-lead", { t!("mn-s5-p1") } }
+                p { class: "p-muted", { t!("mn-s5-p2") } }
+                p { class: "p-muted", { t!("mn-s5-p3") } }
+                div { class: "code-block",
+                    pre { code { { MN_VARIANTS_RUST } } }
+                }
+                p { class: "p-muted", { t!("mn-s5-p4") } }
+            }
+
+            // ── 6. Pitfalls ────────────────────────────────────────────
+            div { class: "section-divider",
+                h2 { class: "section-heading", { t!("mn-s6-title") } }
+                ul { class: "ul-plain",
+                    li { { t!("mn-s6-li-1") } }
+                    li { { t!("mn-s6-li-2") } }
+                    li { { t!("mn-s6-li-3") } }
+                    li { { t!("mn-s6-li-4") } }
+                    li { { t!("mn-s6-li-5") } }
+                    li { { t!("mn-s6-li-6") } }
+                    li { { t!("mn-s6-li-7") } }
+                }
+            }
+
+        }
+    }
+}
