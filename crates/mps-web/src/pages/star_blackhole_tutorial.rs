@@ -1,0 +1,181 @@
+use dioxus::prelude::*;
+use dioxus_i18n::t;
+
+const SB_JEANS_RS: &str = r##"use mps_formula::astrophysics::{jeans_length, jeans_mass};
+use mps_formula::constants::M_SUN;
+
+// A 10 K cloud at 1e-16 kg/m^3, mean molecular weight 2.33 (H2 + He).
+let m_j = jeans_mass(10.0, 1e-16, 2.33).expect("positive inputs");
+let l_j = jeans_length(10.0, 1e-16, 2.33).expect("positive inputs");
+println!("Jeans mass   {:.3e} kg = {:.2} Msun", m_j, m_j / M_SUN);
+println!("Jeans length {:.3e} m  = {:.2} ly", l_j, l_j / 9.4607e15);
+// 2.36e30 kg = 1.19 Msun, 4.08e15 m = 0.43 ly"##;
+
+const SB_MAIN_RS: &str = r##"use mps_formula::astrophysics::{
+    main_sequence_lifetime, mass_luminosity_relation, mass_radius_relation,
+};
+
+let mass = 25.0;
+let luminosity = mass_luminosity_relation(mass, 3.5).expect("positive inputs");
+let radius = mass_radius_relation(mass).expect("positive mass");
+let life = main_sequence_lifetime(mass).expect("positive mass");
+println!("25 Msun: L = {luminosity:.0} Lsun, R = {radius:.2} Rsun");
+println!("main sequence: {:.2} Myr", life / 1e6);
+// L = 78125 Lsun, R = 13.13 Rsun, 3.20 Myr"##;
+
+const SB_SN_RS: &str = r##"use mps_formula::astrophysics::nickel56_decay_luminosity;
+use mps_formula::constants::M_SUN;
+
+let nickel = 0.4 * M_SUN;                 // 0.4 Msun of nickel-56
+for days in [0.0, 50.0, 100.0] {
+    let value = nickel56_decay_luminosity(nickel, days).expect("finite input");
+    println!("day {days:.0}: {value:.3e}");
+}
+// 3.102e43, 1.030e41, 3.419e38 -- the model's energy budget, see the note"##;
+
+const SB_BH_RS: &str = r##"use mps_formula::astrophysics::ss73_disk_temperature;
+use mps_formula::constants::{C, G, M_SUN};
+use mps_formula::relativity::{
+    gravitational_redshift, hawking_temperature, photon_sphere_radius, schwarzschild_isco,
+};
+
+let mass = 25.0 * M_SUN;
+let rs = 2.0 * G * mass / (C * C);
+let isco = schwarzschild_isco(mass, G).expect("positive inputs");
+let photon = photon_sphere_radius(mass, G).expect("positive inputs");
+let z = gravitational_redshift(mass, isco, G).expect("radius above the horizon");
+let t_h = hawking_temperature(mass, G).expect("positive inputs");
+println!("rs {:.2} km, photon {:.2} km, ISCO {:.2} km",
+         rs / 1e3, photon / 1e3, isco / 1e3);
+println!("redshift at ISCO {z:.4}, Hawking {t_h:.3e} K");
+
+let m_dot = 1e-8 * M_SUN / (365.25 * 86400.0);   // 1e-8 Msun/yr in kg/s
+let t_disk = ss73_disk_temperature(mass, m_dot, 10.0 * rs, 3.0 * rs)
+    .expect("valid radii");
+println!("disk at 10 rs: {t_disk:.3e} K");
+// rs 73.83 km, photon 110.75 km, ISCO 221.50 km
+// z 0.2247, Hawking 2.468e-09 K, disk 1.491e6 K"##;
+
+const SB_WORLD_C: &str = r##"// The black hole is a fixed body whose mass is registered as an n-body source.
+// cosmos.h only: rigid_body.h also typedefs struct Bool, so the two published
+// headers cannot share a translation unit.
+#include "cosmos.h"
+#include <math.h>
+#include <stdio.h>
+
+#define G_C   6.67430e-11
+#define MSUN  1.98847e30
+#define M_BH  (25.0 * MSUN)
+#define C_C   299792458.0
+#define RS    (2.0 * G_C * M_BH / (C_C * C_C))
+
+int main(void) {
+    // dt, solver iterations, ccd substeps, 2 = Yoshida4, verlet substeps, softening
+    struct CosmosWorld *world = cosmos_world_create(0.5, 8, 0, 2, 1, 0.0);
+    if (world == NULL) { printf("world failed\n"); return 1; }
+
+    struct CosmosRigidBodyBuilder *hole = cosmos_fixed_body_builder(0.0, 0.0, 0.0);
+    uint64_t bh = cosmos_world_insert_body_as_gravity_source(world, hole, M_BH);
+    if (bh == 0) { printf("hole failed\n"); return 1; }
+
+    // A test mass at 1000 rs: v = sqrt(GM / r) = 6 703.6 km/s, period 69.2 s.
+    double r0 = 1000.0 * RS;
+    double v0 = sqrt(G_C * M_BH / r0);
+    uint64_t probe = cosmos_world_insert_body(world,
+        cosmos_satellite_builder(1.0, r0, 0.0, 0.0, 0.0, v0, 0.0, 1000.0));
+    if (probe == 0) { printf("probe failed\n"); return 1; }
+
+    printf("rs %.3f km, r0 %.1f km, v0 %.1f km/s\n", RS / 1e3, r0 / 1e3, v0 / 1e3);"##;
+
+const SB_ORBIT_C: &str = r##"    // Two orbits at 1000 rs (Newtonian regime: v0 is 2.24 percent of c).
+    for (int step = 1; step <= 400; step++) {
+        if (cosmos_world_step(world, 0.5) < 0) { printf("step failed\n"); return 1; }
+        struct Vec3 p, v;
+        cosmos_body_translation_out(world, probe, &p);
+        cosmos_body_linvel_out(world, probe, &v);
+        double r = sqrt(p.x * p.x + p.y * p.y + p.z * p.z);
+        double speed = sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
+        double energy = 0.5 * speed * speed - G_C * M_BH / r;   // specific energy
+        if (step % 100 == 0)
+            printf("step %d: r %.1f km, v %.1f km/s, E %.6e\n",
+                   step, r / 1e3, speed / 1e3, energy);
+    }
+    cosmos_world_destroy(world);
+    return 0;
+"##;
+
+/// From a 25 solar-mass star to a black hole — a tutorial chapter.
+pub fn StarBlackholeTutorial() -> Element {
+    rsx! {
+        section { id: "sec-tutorial-star-blackhole", class: "doc-section",
+
+        div { class: "page-head",
+            div {
+                div { class: "page-tag", { t!("sb-tag") } }
+                h1 { class: "page-title", { t!("sb-title") } }
+                p { class: "page-desc", { t!("sb-desc") } }
+            }
+            div { class: "page-index", "T·36" }
+        }
+
+        div { class: "section-card",
+            p { class: "p-lead", { t!("sb-intro") } }
+        }
+
+        div { class: "section-divider",
+            h2 { class: "section-heading", { t!("sb-s1-title") } }
+            p { { t!("sb-s1-p1") } }
+            pre { code { { SB_JEANS_RS } } }
+            p { class: "p-muted", { t!("sb-s1-p2") } }
+            p { class: "p-muted", { t!("sb-s1-p3") } }
+        }
+
+        div { class: "section-divider",
+            h2 { class: "section-heading", { t!("sb-s2-title") } }
+            p { { t!("sb-s2-p1") } }
+            pre { code { { SB_MAIN_RS } } }
+            p { class: "p-muted", { t!("sb-s2-p2") } }
+            p { class: "p-muted", { t!("sb-s2-p3") } }
+        }
+
+        div { class: "section-divider",
+            h2 { class: "section-heading", { t!("sb-s3-title") } }
+            p { { t!("sb-s3-p1") } }
+            p { class: "p-muted", { t!("sb-s3-p2") } }
+        }
+
+        div { class: "section-divider",
+            h2 { class: "section-heading", { t!("sb-s4-title") } }
+            p { { t!("sb-s4-p1") } }
+            pre { code { { SB_SN_RS } } }
+            p { class: "p-muted", { t!("sb-s4-p2") } }
+            aside { class: "callout callout-warn", { t!("sb-s4-note") } }
+        }
+
+        div { class: "section-divider",
+            h2 { class: "section-heading", { t!("sb-s5-title") } }
+            p { { t!("sb-s5-p1") } }
+            pre { code { { SB_BH_RS } } }
+            p { class: "p-muted", { t!("sb-s5-p2") } }
+            p { class: "p-muted", { t!("sb-s5-p3") } }
+            p { class: "p-muted", { t!("sb-s5-p4") } }
+        }
+
+        div { class: "section-divider",
+            h2 { class: "section-heading", { t!("sb-s6-title") } }
+            p { { t!("sb-s6-p1") } }
+            pre { code { { SB_WORLD_C } } }
+            p { class: "p-muted", { t!("sb-s6-p2") } }
+            pre { code { { SB_ORBIT_C } } }
+            p { class: "p-muted", { t!("sb-s6-p3") } }
+            aside { class: "callout callout-warn", { t!("sb-s6-note") } }
+        }
+
+        div { class: "section-divider",
+            h2 { class: "section-heading", { t!("sb-s7-title") } }
+            p { class: "p-muted", { t!("sb-s7-p1") } }
+        }
+
+        }
+    }
+}

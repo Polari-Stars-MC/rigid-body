@@ -55,6 +55,7 @@ pub mod soft_body;
 pub mod spin_tutorial;
 pub mod solar_tutorial;
 pub mod spectrum_tutorial;
+pub mod star_blackhole_tutorial;
 pub mod tear_tutorial;
 pub mod vehicle_trigger_tutorial;
 pub mod volcano_tutorial;

@@ -114,6 +114,7 @@ use crate::pages::soft_body::SoftBody;
 use crate::pages::spin_tutorial::SpinTutorial;
 use crate::pages::solar_tutorial::SolarTutorial;
 use crate::pages::spectrum_tutorial::SpectrumTutorial;
+use crate::pages::star_blackhole_tutorial::StarBlackholeTutorial;
 use crate::pages::tear_tutorial::TearTutorial;
 use crate::pages::vehicle_trigger_tutorial::VehicleTriggerTutorial;
 use crate::pages::volcano_tutorial::VolcanoTutorial;
@@ -250,6 +251,7 @@ pub fn Home() -> Element {
                     MoonTutorial {}
                     SpinTutorial {}
                     JupiterTutorial {}
+                    StarBlackholeTutorial {}
                     DebugReplay {}
                     Jni {}
                     Ffm {}

@@ -97,6 +97,7 @@ const NAV: &[(&str, &[(&str, &str)])] = &[
             ("sec-tutorial-moon", "nav-tutorial-moon"),
             ("sec-tutorial-spin", "nav-tutorial-spin"),
             ("sec-tutorial-jupiter", "nav-tutorial-jupiter"),
+            ("sec-tutorial-star-blackhole", "nav-tutorial-star-blackhole"),
         ],
     ),
     (

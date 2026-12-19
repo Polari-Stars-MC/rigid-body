@@ -2746,3 +2746,37 @@ nav-tutorial-tornado = Tornado debris
 nav-tutorial-hail = Hail damage
 nav-tutorial-spin = Attitude and spin
 nav-tutorial-jupiter = Jupiter assist
+
+sb-tag = // tutorial · stars
+sb-title = From star to black hole
+sb-desc = The life of a 25 solar-mass star: cloud, main sequence, iron-core collapse, supernova, Schwarzschild black hole, then an orbit check inside cosmos.
+sb-intro = This chapter follows one stellar evolution chain by mass, quoting a checkable number and the matching formula entry at every stage. It ends by putting the black hole into cosmos as a gravity source and marking the engine's range with a circular orbit at 1000 Schwarzschild radii.
+sb-s1-title = 1. From cloud to protostar
+sb-s1-p1 = A cold cloud collapses only when it exceeds the Jeans length and the Jeans mass; both depend on temperature, density and mean molecular weight, and each has a formula entry.
+sb-s1-p2 = At 10 K, 1e-16 kg/m^3 and a mean molecular weight of 2.33 the Jeans mass is about 2.36e30 kg (1.19 solar masses) and the Jeans length about 4.08e15 m (0.43 light years) - the scale of a typical dense core.
+sb-s1-p3 = The heavier the star, the faster it collapses, the hotter its centre and the shorter its main sequence; a 25 solar-mass star is never going to end as a white dwarf.
+sb-s2-title = 2. Main sequence: luminosity, radius, lifetime
+sb-s2-p1 = The main sequence is hydrogen fusion in the core. The empirical relations are L proportional to M^3.5, R to M^0.8 and t to M^-2.5, and all three have entries in astrophysics.
+sb-s2-p2 = 25 solar masses give 78 125 solar luminosities, 13.13 solar radii and a 3.2 million year life - about one three-thousandth of the Sun's 10 billion years.
+sb-s2-p3 = The short life plus a strong wind takes such a star off the main sequence quickly, into the red supergiant phase.
+sb-s3-title = 3. Red supergiant and iron-core collapse
+sb-s3-p1 = After core hydrogen is exhausted the shell burns and the core contracts until electron degeneracy pressure supports it; the Chandrasekhar limit of 1.44 solar masses (about 2.86e30 kg) is the most a white dwarf can hold.
+sb-s3-p2 = The iron core of a 25 solar-mass star is far past that limit, degeneracy pressure fails, and the core collapses in under a second; the rebound is the supernova, and the remnant mass decides between a neutron star and a black hole (the boundary is about 2 to 3 solar masses and is still debated).
+sb-s4-title = 4. Supernova: nickel-56 decay
+sb-s4-p1 = Most of the supernova light comes from the 56Ni to 56Co to 56Fe decay chain; the formula layer fits it with an exponential of 8.76 days and a specific energy of 3.90e13 J/kg.
+sb-s4-p2 = 0.4 solar masses of nickel gives 3.102e43, 1.030e41 and 3.419e38 on days 0, 50 and 100 in the model; the decay ratio is the reliable part.
+sb-s4-note = Note: the repository names this exit luminosity, but epsilon has units of J/kg, so the product is the model's energy budget rather than a calibrated absolute light curve. Use it for the decay ratio, not as a peak brightness claim.
+sb-s5-title = 5. Black-hole geometry: horizon, photon sphere, ISCO
+sb-s5-p1 = Collapsing all 25 solar masses into a Schwarzschild black hole gives a horizon rs = 2GM/c^2 = 73.83 km, a photon sphere of 1.5 rs = 110.75 km and an ISCO of 3 rs = 221.50 km.
+sb-s5-p2 = The gravitational redshift at the ISCO is z = 1/sqrt(1 - rs/r) - 1 = 0.2247, so a distant observer sees frequencies about 18.3 percent lower.
+sb-s5-p3 = The Hawking temperature is only 2.468e-9 K, far below the 2.7 K cosmic microwave background, so a real black hole accretes rather than evaporates.
+sb-s5-p4 = Fed at 1e-8 solar masses per year, the Shakura-Sunyaev disk reaches an effective temperature of about 1.49e6 K at 10 rs, in the soft X-ray band.
+sb-s6-title = 6. Putting the black hole into cosmos
+sb-s6-p1 = Here the black hole is a fixed body used as a gravity source: cosmos_fixed_body_builder puts it at the origin and insert_body_as_gravity_source registers its 25 solar masses as an n-body source; the probe is a satellite_builder at 1000 rs.
+sb-s6-p2 = At 1000 rs the circular speed is 6 703.6 km/s (2.24 percent of c) and the period is 69.2 s, still inside the Newtonian regime; reading position and velocity each step lets the specific energy E = v^2/2 - GM/r check conservation.
+sb-s6-p3 = Shrinking the radius to 10 rs raises the circular speed to 0.224 c with a 0.069 s period, where strong-field effects cannot be ignored; the engine's source is still a Newtonian point mass, so those numbers illustrate the abstraction rather than physics.
+sb-s6-note = Key limit: the Newtonian integrator has no notion of an ISCO. A probe at 2.5 rs still gets a stable-looking circular orbit from the engine, while relativity says no stable circular orbit exists there. The ISCO line marks where the two-body abstraction stops being meaningful; it is not an engine switch.
+sb-s7-title = 7. A reproducible checklist
+sb-s7-p1 = Mass sets the lifetime and the remnant type; rs, the photon sphere, the ISCO, the redshift and the Hawking temperature set the observable scales; inside the engine use only a point-mass gravity source, and trust Newtonian results only beyond roughly 100 rs.
+
+nav-tutorial-star-blackhole = From star to black hole
