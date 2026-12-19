@@ -166,7 +166,7 @@ pub fn GranularTutorial() -> Element {
                 h1 { class: "page-title", { t!("gr-title") } }
                 p { class: "page-desc", { t!("gr-desc") } }
             }
-            div { class: "page-index", "T·18" }
+            div { class: "page-index", "T·19" }
         }
 
         // ── Opening ─────────────────────────────────────────────────────

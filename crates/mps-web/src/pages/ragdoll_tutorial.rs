@@ -299,7 +299,7 @@ pub fn RagdollTutorial() -> Element {
                 h1 { class: "page-title", { t!("rd-title") } }
                 p { class: "page-desc", { t!("rd-desc") } }
             }
-            div { class: "page-index", "T·16" }
+            div { class: "page-index", "T·13" }
         }
 
             // ── Intro ────────────────────────────────────────────────────

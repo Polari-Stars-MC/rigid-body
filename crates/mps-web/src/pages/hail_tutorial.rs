@@ -256,7 +256,7 @@ pub fn HailTutorial() -> Element {
                 h1 { class: "page-title", { t!("hd-title") } }
                 p { class: "page-desc", { t!("hd-desc") } }
             }
-            div { class: "page-index", "T·25" }
+            div { class: "page-index", "T·39" }
         }
 
         // ── Opening ─────────────────────────────────────────────────────

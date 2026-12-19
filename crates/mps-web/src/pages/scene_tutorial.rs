@@ -212,7 +212,7 @@ pub fn SceneTutorial() -> Element {
                 h1 { class: "page-title", { t!("sc-title") } }
                 p { class: "page-desc", { t!("sc-desc") } }
             }
-            div { class: "page-index", "T·14" }
+            div { class: "page-index", "T·11" }
         }
 
         p { class: "p-lead", { t!("sc-intro") } }

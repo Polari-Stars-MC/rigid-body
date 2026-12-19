@@ -423,7 +423,7 @@ pub fn SolarTutorial() -> Element {
                 h1 { class: "page-title", { t!("sol-title") } }
                 p { class: "page-desc", { t!("sol-desc") } }
             }
-            div { class: "page-index", "T·29" }
+            div { class: "page-index", "T·25" }
         }
 
             div { class: "section-card",

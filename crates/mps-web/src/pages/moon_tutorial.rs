@@ -371,7 +371,7 @@ pub fn MoonTutorial() -> Element {
                 h1 { class: "page-title", { t!("mo-title") } }
                 p { class: "page-desc", { t!("mo-desc") } }
             }
-            div { class: "page-index", "T·33" }
+            div { class: "page-index", "T·29" }
         }
 
             // ── Page intro ─────────────────────────────────────────────

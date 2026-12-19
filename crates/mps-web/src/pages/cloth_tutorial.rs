@@ -218,7 +218,7 @@ pub fn ClothTutorial() -> Element {
                     h1 { class: "page-title", { t!("cl-title") } }
                     p { class: "page-desc", { t!("cl-desc") } }
                 }
-                div { class: "page-index", "T·12" }
+                div { class: "page-index", "T·16" }
             }
 
             // ── Opening ─────────────────────────────────────────────────

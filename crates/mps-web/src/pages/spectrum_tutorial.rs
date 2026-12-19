@@ -142,7 +142,7 @@ pub fn SpectrumTutorial() -> Element {
                 h1 { class: "page-title", { t!("spc-title") } }
                 p { class: "page-desc", { t!("spc-desc") } }
             }
-            div { class: "page-index", "T·31" }
+            div { class: "page-index", "T·27" }
         }
 
             div { class: "section-card",

@@ -126,7 +126,7 @@ pub fn CcdTutorial() -> Element {
                 h1 { class: "page-title", { t!("ccd-title") } }
                 p { class: "page-desc", { t!("ccd-desc") } }
             }
-            div { class: "page-index", "T·19" }
+            div { class: "page-index", "T·14" }
         }
 
         // ── Opening ─────────────────────────────────────────────────────

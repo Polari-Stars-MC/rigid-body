@@ -256,7 +256,7 @@ pub fn CollisionFilterTutorial() -> Element {
                 h1 { class: "page-title", { t!("flt-title") } }
                 p { class: "page-desc", { t!("flt-desc") } }
             }
-            div { class: "page-index", "T·15" }
+            div { class: "page-index", "T·12" }
         }
 
         p { class: "p-lead", { t!("flt-intro") } }

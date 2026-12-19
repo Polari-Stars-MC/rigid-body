@@ -286,7 +286,7 @@ pub fn TornadoTutorial() -> Element {
                 h1 { class: "page-title", { t!("td-title") } }
                 p { class: "page-desc", { t!("td-desc") } }
             }
-            div { class: "page-index", "T·24" }
+            div { class: "page-index", "T·38" }
         }
 
         // ── Opening ─────────────────────────────────────────────────────

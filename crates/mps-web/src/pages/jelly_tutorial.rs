@@ -242,7 +242,7 @@ pub fn JellyTutorial() -> Element {
                 h1 { class: "page-title", { t!("jl-title") } }
                 p { class: "page-desc", { t!("jl-desc") } }
             }
-            div { class: "page-index", "T·13" }
+            div { class: "page-index", "T·17" }
         }
 
         // ── Opening ─────────────────────────────────────────────────────

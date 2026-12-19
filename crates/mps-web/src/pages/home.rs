@@ -95,6 +95,7 @@ use crate::pages::joint_tutorial::JointTutorial;
 use crate::pages::jelly_tutorial::JellyTutorial;
 use crate::pages::jupiter_tutorial::JupiterTutorial;
 use crate::pages::maneuver_tutorial::ManeuverTutorial;
+use crate::pages::mars_tutorial::MarsTutorial;
 use crate::pages::material_tutorial::MaterialTutorial;
 use crate::pages::moon_tutorial::MoonTutorial;
 use crate::pages::moons::Moons;
@@ -105,6 +106,7 @@ use crate::pages::query_character_tutorial::QueryCharacterTutorial;
 use crate::pages::ragdoll_tutorial::RagdollTutorial;
 use crate::pages::recipes::Recipes;
 use crate::pages::reentry_tutorial::ReentryTutorial;
+use crate::pages::rendezvous_tutorial::RendezvousTutorial;
 use crate::pages::rocket_tutorial::RocketTutorial;
 use crate::pages::rope_tutorial::RopeTutorial;
 use crate::pages::satellite_tutorial::SatelliteTutorial;
@@ -116,6 +118,8 @@ use crate::pages::solar_tutorial::SolarTutorial;
 use crate::pages::spectrum_tutorial::SpectrumTutorial;
 use crate::pages::star_blackhole_tutorial::StarBlackholeTutorial;
 use crate::pages::tear_tutorial::TearTutorial;
+use crate::pages::terrain_tutorial::TerrainTutorial;
+use crate::pages::timeline_tutorial::TimelineTutorial;
 use crate::pages::vehicle_trigger_tutorial::VehicleTriggerTutorial;
 use crate::pages::volcano_tutorial::VolcanoTutorial;
 use crate::pages::weather_tutorial::WeatherTutorial;
@@ -225,22 +229,18 @@ pub fn Home() -> Element {
                     FractureVoxelTutorial {}
                     EventReplayTutorial {}
                     JointTutorial {}
-                    FluidTutorial {}
                     MaterialTutorial {}
-                    ClothTutorial {}
-                    JellyTutorial {}
                     SceneTutorial {}
                     CollisionFilterTutorial {}
                     RagdollTutorial {}
+                    CcdTutorial {}
+                    FluidTutorial {}
+                    ClothTutorial {}
+                    JellyTutorial {}
                     RopeTutorial {}
                     GranularTutorial {}
-                    CcdTutorial {}
                     TearTutorial {}
-                    WeatherTutorial {}
-                    VolcanoTutorial {}
-                    CityTutorial {}
-                    TornadoTutorial {}
-                    HailTutorial {}
+                    TerrainTutorial {}
                     ReentryTutorial {}
                     PerturbationTutorial {}
                     SatelliteTutorial {}
@@ -252,6 +252,14 @@ pub fn Home() -> Element {
                     SpinTutorial {}
                     JupiterTutorial {}
                     StarBlackholeTutorial {}
+                    RendezvousTutorial {}
+                    MarsTutorial {}
+                    WeatherTutorial {}
+                    VolcanoTutorial {}
+                    CityTutorial {}
+                    TornadoTutorial {}
+                    HailTutorial {}
+                    TimelineTutorial {}
                     DebugReplay {}
                     Jni {}
                     Ffm {}

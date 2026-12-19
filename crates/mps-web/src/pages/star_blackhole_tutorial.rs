@@ -115,7 +115,7 @@ pub fn StarBlackholeTutorial() -> Element {
                 h1 { class: "page-title", { t!("sb-title") } }
                 p { class: "page-desc", { t!("sb-desc") } }
             }
-            div { class: "page-index", "T·36" }
+            div { class: "page-index", "T·32" }
         }
 
         div { class: "section-card",

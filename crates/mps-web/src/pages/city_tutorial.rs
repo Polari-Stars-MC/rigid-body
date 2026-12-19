@@ -383,7 +383,7 @@ pub fn CityTutorial() -> Element {
                 h1 { class: "page-title", { t!("ct-title") } }
                 p { class: "page-desc", { t!("ct-desc") } }
             }
-            div { class: "page-index", "T·23" }
+            div { class: "page-index", "T·37" }
         }
 
         // ── Opening ─────────────────────────────────────────────────────

@@ -175,7 +175,7 @@ pub fn SpinTutorial() -> Element {
                 h1 { class: "page-title", { t!("sp-title") } }
                 p { class: "page-desc", { t!("sp-desc") } }
             }
-            div { class: "page-index", "T·34" }
+            div { class: "page-index", "T·30" }
         }
 
         // ── Intro ──────────────────────────────────────────────────────

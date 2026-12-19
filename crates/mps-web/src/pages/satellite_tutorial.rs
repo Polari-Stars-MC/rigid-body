@@ -55,7 +55,7 @@ pub fn SatelliteTutorial() -> Element {
                 h1 { class: "page-title", { t!("tut-sat-title") } }
                 p { class: "page-desc", { t!("tut-sat-desc") } }
             }
-            div { class: "page-index", "T·28" }
+            div { class: "page-index", "T·24" }
         }
 
             div { class: "section-card",

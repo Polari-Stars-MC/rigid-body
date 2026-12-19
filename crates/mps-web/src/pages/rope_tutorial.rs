@@ -271,7 +271,7 @@ pub fn RopeTutorial() -> Element {
                     h1 { class: "page-title", { t!("rp-title") } }
                     p { class: "page-desc", { t!("rp-desc") } }
                 }
-                div { class: "page-index", "T·17" }
+                div { class: "page-index", "T·18" }
             }
 
             // ── Opening ─────────────────────────────────────────────────

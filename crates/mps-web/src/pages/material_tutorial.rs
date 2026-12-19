@@ -222,7 +222,7 @@ pub fn MaterialTutorial() -> Element {
                 h1 { class: "page-title", { t!("mm-title") } }
                 p { class: "page-desc", { t!("mm-desc") } }
             }
-            div { class: "page-index", "T·11" }
+            div { class: "page-index", "T·10" }
         }
 
             // ── Intro + 1. Model and inputs ─────────────────────────────

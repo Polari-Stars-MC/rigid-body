@@ -131,7 +131,7 @@ pub fn FluidTutorial() -> Element {
                 h1 { class: "page-title", { t!("fl-title") } }
                 p { class: "page-desc", { t!("fl-desc") } }
             }
-            div { class: "page-index", "T·10" }
+            div { class: "page-index", "T·15" }
         }
 
         // ── Opening ─────────────────────────────────────────────────────

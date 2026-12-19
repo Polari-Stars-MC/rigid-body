@@ -458,7 +458,7 @@ pub fn JupiterTutorial() -> Element {
                 h1 { class: "page-title", { t!("ju-title") } }
                 p { class: "page-desc", { t!("ju-desc") } }
             }
-            div { class: "page-index", "T·35" }
+            div { class: "page-index", "T·31" }
         }
 
             // ── Page intro ──────────────────────────────────

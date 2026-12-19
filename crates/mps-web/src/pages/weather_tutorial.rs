@@ -217,7 +217,7 @@ pub fn WeatherTutorial() -> Element {
                 h1 { class: "page-title", { t!("wx-title") } }
                 p { class: "page-desc", { t!("wx-desc") } }
             }
-            div { class: "page-index", "T·21" }
+            div { class: "page-index", "T·35" }
         }
 
         // ── Opening ─────────────────────────────────────────────────────
