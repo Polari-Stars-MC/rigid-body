@@ -56,6 +56,7 @@ include = [
   "CollisionEventRecord",
   "CollisionProbability",
   "ContactForceEventRecord",
+  "ContactPairImpulseReport",
   "ContactForceModel",
   "CwDerivative",
   "CwState",
