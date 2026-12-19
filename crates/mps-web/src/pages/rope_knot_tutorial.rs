@@ -101,7 +101,7 @@ const RK_S4_LOAD: &str = r##"// A knot has no pin argument: every particle start
 // fixed body at that particle's position, then attach the particle to it; the
 // attached particle is driven from the body pose on every step.
 struct RigidBodyBuilderHandle *builder = rigid_body_builder_create(1);   // 1 = fixed
-rigid_body_builder_set_translation(builder, pos[0].x, pos[0].y, pos[0].z);
+rigid_body_builder_set_translation(builder, (struct Vec3){ pos[0].x, pos[0].y, pos[0].z });
 RigidBodyHandleRaw anchor = world_insert_rigid_body(world, rigid_body_builder_build(builder));
 if (!soft_body_attach_particle(world, body, 0, anchor, pos[0])._0)
     printf("attach: %u\n", last_error_code());
@@ -157,7 +157,7 @@ int main(void) {
 
     // 4. Hold particle 0 with a fixed body.
     struct RigidBodyBuilderHandle *builder = rigid_body_builder_create(1);
-    rigid_body_builder_set_translation(builder, pos[0].x, pos[0].y, pos[0].z);
+    rigid_body_builder_set_translation(builder, (struct Vec3){ pos[0].x, pos[0].y, pos[0].z });
     RigidBodyHandleRaw anchor =
         world_insert_rigid_body(world, rigid_body_builder_build(builder));
     if (!anchor || !soft_body_attach_particle(world, body, 0, anchor, pos[0])._0) {
@@ -457,6 +457,142 @@ public final class KnotFfm {
     }
 }"##;
 
+const RK_MAIN_RUST: &str = r##"// rope_knot.rs - build an overhand knot, hold one end, load it with wind, and
+// measure the slip.  Build: rustc rope_knot.rs -L target/release
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct Vec3 { x: f64, y: f64, z: f64 }
+
+// struct Bool is one byte: a non-zero field is true.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Bool { _0: u8 }
+
+#[repr(C)]
+struct WorldHandle { _private: [u8; 0] }
+#[repr(C)]
+struct RigidBodyBuilderHandle { _private: [u8; 0] }
+#[repr(C)]
+struct RigidBodyMemHandle { _private: [u8; 0] }
+
+#[link(name = "mps")]
+unsafe extern "C" {
+    fn world_create(gravity: Vec3) -> *mut WorldHandle;
+    fn world_destroy(world: *mut WorldHandle);
+    fn world_step(world: *mut WorldHandle, delta_seconds: f64);
+    fn rigid_body_builder_create(status: u32) -> *mut RigidBodyBuilderHandle;
+    fn rigid_body_builder_build(builder: *mut RigidBodyBuilderHandle) -> *mut RigidBodyMemHandle;
+    fn rigid_body_builder_set_translation(builder: *mut RigidBodyBuilderHandle,
+                                          translation: Vec3);
+    fn world_insert_rigid_body(world: *mut WorldHandle,
+                               memory_handle: *mut RigidBodyMemHandle) -> u64;
+    fn rope_knot_create(world: *mut WorldHandle, pattern: u32, strand_count: u32,
+                        control_points: *const Vec3, control_point_count: u32,
+                        radius: f64, stiffness: f64, self_friction: f64,
+                        density: f64) -> u32;
+    fn rope_knot_build(world: *mut WorldHandle, id: u32, start: Vec3, end: Vec3) -> Bool;
+    fn rope_knot_strand_soft_body(world: *mut WorldHandle, id: u32,
+                                  strand_index: u32) -> u32;
+    fn rope_knot_set_wind(world: *mut WorldHandle, id: u32, wind: Vec3) -> Bool;
+    fn rope_knot_remove(world: *mut WorldHandle, id: u32) -> Bool;
+    fn soft_body_attach_particle(world: *mut WorldHandle, id: u32, particle: u32,
+                                 body: u64, attach_point: Vec3) -> Bool;
+    fn soft_body_read_particles(world: *const WorldHandle, id: u32, out_pos: *mut Vec3,
+                                out_inv_mass: *mut f64, capacity: u32) -> u32;
+    fn soft_body_read_stress(world: *const WorldHandle, id: u32, out_strain: *mut f64,
+                             capacity: u32) -> u32;
+    fn last_error_code() -> u32;
+}
+
+fn v3(x: f64, y: f64, z: f64) -> Vec3 { Vec3 { x, y, z } }
+
+fn main() {
+    // SAFETY: the world cdylib is loaded for the process lifetime, and every
+    // handle below comes from a create call on this world in this function.
+    unsafe {
+        let world = world_create(v3(0.0, -9.81, 0.0));
+        if world.is_null() { println!("world: {}", last_error_code()); return; }
+
+        // 1. The system: pattern 0 = overhand, 1 strand, 5 cm rope.
+        let knot = rope_knot_create(world, 0, 1, std::ptr::null(), 0,
+                                    0.05, 100.0, 0.4, 1000.0);
+        if knot == u32::MAX { world_destroy(world); return; }
+
+        // 2. Geometry: 2 m span along +z -> 24 particles, 23 distance constraints.
+        if rope_knot_build(world, knot, v3(0.0, 1.5, 0.0), v3(0.0, 1.5, 2.0))._0 == 0 {
+            println!("build: {}", last_error_code());
+            world_destroy(world);
+            return;
+        }
+
+        // 3. Strand index 0 is the only strand a knot owns.
+        let body = rope_knot_strand_soft_body(world, knot, 0);
+        if body == u32::MAX { world_destroy(world); return; }
+
+        // Both readers are two-stage: a null output still returns the total.
+        let n = soft_body_read_particles(world, body, std::ptr::null_mut(),
+                                         std::ptr::null_mut(), 0);
+        let mut pos = vec![Vec3::default(); n as usize];
+        if soft_body_read_particles(world, body, pos.as_mut_ptr(),
+                                    std::ptr::null_mut(), n) != n {
+            println!("particles: {}", last_error_code());
+            world_destroy(world);
+            return;
+        }
+
+        // 4. Hold particle 0 with a fixed body.
+        let builder = rigid_body_builder_create(1);         // 1 = fixed
+        rigid_body_builder_set_translation(builder, pos[0]);
+        let anchor = world_insert_rigid_body(world, rigid_body_builder_build(builder));
+        if anchor == 0 || soft_body_attach_particle(world, body, 0, anchor, pos[0])._0 == 0 {
+            println!("anchor: {}", last_error_code());
+            world_destroy(world);
+            return;
+        }
+
+        // 5. Load: wind along -z, away from the held end.
+        if rope_knot_set_wind(world, knot, v3(0.0, 0.0, -2.0))._0 == 0 {
+            println!("wind: {}", last_error_code());
+            world_destroy(world);
+            return;
+        }
+
+        // 6. Step, then read the geometry and the strain back.
+        for _ in 0..240 { world_step(world, 1.0 / 60.0); }
+        soft_body_read_particles(world, body, pos.as_mut_ptr(), std::ptr::null_mut(), n);
+
+        let edges = soft_body_read_stress(world, body, std::ptr::null_mut(), 0);
+        let mut strain = vec![0.0f64; edges as usize];
+        soft_body_read_stress(world, body, strain.as_mut_ptr(), edges);
+
+        let dx = pos[n as usize - 1].x - pos[0].x;
+        let dy = pos[n as usize - 1].y - pos[0].y;
+        let dz = pos[n as usize - 1].z - pos[0].z;
+        let reach = (dx * dx + dy * dy + dz * dz).sqrt();
+        let norm = if reach * reach > 1e-12 { reach * reach } else { 1.0 };
+
+        let mut bulge = 0.0f64;
+        for i in 0..n as usize {
+            let ax = pos[i].x - pos[0].x;
+            let ay = pos[i].y - pos[0].y;
+            let az = pos[i].z - pos[0].z;
+            let t = (ax * dx + ay * dy + az * dz) / norm;
+            let (px, py, pz) = (ax - t * dx, ay - t * dy, az - t * dz);
+            let d = (px * px + py * py + pz * pz).sqrt();
+            if d > bulge { bulge = d; }
+        }
+        let mut peak = 0.0f64;
+        for e in 0..edges as usize {
+            if strain[e] > peak { peak = strain[e]; }
+        }
+
+        println!("reach {:.4} m, bulge {:.4} m, peak strain {:.6}", reach, bulge, peak);
+
+        rope_knot_remove(world, knot);          // proxies first, then the soft bodies
+        world_destroy(world);
+    }
+}"##;
+
 /// Rope knots — the topology input of `rope_knot_create`, the geometry
 /// `rope_knot_build` generates, strand indexing through
 /// `rope_knot_strand_soft_body`, and a load test that measures whether the
@@ -537,7 +673,7 @@ pub fn RopeKnotTutorial() -> Element {
                 p { class: "p-muted", { t!("rk-s5-p3") } }
             }
 
-            // ── 6. The complete program, three surfaces ─────────────────
+            // ── 6. The complete program, four surfaces ──────────────────
             div { class: "section-divider",
                 h2 { class: "section-heading", { t!("rk-s6-title") } }
                 p { class: "p-lead", { t!("rk-s6-p1") } }
@@ -547,6 +683,7 @@ pub fn RopeKnotTutorial() -> Element {
                     pre { "data-lang": "c", code { { RK_MAIN_C } } }
                     pre { "data-lang": "jni", code { { RK_MAIN_JNI } } }
                     pre { "data-lang": "ffm", code { { RK_MAIN_FFM } } }
+                    pre { "data-lang": "rust", code { { RK_MAIN_RUST } } }
                 }
             }
 

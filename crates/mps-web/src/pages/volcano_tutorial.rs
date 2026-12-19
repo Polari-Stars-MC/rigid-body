@@ -248,6 +248,119 @@ public final class VolcanoScene {
     }
 }"##;
 
+const VT_SCENE_C: &str = r##"/* volcano.c -- terrain, three rocks, one source, ten seconds of heating.
+   Build: cc volcano.c -I crates/mps-core/include -L target/release -lmps -lm */
+#include <stdint.h>
+#include <stdio.h>
+
+#include "rigid_body.h"
+
+#define DT (1.0 / 60.0)
+#define FRAMES 600
+
+int main(void) {
+    struct WorldHandle *world = world_create((struct Vec3){ 0.0, -9.81, 0.0 });
+    double heights[25] = {
+        4.0, 4.0, 4.0, 4.0, 4.0,
+        4.0, 2.0, 1.0, 2.0, 4.0,
+        4.0, 1.0, 0.0, 1.0, 4.0,
+        4.0, 2.0, 1.0, 2.0, 4.0,
+        4.0, 4.0, 4.0, 4.0, 4.0,
+    };
+    const double spawn[3][3] = { { 20.0, 6.0, 0.0 }, { 30.0, 6.0, 20.0 }, { 40.0, 6.0, -20.0 } };
+    RigidBodyHandleRaw bodies[3];
+    double start_mass[3];
+    uint32_t source = 0;
+    uint32_t bomb_count = 0, melted_count = 0;
+    uint64_t melted[4];
+    uint64_t melted_handles[4];
+    int melted_total = 0;
+    uint64_t bombs_total = 0;
+    double body_temp = 0.0;
+
+    if (world == NULL) goto fail;
+
+    /* Terrain: a 5 x 5 heightmap, 200 m across, centred at the origin. */
+    struct ColliderBuilderHandle *terrain =
+        collider_builder_create_heightmap(heights, 5, 5, (struct Vec3){ 200.0, 1.0, 200.0 });
+    if (terrain == NULL) goto fail;
+    world_insert_collider(world, collider_builder_build(terrain));
+
+    /* Three dynamic rock spheres, 0.8 m radius, 2700 kg/m3. */
+    for (int i = 0; i < 3; i++) {
+        struct RigidBodyBuilderHandle *builder = rigid_body_builder_create(0);
+        rigid_body_builder_set_translation(
+            builder, (struct Vec3){ spawn[i][0], spawn[i][1], spawn[i][2] });
+        bodies[i] = world_insert_rigid_body(world, rigid_body_builder_build(builder));
+        if (bodies[i] == 0) goto fail;
+
+        struct ColliderBuilderHandle *sphere =
+            collider_builder_create_sphere((struct Sphere){ { 0.0, 0.0, 0.0 }, 0.8 });
+        collider_builder_set_density(sphere, 2700.0);
+        world_insert_collider_with_parent(world, collider_builder_build(sphere), bodies[i]);
+    }
+
+    world_step(world, DT);   /* refresh the collider mass before the first apply */
+    for (int i = 0; i < 3; i++) start_mass[i] = rigid_body_get_mass(world, bodies[i]);
+
+    /* One source at the crater floor; lava_temperature 0 selects 1473.15 K. */
+    if (volcano_add(world, (struct Vec3){ 0.0, 0.0, 0.0 },
+                    200.0, 2000.0, 60.0, 0.0, 3.0, &source) != ERR_OK)
+        goto fail;
+
+    /* Ten seconds: advance, apply, step. */
+    for (int frame = 0; frame < FRAMES && melted_total < 3; frame++) {
+        if (volcano_advance(world, DT) != ERR_OK) goto fail;
+        if (volcano_apply(world, DT,
+                          600.0,   /* melt_point (K) */
+                          1.0,     /* melt_rate at twice the superheat, per second */
+                          0.8,     /* heat_exchange_rate (1/s) */
+                          Bool_TRUE,
+                          &bomb_count,
+                          melted,
+                          4,       /* melted_capacity */
+                          &melted_count) != ERR_OK)
+            goto fail;
+
+        bombs_total += bomb_count;
+        for (uint32_t i = 0; i < melted_count && melted_total < 4; i++)
+            melted_handles[melted_total++] = melted[i];
+
+        world_step(world, DT);
+
+        if (frame % 60 == 0) {
+            for (int i = 0; i < 3; i++) {
+                if (volcano_body_temperature(world, bodies[i], &body_temp) != ERR_OK)
+                    continue;
+                printf("frame %3d body %d: %7.1f K, mass %.2f of start\n",
+                       frame, i, body_temp,
+                       rigid_body_get_mass(world, bodies[i]) / start_mass[i]);
+            }
+        }
+    }
+
+    printf("%d of 3 bodies melted, %llu bombs delivered\n",
+           melted_total, (unsigned long long)bombs_total);
+
+    /* Clear the field; the melted bodies stay disabled. */
+    if (volcano_clear(world) != ERR_OK) goto fail;
+    for (int i = 0; i < melted_total; i++) {
+        uint8_t status = volcano_body_temperature(world, melted_handles[i], &body_temp);
+        printf("melted body %llu: temperature status %u, mass %.1f kg\n",
+               (unsigned long long)melted_handles[i], status,
+               rigid_body_get_mass(world, melted_handles[i]));
+    }
+    for (int frame = 0; frame < 60; frame++) world_step(world, DT);
+
+    world_destroy(world);
+    return 0;
+
+fail:
+    fprintf(stderr, "volcano: %s\n", last_error_message());
+    if (world != NULL) world_destroy(world);
+    return 1;
+}"##;
+
 const VT_SCENE_FFM: &str = r##"// VolcanoSceneFfm.java -- the same scene through java.lang.foreign: the heightmap,
 // the three rocks, one source, and every volcano entry by its C symbol name.
 import java.lang.foreign.Arena;
@@ -457,6 +570,244 @@ public final class VolcanoSceneFfm {
     }
 }"##;
 
+const VT_SCENE_RUST: &str = r##"// volcano.rs -- the same scene on the public C ABI: `#[repr(C)]` mirrors of the
+// header's value types and `unsafe extern "C"` declarations of its exports.
+use std::ffi::{c_char, c_void, CStr};
+
+const DT: f64 = 1.0 / 60.0;
+const FRAMES: usize = 600;
+
+/// struct Vec3 { double x, y, z; }
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Vec3 { x: f64, y: f64, z: f64 }
+
+/// struct Bool { uint8_t _0; } -- one byte, passed and returned by value.
+#[repr(C)]
+struct Bool { _0: u8 }
+
+/// struct Sphere { Vec3 center; double radius; }
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Sphere { center: Vec3, radius: f64 }
+
+const BOOL_TRUE: Bool = Bool { _0: 1 };
+
+unsafe extern "C" {
+    fn world_create(gravity: Vec3) -> *mut c_void;
+    fn world_destroy(world: *mut c_void);
+    fn world_step(world: *mut c_void, delta_seconds: f64);
+
+    fn collider_builder_create_heightmap(
+        data: *const f64,
+        data_x: u32,
+        data_y: u32,
+        scale: Vec3,
+    ) -> *mut c_void;
+    fn collider_builder_build(builder: *mut c_void) -> *mut c_void;
+    fn world_insert_collider(world: *mut c_void, collider: *mut c_void) -> u64;
+
+    fn rigid_body_builder_create(status: u32) -> *mut c_void;
+    fn rigid_body_builder_set_translation(builder: *mut c_void, translation: Vec3);
+    fn rigid_body_builder_build(builder: *mut c_void) -> *mut c_void;
+    fn world_insert_rigid_body(world: *mut c_void, body: *mut c_void) -> u64;
+    fn collider_builder_create_sphere(sphere: Sphere) -> *mut c_void;
+    fn collider_builder_set_density(builder: *mut c_void, density: f64);
+    fn world_insert_collider_with_parent(
+        world: *mut c_void,
+        collider: *mut c_void,
+        parent: u64,
+    ) -> u64;
+
+    fn rigid_body_get_mass(world: *mut c_void, body: u64) -> f64;
+
+    fn volcano_add(
+        world: *mut c_void,
+        vent: Vec3,
+        plume_radius: f64,
+        plume_height: f64,
+        max_updraft: f64,
+        lava_temperature: f64,
+        ejecta_rate: f64,
+        out_id: *mut u32,
+    ) -> u8;
+    fn volcano_advance(world: *mut c_void, dt: f64) -> u8;
+    fn volcano_apply(
+        world: *mut c_void,
+        dt: f64,
+        melt_point: f64,
+        melt_rate: f64,
+        heat_exchange_rate: f64,
+        wake_up: Bool,
+        out_bomb_count: *mut u32,
+        out_melted: *mut u64,
+        melted_capacity: u32,
+        out_melted_count: *mut u32,
+    ) -> u8;
+    fn volcano_body_temperature(world: *mut c_void, body: u64, out_temp: *mut f64) -> u8;
+    fn volcano_clear(world: *mut c_void) -> u8;
+
+    fn last_error_code() -> u32;
+    fn last_error_message() -> *const c_char;
+}
+
+/// The C ABI reports failure through the thread-local error slot, never a panic.
+fn fail(context: &str) -> ! {
+    let code = unsafe { last_error_code() };
+    let message = unsafe { CStr::from_ptr(last_error_message()) };
+    panic!("{context}: {} (code {code})", message.to_string_lossy());
+}
+
+fn main() {
+    unsafe {
+        let world = world_create(Vec3 { x: 0.0, y: -9.81, z: 0.0 });
+        if world.is_null() {
+            fail("world_create");
+        }
+
+        // Terrain: a 5 x 5 heightmap, 200 m across, centred at the origin.
+        let heights = [
+            4.0, 4.0, 4.0, 4.0, 4.0,
+            4.0, 2.0, 1.0, 2.0, 4.0,
+            4.0, 1.0, 0.0, 1.0, 4.0,
+            4.0, 2.0, 1.0, 2.0, 4.0,
+            4.0, 4.0, 4.0, 4.0, 4.0,
+        ];
+        let terrain = collider_builder_create_heightmap(
+            heights.as_ptr(),
+            5,
+            5,
+            Vec3 { x: 200.0, y: 1.0, z: 200.0 },
+        );
+        if terrain.is_null() {
+            fail("heightmap");
+        }
+        world_insert_collider(world, collider_builder_build(terrain));
+
+        // Three dynamic rock spheres.
+        let spawn = [
+            Vec3 { x: 20.0, y: 6.0, z: 0.0 },
+            Vec3 { x: 30.0, y: 6.0, z: 20.0 },
+            Vec3 { x: 40.0, y: 6.0, z: -20.0 },
+        ];
+        let mut bodies = [0u64; 3];
+        for (i, at) in spawn.iter().enumerate() {
+            let builder = rigid_body_builder_create(0); // BodyStatus_Dynamic
+            rigid_body_builder_set_translation(builder, *at);
+            bodies[i] = world_insert_rigid_body(world, rigid_body_builder_build(builder));
+            if bodies[i] == 0 {
+                fail("insert body");
+            }
+
+            let sphere = collider_builder_create_sphere(Sphere {
+                center: Vec3 { x: 0.0, y: 0.0, z: 0.0 },
+                radius: 0.8,
+            });
+            collider_builder_set_density(sphere, 2700.0);
+            world_insert_collider_with_parent(world, collider_builder_build(sphere), bodies[i]);
+        }
+
+        world_step(world, DT); // refresh the collider mass before the first apply
+        let mut start_mass = [0.0f64; 3];
+        for i in 0..3 {
+            start_mass[i] = rigid_body_get_mass(world, bodies[i]);
+        }
+
+        // One source at the crater floor; lava_temperature 0 selects 1473.15 K.
+        let mut source = 0u32;
+        if volcano_add(
+            world,
+            Vec3 { x: 0.0, y: 0.0, z: 0.0 },
+            200.0,
+            2_000.0,
+            60.0,
+            0.0,
+            3.0,
+            &mut source,
+        ) != 0
+        {
+            fail("volcano_add");
+        }
+
+        let mut bomb_count = 0u32;
+        let mut melted_count = 0u32;
+        let mut melted = [0u64; 4];
+        let mut melted_handles = [0u64; 4];
+        let mut melted_total = 0usize;
+        let mut bombs_total = 0u64;
+        let mut body_temp = 0.0f64;
+
+        // Ten seconds: advance, apply, step.
+        for frame in 0..FRAMES {
+            if melted_total >= 3 {
+                break;
+            }
+            if volcano_advance(world, DT) != 0 {
+                fail("volcano_advance");
+            }
+            if volcano_apply(
+                world,
+                DT,
+                600.0, // melt_point (K)
+                1.0,   // melt_rate at twice the superheat, per second
+                0.8,   // heat_exchange_rate (1/s)
+                BOOL_TRUE,
+                &mut bomb_count,
+                melted.as_mut_ptr(),
+                4, // melted_capacity
+                &mut melted_count,
+            ) != 0
+            {
+                fail("volcano_apply");
+            }
+
+            bombs_total += u64::from(bomb_count);
+            for i in 0..melted_count as usize {
+                if melted_total < 4 {
+                    melted_handles[melted_total] = melted[i];
+                    melted_total += 1;
+                }
+            }
+
+            world_step(world, DT);
+
+            if frame % 60 == 0 {
+                for (i, body) in bodies.iter().enumerate() {
+                    if volcano_body_temperature(world, *body, &mut body_temp) != 0 {
+                        continue;
+                    }
+                    let left = rigid_body_get_mass(world, *body);
+                    println!(
+                        "frame {frame:3} body {i}: {:7.1} K, mass {:.2} of start",
+                        body_temp,
+                        left / start_mass[i]
+                    );
+                }
+            }
+        }
+
+        println!("{melted_total} of 3 bodies melted, {bombs_total} bombs delivered");
+
+        // Clear the field; the melted bodies stay disabled.
+        if volcano_clear(world) != 0 {
+            fail("volcano_clear");
+        }
+        for i in 0..melted_total {
+            let status = volcano_body_temperature(world, melted_handles[i], &mut body_temp);
+            let left = rigid_body_get_mass(world, melted_handles[i]);
+            println!(
+                "melted body {}: temperature status {status}, mass {left:.1} kg",
+                melted_handles[i]
+            );
+        }
+        for _ in 0..60 {
+            world_step(world, DT);
+        }
+
+        world_destroy(world);
+    }
+}"##;
+
 /// A volcanic eruption scene — terrain, a source, heating, melting and cleanup.
 ///
 /// Prose lives in `i18n/locales/*.ftl` (`vc-*`); the code lives in the
@@ -620,11 +971,13 @@ pub fn VolcanoTutorial() -> Element {
             div { class: "section-divider",
                 h2 { class: "section-heading", { t!("vc-s6-title") } }
                 p { class: "p-lead", { t!("vc-s6-p1") } }
-                // No C frame: this program is already the JNI host, so the original
-                // stays in the jni frame and only the FFM variant is added.
+                // Four frames: the C ABI is the reference, the JNI and FFM hosts
+                // reach the same exports, and the Rust host links them directly.
                 div { class: "code-lang-group",
+                    pre { "data-lang": "c", code { { VT_SCENE_C } } }
                     pre { "data-lang": "jni", code { { VT_SCENE_JAVA } } }
                     pre { "data-lang": "ffm", code { { VT_SCENE_FFM } } }
+                    pre { "data-lang": "rust", code { { VT_SCENE_RUST } } }
                 }
             }
         }

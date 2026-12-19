@@ -471,6 +471,348 @@ public final class TerrainSlumpFfm {
     }
 }"##;
 
+const TN_S6_SCENE_C: &str = r##"/* Complete scene, C surface: a voxel chunk, a soft blob, a dug crater, and the
+   grains it routes into.
+   build: cc terrain.c -I crates/mps-core/include -L target/release -lmps */
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "rigid_body.h"
+
+#define SIZE_XZ 16
+#define SIZE_Y 8
+#define SOLID_LAYERS 2
+#define BLOB 4
+
+static const double CELL = 0.25;
+static const double ORIGIN_X = -2.0;
+static const double ORIGIN_Y = 0.0;
+static const double ORIGIN_Z = -2.0;
+static const double BLOB_Y = 1.5;
+static const double BLOB_RADIUS = 0.1;
+
+static int failed(const char *what) {
+    fprintf(stderr, "%s: %s\n", what, last_error_message());
+    return 1;
+}
+
+int main(void) {
+    struct WorldHandle *world = world_create((struct Vec3){ 0.0, -9.81, 0.0 });
+    if (world == NULL) return failed("world");
+
+    /* Terrain: 16 x 8 x 16 cells, the bottom two layers solid. */
+    uint8_t chunk[SIZE_XZ * SIZE_Y * SIZE_XZ];
+    memset(chunk, 0, sizeof chunk);
+    for (uint32_t y = 0; y < SIZE_Y; y++)
+        for (uint32_t z = 0; z < SIZE_XZ; z++)
+            for (uint32_t x = 0; x < SIZE_XZ; x++)
+                if (y < SOLID_LAYERS) chunk[x + SIZE_XZ * (z + SIZE_XZ * y)] = 1;
+
+    /* mode 2 = greedy cuboids; dynamic_body 0 = a static chunk. */
+    struct ColliderBuilderHandle *builder = collider_builder_create_voxels(
+        chunk, SIZE_XZ, SIZE_Y, SIZE_XZ, CELL, CELL, CELL,
+        (struct Vec3){ ORIGIN_X, ORIGIN_Y, ORIGIN_Z },
+        (struct VoxelColliderOptions){ 2, Bool_FALSE, 0, 0 });
+    if (builder == NULL) return failed("terrain builder");
+    collider_builder_set_friction(builder, 0.9);
+    ColliderHandleRaw terrain = world_insert_collider(world, collider_builder_build(builder));
+    if (terrain == 0) return failed("terrain");
+
+    /* The soft blob: 4^3 solid cells, one particle each, boundary free. */
+    uint8_t cells[BLOB * BLOB * BLOB];
+    memset(cells, 1, sizeof cells);
+    uint32_t blob = soft_body_voxel_build(world, cells, BLOB * BLOB * BLOB,
+        BLOB, BLOB, BLOB, CELL,
+        (struct Vec3){ -0.5, BLOB_Y, -0.5 },
+        0.2, 100.0, 2.0, Bool_FALSE);
+    if (blob == UINT32_MAX) return failed("soft_body_voxel_build");
+    if (!soft_body_enable_collision(world, blob, BLOB_RADIUS, Bool_TRUE)._0)
+        return failed("blob coupling");
+
+    /* The grains: created, coupled, then linked to the digging. */
+    uint32_t grains = granular_create(world, (struct Vec3){ 0.0, -9.81, 0.0 },
+                                      0.05, 900.0, 0.6, 0.7, 0.3);
+    if (grains == UINT32_MAX) return failed("granular_create");
+    if (!granular_enable_collision(world, grains, 0.05, Bool_TRUE)._0)
+        return failed("grain coupling");
+    if (!granular_link_voxel_dig(world, grains, 0.02, 0.05)._0)
+        return failed("dig link");
+
+    /* Let the blob land on the terrain collider. */
+    for (uint32_t frame = 0; frame < 180; frame++) {
+        world_step(world, 1.0 / 60.0);
+        if (last_error_code() != ERR_OK) return failed("step");
+    }
+
+    /* Dig the top solid layer under the blob, one cell per call. */
+    for (int64_t z = 6; z <= 9; z++)
+        for (int64_t x = 6; x <= 9; x++)
+            if (!collider_voxel_edit(world, terrain, x, SOLID_LAYERS - 1, z, 0)._0)
+                return failed("dig");
+
+    /* One grain was spawned per dug cell; re-sync the proxy set. */
+    if (!granular_enable_collision(world, grains, 0.05, Bool_TRUE)._0)
+        return failed("grain re-sync");
+
+    /* The blob settles into the crater and the grains fall in with it. */
+    for (uint32_t frame = 0; frame < 120; frame++) {
+        world_step(world, 1.0 / 60.0);
+        if (last_error_code() != ERR_OK) return failed("step");
+    }
+
+    /* Where the blob ended up, and how many particles each body has. */
+    struct Vec3 min, max, centre;
+    if (!soft_body_read_aabb(world, blob, &min, &max, &centre)._0)
+        return failed("aabb");
+    printf("blob centre y %.3f m, lowest y %.3f m\n", centre.y, min.y);
+    printf("blob particles %u, grains %u\n",
+           soft_body_particle_count(world, blob),
+           granular_particle_count(world, grains));
+
+    world_destroy(world);
+    return 0;
+}"##;
+
+const TN_S6_SCENE_RUST: &str = r##"// The same slump from a Rust host: a voxel chunk built from a byte grid, a soft
+// blob, the dig call, and the grains the crater feeds.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Bool {
+    _0: u8,
+}
+
+const BOOL_TRUE: Bool = Bool { _0: 1 };
+const BOOL_FALSE: Bool = Bool { _0: 0 };
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Vec3 {
+    x: f64,
+    y: f64,
+    z: f64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct VoxelColliderOptions {
+    mode: u32,
+    dynamic_body: Bool,
+    small_voxel_limit: u32,
+    mesh_voxel_limit: u32,
+}
+
+struct WorldHandle {
+    _private: [u8; 0],
+}
+struct ColliderBuilderHandle {
+    _private: [u8; 0],
+}
+struct ColliderMemHandle {
+    _private: [u8; 0],
+}
+
+const SIZE_XZ: u32 = 16;
+const SIZE_Y: u32 = 8;
+const SOLID_LAYERS: u32 = 2;
+const BLOB: u32 = 4;
+const CELL: f64 = 0.25;
+const ORIGIN: Vec3 = Vec3 { x: -2.0, y: 0.0, z: -2.0 };
+const BLOB_Y: f64 = 1.5;
+const BLOB_RADIUS: f64 = 0.1;
+
+unsafe extern "C" {
+    fn world_create(gravity: Vec3) -> *mut WorldHandle;
+    fn world_destroy(world: *mut WorldHandle);
+    fn world_step(world: *mut WorldHandle, delta_seconds: f64);
+    fn last_error_code() -> u32;
+    fn last_error_message() -> *const core::ffi::c_char;
+
+    fn collider_builder_create_voxels(voxels: *const u8, size_x: u32, size_y: u32,
+                                      size_z: u32, voxel_size_x: f64, voxel_size_y: f64,
+                                      voxel_size_z: f64, origin: Vec3,
+                                      options: VoxelColliderOptions)
+        -> *mut ColliderBuilderHandle;
+    fn collider_builder_set_friction(builder: *mut ColliderBuilderHandle, friction: f64);
+    fn collider_builder_build(builder: *mut ColliderBuilderHandle) -> *mut ColliderMemHandle;
+    fn world_insert_collider(world: *mut WorldHandle,
+                             memory_handle: *mut ColliderMemHandle) -> u64;
+    fn collider_voxel_edit(world: *mut WorldHandle, handle: u64, x: i64, y: i64, z: i64,
+                           solid: i32) -> Bool;
+
+    fn soft_body_voxel_build(world: *mut WorldHandle, voxels: *const u8, voxels_len: u32,
+                             size_x: u32, size_y: u32, size_z: u32, voxel_size: f64,
+                             origin: Vec3, particle_mass: f64, stiffness: f64,
+                             damping: f64, pin_boundary: Bool) -> u32;
+    fn soft_body_enable_collision(world: *mut WorldHandle, id: u32,
+                                  particle_radius: f64, enabled: Bool) -> Bool;
+    fn soft_body_read_aabb(world: *const WorldHandle, id: u32, out_min: *mut Vec3,
+                           out_max: *mut Vec3, out_centroid: *mut Vec3) -> Bool;
+    fn soft_body_particle_count(world: *const WorldHandle, id: u32) -> u32;
+
+    fn granular_create(world: *mut WorldHandle, gravity: Vec3, particle_radius: f64,
+                       normal_stiffness: f64, normal_damping: f64, friction: f64,
+                       tangential_damping: f64) -> u32;
+    fn granular_enable_collision(world: *mut WorldHandle, id: u32,
+                                 particle_radius: f64, enabled: Bool) -> Bool;
+    fn granular_link_voxel_dig(world: *mut WorldHandle, dig_grain_body: u32,
+                               grain_mass: f64, grain_radius: f64) -> Bool;
+    fn granular_particle_count(world: *const WorldHandle, id: u32) -> u32;
+}
+
+fn last_error() -> String {
+    unsafe {
+        let text = last_error_message();
+        if text.is_null() {
+            return String::from("no message");
+        }
+        core::ffi::CStr::from_ptr(text).to_string_lossy().into_owned()
+    }
+}
+
+fn main() {
+    unsafe {
+        let world = world_create(Vec3 { x: 0.0, y: -9.81, z: 0.0 });
+        if world.is_null() {
+            eprintln!("world: {}", last_error());
+            return;
+        }
+
+        // Terrain: 16 x 8 x 16 cells, the bottom two layers solid.
+        let mut chunk = vec![0u8; (SIZE_XZ * SIZE_Y * SIZE_XZ) as usize];
+        for y in 0..SIZE_Y {
+            for z in 0..SIZE_XZ {
+                for x in 0..SIZE_XZ {
+                    if y < SOLID_LAYERS {
+                        chunk[(x + SIZE_XZ * (z + SIZE_XZ * y)) as usize] = 1;
+                    }
+                }
+            }
+        }
+
+        // mode 2 = greedy cuboids; dynamic_body 0 = a static chunk.
+        let builder = collider_builder_create_voxels(
+            chunk.as_ptr(), SIZE_XZ, SIZE_Y, SIZE_XZ, CELL, CELL, CELL, ORIGIN,
+            VoxelColliderOptions {
+                mode: 2,
+                dynamic_body: BOOL_FALSE,
+                small_voxel_limit: 0,
+                mesh_voxel_limit: 0,
+            },
+        );
+        if builder.is_null() {
+            eprintln!("terrain builder: {}", last_error());
+            world_destroy(world);
+            return;
+        }
+        collider_builder_set_friction(builder, 0.9);
+        let terrain = world_insert_collider(world, collider_builder_build(builder));
+        if terrain == 0 {
+            eprintln!("terrain: {}", last_error());
+            world_destroy(world);
+            return;
+        }
+
+        // The soft blob: 4^3 solid cells, one particle each, boundary free.
+        let blob_cells = vec![1u8; (BLOB * BLOB * BLOB) as usize];
+        let blob = soft_body_voxel_build(
+            world,
+            blob_cells.as_ptr(),
+            (BLOB * BLOB * BLOB) as u32,
+            BLOB, BLOB, BLOB, CELL,
+            Vec3 { x: -0.5, y: BLOB_Y, z: -0.5 },
+            0.2, 100.0, 2.0,
+            BOOL_FALSE,
+        );
+        if blob == u32::MAX {
+            eprintln!("soft_body_voxel_build: {}", last_error());
+            world_destroy(world);
+            return;
+        }
+        if soft_body_enable_collision(world, blob, BLOB_RADIUS, BOOL_TRUE)._0 == 0 {
+            eprintln!("blob coupling: {}", last_error());
+            world_destroy(world);
+            return;
+        }
+
+        // The grains: created, coupled, then linked to the digging.
+        let grains = granular_create(world, Vec3 { x: 0.0, y: -9.81, z: 0.0 },
+                                     0.05, 900.0, 0.6, 0.7, 0.3);
+        if grains == u32::MAX {
+            eprintln!("granular_create: {}", last_error());
+            world_destroy(world);
+            return;
+        }
+        if granular_enable_collision(world, grains, 0.05, BOOL_TRUE)._0 == 0 {
+            eprintln!("grain coupling: {}", last_error());
+            world_destroy(world);
+            return;
+        }
+        if granular_link_voxel_dig(world, grains, 0.02, 0.05)._0 == 0 {
+            eprintln!("dig link: {}", last_error());
+            world_destroy(world);
+            return;
+        }
+
+        // Let the blob land on the terrain collider.
+        for frame in 0..180 {
+            world_step(world, 1.0 / 60.0);
+            if last_error_code() != 0 {
+                eprintln!("step {}: {}", frame, last_error());
+                world_destroy(world);
+                return;
+            }
+        }
+
+        // Dig the top solid layer under the blob, one cell per call.
+        for z in 6i64..=9 {
+            for x in 6i64..=9 {
+                if collider_voxel_edit(world, terrain, x, (SOLID_LAYERS - 1) as i64, z, 0)._0 == 0 {
+                    eprintln!("dig: {}", last_error());
+                    world_destroy(world);
+                    return;
+                }
+            }
+        }
+
+        // One grain was spawned per dug cell; re-sync the proxy set.
+        if granular_enable_collision(world, grains, 0.05, BOOL_TRUE)._0 == 0 {
+            eprintln!("grain re-sync: {}", last_error());
+            world_destroy(world);
+            return;
+        }
+
+        // The blob settles into the crater and the grains fall in with it.
+        for frame in 0..120 {
+            world_step(world, 1.0 / 60.0);
+            if last_error_code() != 0 {
+                eprintln!("step {}: {}", frame, last_error());
+                world_destroy(world);
+                return;
+            }
+        }
+
+        // Where the blob ended up, and how many particles each body has.
+        let mut min = Vec3 { x: 0.0, y: 0.0, z: 0.0 };
+        let mut max = Vec3 { x: 0.0, y: 0.0, z: 0.0 };
+        let mut centre = Vec3 { x: 0.0, y: 0.0, z: 0.0 };
+        if soft_body_read_aabb(world, blob, &mut min, &mut max, &mut centre)._0 == 0 {
+            eprintln!("aabb: {}", last_error());
+            world_destroy(world);
+            return;
+        }
+        println!("blob centre y {:.3} m, lowest y {:.3} m", centre.y, min.y);
+        println!("blob particles {}, grains {}",
+                 soft_body_particle_count(world, blob),
+                 granular_particle_count(world, grains));
+
+        world_destroy(world);
+    }
+}
+// build: cargo build --release -p mps-jni
+//        rustc terrain.rs --edition 2024 -L target/release -lmps                    (Linux, macOS)
+//        rustc terrain.rs --edition 2024 -L target/release -C link-arg=mps.dll.lib  (Windows)"##;
+
 /// Terrain tutorial — a voxel chunk as terrain, a soft body dropped onto it, a
 /// dug crater it slumps into, and the dug cells routed into a granular body.
 ///
@@ -614,11 +956,12 @@ pub fn TerrainTutorial() -> Element {
                 h2 { class: "section-heading", { t!("tn-s6-title") } }
                 p { class: "p-lead", { t!("tn-s6-p1") } }
                 p { class: "p-muted", { t!("tn-s6-p2") } }
-                // No C frame: this program is already the JNI host, so the original
-                // stays in the jni frame and only the FFM variant is added.
+                // The same scene in four hosts: C, Java/JNI, Java/FFM and Rust.
                 div { class: "code-lang-group",
+                    pre { "data-lang": "c", code { { TN_S6_SCENE_C } } }
                     pre { "data-lang": "jni", code { { TN_S6_SCENE } } }
                     pre { "data-lang": "ffm", code { { TN_S6_SCENE_FFM } } }
+                    pre { "data-lang": "rust", code { { TN_S6_SCENE_RUST } } }
                 }
                 p { class: "p-muted", { t!("tn-s6-p3") } }
             }

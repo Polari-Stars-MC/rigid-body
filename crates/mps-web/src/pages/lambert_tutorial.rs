@@ -356,6 +356,165 @@ public final class LambertInterceptFfm {
 }
 "##;
 
+const LB_MAIN_RUST: &str = r##"// lambert_intercept.rs - the same intercept against the C ABI from Rust.
+// The Lambert solve is the formula block above; this host flies the arc it
+// printed, with the burn the JNI surface cannot express.
+//
+// Build: cargo build --release -p mps-jni
+//        rustc lambert_intercept.rs --edition 2024 -L target/release -lmps
+
+#[derive(Clone, Copy)]
+#[repr(C)]
+struct Vec3 {
+    x: f64,
+    y: f64,
+    z: f64,
+}
+
+#[repr(C)]
+struct CosmosWorld {
+    _opaque: [u8; 0],
+}
+
+#[repr(C)]
+struct CosmosRigidBodyBuilder {
+    _opaque: [u8; 0],
+}
+
+unsafe extern "C" {
+    fn cosmos_world_create(dt: f64, solver_iterations: u32, ccd_substeps: u32,
+                           orbit_integration: u32, verlet_substeps: u32,
+                           n_body_softening_sq: f64) -> *mut CosmosWorld;
+    fn cosmos_world_set_central_body(world: *mut CosmosWorld, id: i32) -> u8;
+    fn cosmos_world_add_celestial(world: *mut CosmosWorld, celestial_id: i32,
+                                  max_sh_degree: u32) -> i32;
+    fn cosmos_satellite_builder(mass: f64, px: f64, py: f64, pz: f64,
+                                vx: f64, vy: f64, vz: f64,
+                                radius: f64) -> *mut CosmosRigidBodyBuilder;
+    fn cosmos_world_insert_body(world: *mut CosmosWorld,
+                                builder: *mut CosmosRigidBodyBuilder) -> u64;
+    fn cosmos_mean_motion(gm: f64, semi_major_axis: f64, out: *mut f64) -> u32;
+    fn cosmos_body_mass(world: *const CosmosWorld, body: u64) -> f64;
+    fn cosmos_body_linvel_out(world: *const CosmosWorld, body: u64, out: *mut Vec3) -> i32;
+    fn cosmos_body_translation_out(world: *const CosmosWorld, body: u64, out: *mut Vec3) -> i32;
+    fn cosmos_apply_body_burn(world: *mut CosmosWorld, body: u64, dry_mass: f64,
+                              isp: f64, mass_flow: f64, direction: Vec3, dt: f64,
+                              out_mass: *mut f64) -> u32;
+    fn cosmos_world_step(world: *mut CosmosWorld, dt: f64) -> i32;
+    fn cosmos_world_destroy(world: *mut CosmosWorld);
+}
+
+const MU: f64 = 3.986_004_415e14;               // EARTH_GM, m^3/s^2
+const R_T: f64 = 7.0e6;                         // m, the target's circle
+const BEHIND: f64 = 0.349_065_850_398_865_9;    // rad, 20 deg
+const TOF: f64 = 1800.0;                        // s
+const DT: f64 = 1.0;                            // s
+const ISP: f64 = 300.0;
+const G0: f64 = 9.806_65;
+const M_DRY: f64 = 600.0;
+const M_PROP: f64 = 900.0;
+const M_TGT: f64 = 4000.0;
+const MISS_MAX: f64 = 100.0;
+const V1X: f64 = 1499.299_417;                  // the plan, m/s
+const V1Y: f64 = 7793.878_289;
+
+// One impulse of (dvx, dvy, dvz). The burn step's average-mass rule is
+// inverted so the impulse is bought exactly:
+//   consumed = m dv / (Isp g0 + dv / 2).
+fn burn(world: *mut CosmosWorld, body: u64, dvx: f64, dvy: f64, dvz: f64,
+        mass: &mut f64) -> bool {
+    let dv = (dvx * dvx + dvy * dvy + dvz * dvz).sqrt();
+    if !(dv > 0.0) {
+        return false;
+    }
+    let m = unsafe { cosmos_body_mass(world, body) };
+    if !(m > M_DRY) {
+        return false;
+    }
+    let mut consumed = m * dv / (ISP * G0 + 0.5 * dv);
+    if consumed > m - M_DRY {
+        consumed = m - M_DRY;
+    }
+    let direction = Vec3 { x: dvx, y: dvy, z: dvz };   // normalised inside the entry
+    unsafe {
+        cosmos_apply_body_burn(world, body, M_DRY, ISP, consumed / DT, direction, DT, mass) == 0
+    }
+}
+
+fn main() {
+    unsafe {
+        // One world, Earth as the only field: degree 0 is a point mass.
+        let world = cosmos_world_create(DT, 8, 0, 2, 1, 0.0);
+        if world.is_null() {
+            panic!("world creation failed");
+        }
+        if cosmos_world_set_central_body(world, 3) == 0 {     // Earth
+            panic!("no Earth");
+        }
+        if cosmos_world_add_celestial(world, 3, 0) < 0 {
+            panic!("no field");
+        }
+
+        // The target and the interceptor trail each other on the same circle.
+        let v_t = (MU / R_T).sqrt();
+        let target = cosmos_world_insert_body(world, cosmos_satellite_builder(
+            M_TGT, R_T, 0.0, 0.0, 0.0, v_t, 0.0, 5.0));
+        let interceptor = cosmos_world_insert_body(world, cosmos_satellite_builder(
+            M_DRY + M_PROP, R_T * BEHIND.cos(), -R_T * BEHIND.sin(), 0.0,
+            v_t * BEHIND.sin(), v_t * BEHIND.cos(), 0.0, 5.0));
+        if target == 0 || interceptor == 0 {
+            panic!("insert failed");
+        }
+
+        // The aim point is where the target will be, not where it is.
+        let mut n_t = 0.0;
+        if cosmos_mean_motion(MU, R_T, &mut n_t) != 0 {
+            panic!("mean motion");
+        }
+        let th = n_t * TOF;
+        let r2 = Vec3 { x: R_T * th.cos(), y: R_T * th.sin(), z: 0.0 };
+
+        // v1 - v_now, measured against the velocity the body actually has.
+        let mut v_now = Vec3 { x: 0.0, y: 0.0, z: 0.0 };
+        if cosmos_body_linvel_out(world, interceptor, &mut v_now) != 1 {
+            panic!("read velocity");
+        }
+        let (ax, ay, az) = (V1X - v_now.x, V1Y - v_now.y, 0.0 - v_now.z);
+        let mut mass = M_DRY + M_PROP;
+        if !burn(world, interceptor, ax, ay, az, &mut mass) {
+            panic!("burn rejected");
+        }
+        println!("aim {:.0} {:.0} m, target travel {:.4} deg, burn {:.3} m/s, mass {:.2} kg",
+                 r2.x, r2.y, th.to_degrees(),
+                 (ax * ax + ay * ay + az * az).sqrt(), mass);
+
+        // Coast the planned time of flight, then measure the miss.
+        for _ in 0..(TOF / DT + 0.5) as u32 {
+            if cosmos_world_step(world, DT) < 0 {
+                panic!("step");
+            }
+        }
+        let mut pc = Vec3 { x: 0.0, y: 0.0, z: 0.0 };
+        let mut pt = Vec3 { x: 0.0, y: 0.0, z: 0.0 };
+        if cosmos_body_translation_out(world, interceptor, &mut pc) != 1 {
+            panic!("read interceptor");
+        }
+        if cosmos_body_translation_out(world, target, &mut pt) != 1 {
+            panic!("read target");
+        }
+        let (rx, ry, rz) = (pc.x - pt.x, pc.y - pt.y, pc.z - pt.z);
+        let miss = (rx * rx + ry * ry + rz * rz).sqrt();
+        println!("arrival miss {:.3} m (limit {:.0})", miss, MISS_MAX);
+
+        cosmos_world_destroy(world);
+        if miss > MISS_MAX {
+            println!("intercept failed");
+            std::process::exit(1);
+        }
+        println!("intercept ok");
+    }
+}"##;
+
 /// Lambert intercept - one impulse onto a transfer arc solved from two positions.
 ///
 /// Prose lives in `i18n/locales/*.ftl` (`lb-*`); the code lives in the constants
@@ -469,6 +628,7 @@ pub fn LambertTutorial() -> Element {
                     pre { "data-lang": "c", code { { LB_MAIN_C } } }
                     pre { "data-lang": "jni", code { { LB_MAIN_JNI } } }
                     pre { "data-lang": "ffm", code { { LB_MAIN_FFM } } }
+                    pre { "data-lang": "rust", code { { LB_MAIN_RUST } } }
                 }
                 p { class: "p-muted", { t!("lb-s4-p2") } }
                 p { class: "p-muted", { t!("lb-s4-p3") } }

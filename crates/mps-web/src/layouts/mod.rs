@@ -433,7 +433,7 @@ const CLIENT_JS: &str = r##"
     }
 
     var LANG_LABEL = { c: 'C', rust: 'Rust', java: 'Java', shell: 'Shell' };
-    var CODE_LABEL = { c: 'C', jni: 'Java JNI', ffm: 'Java FFM', rust: 'Rust' };
+    var CODE_LABEL = { c: 'C', jni: 'Java 21', ffm: 'Java 25', rust: 'Rust' };
     var codeLang = 'c';
     try { codeLang = localStorage.getItem('mps-code-lang') || 'c'; } catch (e) {}
     if (!CODE_LABEL[codeLang]) { codeLang = 'c'; }
@@ -441,6 +441,7 @@ const CLIENT_JS: &str = r##"
     function applyCodeLang() {
       var groups = document.querySelectorAll('.code-lang-group');
       Array.prototype.forEach.call(groups, function (group) {
+        group.classList.add('is-ready');
         var frames = group.querySelectorAll('.code-frame[data-lang]');
         var match = null, first = null;
         Array.prototype.forEach.call(frames, function (frame) {
@@ -740,8 +741,8 @@ pub fn TopBar() -> Element {
                     span { { t!("ui-code-lang") } }
                     select { id: "code-lang", "aria-label": t!("ui-code-lang"),
                         option { value: "c", "C" }
-                        option { value: "jni", "Java JNI" }
-                        option { value: "ffm", "Java FFM" }
+                        option { value: "jni", "Java 21" }
+                        option { value: "ffm", "Java 25" }
                         option { value: "rust", "Rust" }
                     }
                 }

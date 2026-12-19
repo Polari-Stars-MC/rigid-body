@@ -26,7 +26,7 @@ vehicleControllerUpdate(world, vid, dt);               // inject suspension/tyre
 worldStep(world, dt);"##;
 
 // The main example above is written against MPSNative, so it is the JNI surface
-// of the group; these two carry the same controller across C and FFM.
+// of the group; these three carry the same controller across C, FFM and Rust.
 const EX_S8_C1_C: &str = r##"#include <stdio.h>
 
 #include "rigid_body.h"
@@ -149,6 +149,127 @@ static MemorySegment shape(Arena arena, int type, double a, double b, double c, 
     s.set(C_DOUBLE, 32L, d);
     return s;
 }"##;
+
+const EX_S8_C1_RUST: &str = r##"// The same controller from a Rust host: ShapeDesc and Vec3 cross by value, and
+// the per-wheel calls answer with the header's one-byte struct Bool.
+use std::ffi::{c_char, CStr};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Vec3 { x: f64, y: f64, z: f64 }
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Bool { _0: u8 }
+
+// struct ShapeDesc: u32 shape_type, four bytes of padding, then a..d.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct ShapeDesc { shape_type: u32, a: f64, b: f64, c: f64, d: f64 }
+
+#[repr(C)]
+struct WorldHandle { _private: [u8; 0] }
+
+unsafe extern "C" {
+    fn world_create(gravity: Vec3) -> *mut WorldHandle;
+    fn world_destroy(world: *mut WorldHandle);
+    fn world_step(world: *mut WorldHandle, delta_seconds: f64);
+    fn vehicle_controller_create(
+        world: *mut WorldHandle,
+        shape: ShapeDesc,
+        translation: Vec3,
+    ) -> u32;
+    fn vehicle_controller_add_wheel(
+        world: *mut WorldHandle,
+        id: u32,
+        chassis_connection_cs: Vec3,
+        direction_cs: Vec3,
+        axle_cs: Vec3,
+        suspension_rest_length: f64,
+        radius: f64,
+        suspension_stiffness: f64,
+        suspension_compression: f64,
+        suspension_damping: f64,
+        friction_slip: f64,
+        max_suspension_travel: f64,
+        max_suspension_force: f64,
+        side_friction_stiffness: f64,
+    ) -> u32;
+    fn vehicle_controller_set_engine_force(
+        world: *mut WorldHandle,
+        id: u32,
+        wheel_index: u32,
+        force: f64,
+    ) -> Bool;
+    fn vehicle_controller_set_steering(
+        world: *mut WorldHandle,
+        id: u32,
+        wheel_index: u32,
+        steering: f64,
+    ) -> Bool;
+    fn vehicle_controller_update(world: *mut WorldHandle, id: u32, dt: f64) -> Bool;
+    fn last_error_message() -> *const c_char;
+}
+
+fn main() {
+    unsafe {
+        let world = world_create(Vec3 { x: 0.0, y: -9.81, z: 0.0 });
+        if world.is_null() {
+            eprintln!("world_create refused");
+            return;
+        }
+
+        let chassis = ShapeDesc { shape_type: 1, a: 1.0, b: 0.3, c: 2.0, d: 0.0 };
+        let car = vehicle_controller_create(world, chassis, Vec3 { x: 0.0, y: 20.0, z: 0.0 });
+        if car == u32::MAX {
+            eprintln!("vehicle: {}", last_message());
+            world_destroy(world);
+            return;
+        }
+
+        for x in [-0.9_f64, 0.9] {
+            for z in [-1.5_f64, 1.5] {
+                vehicle_controller_add_wheel(
+                    world,
+                    car,
+                    Vec3 { x, y: 0.0, z },                     // suspension anchor in chassis space
+                    Vec3 { x: 0.0, y: -1.0, z: 0.0 },          // suspension direction (down)
+                    Vec3 { x: 0.0, y: 0.0, z: -1.0 },          // axle direction
+                    0.3,                                       // suspension rest length
+                    0.4,                                       // wheel radius
+                    24.0, 0.8, 0.8,                            // stiffness / compression / relaxation
+                    1.5,                                       // side friction slip
+                    0.3,                                       // max suspension travel
+                    6000.0,                                    // max suspension force
+                    0.5,                                       // side friction stiffness
+                );
+            }
+        }
+
+        let dt = 1.0 / 60.0;
+        let driven = vehicle_controller_set_engine_force(world, car, 0, 1200.0);  // per wheel
+        if driven._0 == 0 {
+            eprintln!("engine force refused");
+        }
+        vehicle_controller_set_steering(world, car, 0, 6.0_f64.to_radians());     // 6 deg
+        vehicle_controller_update(world, car, dt);             // inject suspension/tyre forces
+        world_step(world, dt);
+
+        world_destroy(world);
+    }
+}
+
+// The slot is borrowed and the next FFI call invalidates it, so copy it out now.
+fn last_message() -> String {
+    unsafe {
+        let text = last_error_message();
+        if text.is_null() {
+            return String::new();
+        }
+        CStr::from_ptr(text).to_string_lossy().into_owned()
+    }
+}"##;
+
 const EX_S9_C1: &str = r##"long zone = sensorZoneCreate(world,
         1 /* Cuboid */, 1.5, 1.0, 0.2, 0,                // a door-shaped volume
         0, 1, 0);
@@ -185,6 +306,7 @@ pub fn VehicleTriggerTutorial() -> Element {
                     pre { "data-lang": "c", code { { EX_S8_C1_C } } }
                     pre { "data-lang": "jni", code { { EX_S8_C1 } } }
                     pre { "data-lang": "ffm", code { { EX_S8_C1_FFM } } }
+                    pre { "data-lang": "rust", code { { EX_S8_C1_RUST } } }
                 }
                 p { class: "p-muted", { t!("ex-s8-p2") } }
             }

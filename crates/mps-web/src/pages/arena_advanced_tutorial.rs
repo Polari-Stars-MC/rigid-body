@@ -180,6 +180,88 @@ if ((modes & (1 << ARENA)) != 0 && modeContractVersion(ARENA) == 1) {
     // Classic FFI read-back. Always correct, and slowest.
 }"##;
 
+const EX_S1_C2_RUST: &str = r##"// The same segment walk from a Rust host: the eight accessors are declared the
+// way the header declares them, and every segment stays caller-owned memory.
+use std::ffi::{c_char, CStr};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Vec3 { x: f64, y: f64, z: f64 }
+
+// struct Bool is one byte on the C side; never a Rust bool.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Bool { _0: u8 }
+
+#[repr(C)]
+struct WorldHandle { _private: [u8; 0] }
+
+unsafe extern "C" {
+    fn world_create(gravity: Vec3) -> *mut WorldHandle;
+    fn world_destroy(world: *mut WorldHandle);
+    fn world_create_shared_arena(
+        world: *mut WorldHandle,
+        max_bodies: u32,
+        max_colliders: u32,
+        max_events: u32,
+        max_commands: u32,
+        out_address: *mut u64,
+        out_size: *mut u64,
+    ) -> Bool;
+    fn world_get_shared_arena_segment_count(world: *const WorldHandle) -> u32;
+    fn world_get_shared_arena_segment_address(world: *const WorldHandle, index: u32) -> u64;
+    fn world_get_shared_arena_segment_size(world: *const WorldHandle, index: u32) -> u64;
+    fn world_get_shared_arena_segment_logical_start(world: *const WorldHandle, index: u32) -> u64;
+    fn world_get_shared_arena_segment_body_base(world: *const WorldHandle, index: u32) -> u32;
+    fn world_get_shared_arena_segment_body_capacity(world: *const WorldHandle, index: u32) -> u32;
+    fn world_get_shared_arena_segment_handle_base(world: *const WorldHandle, index: u32) -> u32;
+    fn world_get_shared_arena_segment_handle_capacity(world: *const WorldHandle, index: u32) -> u32;
+    fn last_error_message() -> *const c_char;
+}
+
+fn main() {
+    unsafe {
+        let world = world_create(Vec3 { x: 0.0, y: -9.81, z: 0.0 });
+        if world.is_null() {
+            eprintln!("world: {}", last_message());
+            return;
+        }
+
+        let (mut address, mut size) = (0u64, 0u64);
+        if world_create_shared_arena(world, 1024, 1024, 256, 64, &mut address, &mut size)._0 == 0 {
+            eprintln!("arena: {}", last_message());
+            world_destroy(world);
+            return;
+        }
+        println!("arena {address:#x}, {size} bytes");
+
+        for index in 0..world_get_shared_arena_segment_count(world) {
+            let segment_address = world_get_shared_arena_segment_address(world, index);
+            let segment_size = world_get_shared_arena_segment_size(world, index);
+            let logical_start = world_get_shared_arena_segment_logical_start(world, index);
+            let body_base = world_get_shared_arena_segment_body_base(world, index);
+            let body_capacity = world_get_shared_arena_segment_body_capacity(world, index);
+            let handle_base = world_get_shared_arena_segment_handle_base(world, index);
+            let handle_capacity = world_get_shared_arena_segment_handle_capacity(world, index);
+
+            // One mapping per segment; the logical layout stays the header's.
+            println!("segment {index}: {segment_address:#x} + {segment_size} at logical {logical_start}, bodies {body_base}+{body_capacity}, handles {handle_base}+{handle_capacity}");
+        }
+
+        world_destroy(world);
+    }
+}
+
+fn last_message() -> String {
+    unsafe {
+        let text = last_error_message();
+        if text.is_null() {
+            return String::new();
+        }
+        CStr::from_ptr(text).to_string_lossy().into_owned()
+    }
+}"##;
+
 /// Arena advanced — a focused tutorial split out of the old examples chapter.
 pub fn ArenaAdvancedTutorial() -> Element {
     rsx! {
@@ -201,6 +283,7 @@ pub fn ArenaAdvancedTutorial() -> Element {
                     pre { "data-lang": "c", code { { EX_S1_C2_C } } }
                     pre { "data-lang": "jni", code { { EX_S1_C2 } } }
                     pre { "data-lang": "ffm", code { { EX_S1_C2_FFM } } }
+                    pre { "data-lang": "rust", code { { EX_S1_C2_RUST } } }
                 }
                 p { class: "p-muted", { t!("ex-s1-p3") } }
             }

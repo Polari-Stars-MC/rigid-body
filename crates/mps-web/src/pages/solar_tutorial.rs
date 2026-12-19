@@ -669,6 +669,238 @@ public final class SolarNineFfm {
     }
 }"##;
 
+// The ten-sun scene from a Rust host: cosmos.h is the only contract, so the
+// opaque handles, the by-value Vec3 and every entry are declared here.
+const SOL_S9_C5_RUST: &str = r##"// solar_nine.rs -- the same three phases through the C ABI from a Rust host.
+
+use std::f64::consts::PI;
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct Vec3 {
+    x: f64,
+    y: f64,
+    z: f64,
+}
+
+// struct Bool is one byte in the header; this program passes none, but the
+// layout is declared so the mirror stays complete.
+#[repr(C)]
+struct Bool {
+    _0: u8,
+}
+
+#[repr(C)]
+struct CosmosWorld {
+    _private: [u8; 0],
+}
+
+#[repr(C)]
+struct CosmosRigidBodyBuilder {
+    _private: [u8; 0],
+}
+
+unsafe extern "C" {
+    fn cosmos_world_create(
+        dt: f64,
+        solver_iterations: u32,
+        ccd_substeps: u32,
+        orbit_integration: u32,
+        verlet_substeps: u32,
+        n_body_softening_sq: f64,
+    ) -> *mut CosmosWorld;
+    fn cosmos_world_destroy(world: *mut CosmosWorld);
+    fn cosmos_satellite_builder(
+        mass: f64,
+        px: f64,
+        py: f64,
+        pz: f64,
+        vx: f64,
+        vy: f64,
+        vz: f64,
+        radius: f64,
+    ) -> *mut CosmosRigidBodyBuilder;
+    fn cosmos_world_insert_body(
+        world: *mut CosmosWorld,
+        builder: *mut CosmosRigidBodyBuilder,
+    ) -> u64;
+    fn cosmos_world_add_n_body(world: *mut CosmosWorld, body: u64, mass: f64) -> u8;
+    fn cosmos_world_step(world: *mut CosmosWorld, dt: f64) -> i32;
+    fn cosmos_body_translation_out(world: *const CosmosWorld, body: u64, out: *mut Vec3) -> i32;
+    fn cosmos_body_linvel_out(world: *const CosmosWorld, body: u64, out: *mut Vec3) -> i32;
+}
+
+const G: f64 = 6.6743e-11;
+const M_SUN: f64 = 1.98892e30;
+const AU: f64 = 1.495978707e11;
+const N_SUNS: usize = 10;
+const RING_R: f64 = 0.05 * AU;
+const PLANET_R: f64 = 0.3 * AU;
+const PLANET_MASS: f64 = 5.972e24;
+
+// The correct ring speed: the centre's pull plus the ring neighbours'.
+fn ring_speed(ring: usize, radius: f64) -> f64 {
+    let mut sum = 0.0;
+    for k in 1..ring {
+        sum += 1.0 / (PI * k as f64 / ring as f64).sin();
+    }
+    let central = G * M_SUN / radius;
+    let neighbours = G * M_SUN / (4.0 * radius) * sum;
+    (central + neighbours).sqrt()
+}
+
+// Every sun needs its n-body mass, or the ring is decoration.
+unsafe fn insert_sun(
+    world: *mut CosmosWorld,
+    mass: f64,
+    px: f64,
+    py: f64,
+    pz: f64,
+    vx: f64,
+    vy: f64,
+    vz: f64,
+) -> u64 {
+    unsafe {
+        let body = cosmos_world_insert_body(
+            world,
+            cosmos_satellite_builder(mass, px, py, pz, vx, vy, vz, 7.0e8),
+        );
+        assert_ne!(body, 0, "sun insert failed");
+        assert_ne!(
+            cosmos_world_add_n_body(world, body, mass),
+            0,
+            "n-body source"
+        );
+        body
+    }
+}
+
+// {x, y, z, vx, vy, vz}: two out entries, one call each.
+unsafe fn read_state(world: *mut CosmosWorld, body: u64) -> [f64; 6] {
+    unsafe {
+        let mut p = Vec3::default();
+        let mut v = Vec3::default();
+        assert_eq!(cosmos_body_translation_out(world, body, &mut p), 1);
+        assert_eq!(cosmos_body_linvel_out(world, body, &mut v), 1);
+        [p.x, p.y, p.z, v.x, v.y, v.z]
+    }
+}
+
+fn main() {
+    unsafe {
+        // ---- Phase one: ten suns -------------------------------------------
+        let w1 = cosmos_world_create(10.0, 1, 0, 2, 1, 2.0e9 * 2.0e9);
+        assert!(!w1.is_null(), "world creation failed");
+        insert_sun(w1, M_SUN, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0); // at the barycentre
+        let v_ring = ring_speed(N_SUNS - 1, RING_R);
+        for i in 0..N_SUNS - 1 {
+            let th = 2.0 * PI * i as f64 / (N_SUNS - 1) as f64;
+            insert_sun(
+                w1,
+                M_SUN,
+                RING_R * th.cos(),
+                RING_R * th.sin(),
+                0.0,
+                -v_ring * th.sin(),
+                v_ring * th.cos(),
+                0.0,
+            );
+        }
+        let v10 = (G * N_SUNS as f64 * M_SUN / PLANET_R).sqrt(); // 172 km/s
+        let planet = cosmos_world_insert_body(
+            w1,
+            cosmos_satellite_builder(PLANET_MASS, PLANET_R, 0.0, 0.0, 0.0, v10, 0.0, 7.0e7),
+        );
+        assert_ne!(planet, 0, "planet insert failed");
+
+        for _ in 0..5000 {
+            // 5e4 s
+            if cosmos_world_step(w1, 10.0) < 0 {
+                break;
+            }
+        }
+        let state = read_state(w1, planet);
+        cosmos_world_destroy(w1);
+
+        // ---- The nine arrows: carry the state into a world with one sun -----
+        let w2 = cosmos_world_create(10.0, 1, 0, 2, 1, 2.0e9 * 2.0e9);
+        assert!(!w2.is_null(), "world creation failed");
+        insert_sun(w2, M_SUN, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        let survivor = cosmos_world_insert_body(
+            w2,
+            cosmos_satellite_builder(
+                PLANET_MASS,
+                state[0],
+                state[1],
+                state[2],
+                state[3],
+                state[4],
+                state[5],
+                7.0e7,
+            ),
+        );
+        assert_ne!(survivor, 0, "survivor insert failed");
+
+        let r0 = state[0].hypot(state[1]);
+        let v0 = state[3].hypot(state[4]);
+        println!(
+            "after the arrows: v = {:.1} km/s, escape = {:.1} km/s ({:.2}x)",
+            v0 / 1e3,
+            (2.0 * G * M_SUN / r0).sqrt() / 1e3,
+            v0 / (2.0 * G * M_SUN / r0).sqrt()
+        );
+
+        for _ in 0..5000 {
+            if cosmos_world_step(w2, 10.0) < 0 {
+                break;
+            }
+        }
+        let drifting = read_state(w2, survivor);
+        println!(
+            "after 5e4 s: radius {:.4e} -> {:.4e} m (leaving)",
+            r0,
+            drifting[0].hypot(drifting[1])
+        );
+        cosmos_world_destroy(w2);
+
+        // ---- Phase three: the disc takes the excess energy away -------------
+        let w3 = cosmos_world_create(10.0, 1, 0, 2, 1, 2.0e9 * 2.0e9);
+        assert!(!w3.is_null(), "world creation failed");
+        insert_sun(w3, M_SUN, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        let r3 = drifting[0].hypot(drifting[1]);
+        let v_circ = (G * M_SUN / r3).sqrt();
+        let k = v_circ / drifting[3].hypot(drifting[4]); // ~0.314
+        let settled = cosmos_world_insert_body(
+            w3,
+            cosmos_satellite_builder(
+                PLANET_MASS,
+                drifting[0],
+                drifting[1],
+                drifting[2],
+                drifting[3] * k,
+                drifting[4] * k,
+                drifting[5] * k,
+                7.0e7,
+            ),
+        );
+        assert_ne!(settled, 0, "settled insert failed");
+
+        for _ in 0..5000 {
+            if cosmos_world_step(w3, 10.0) < 0 {
+                break;
+            }
+        }
+        let after = read_state(w3, settled);
+        println!(
+            "phase three: radius {:.4e} -> {:.4e} m, period {:.1} days (Kepler at 0.3 AU ~ 61)",
+            r3,
+            after[0].hypot(after[1]),
+            2.0 * PI * r3 / v_circ / 86400.0
+        );
+        cosmos_world_destroy(w3);
+    }
+}"##;
+
 /// Eight solar-system simulations — migrated from the README.
 ///
 /// Prose lives in `i18n/locales/*.ftl`; code lives in the constants above so a
@@ -825,6 +1057,7 @@ pub fn SolarTutorial() -> Element {
                     pre { "data-lang": "c", code { { SOL_S9_C5_C } } }
                     pre { "data-lang": "jni", code { { SOL_S9_C5 } } }
                     pre { "data-lang": "ffm", code { { SOL_S9_C5_FFM } } }
+                    pre { "data-lang": "rust", code { { SOL_S9_C5_RUST } } }
                 }
                 p { class: "p-muted", { t!("sol-s9-p6") } }
                 p { class: "p-muted", { t!("sol-s9-p7") } }

@@ -535,6 +535,250 @@ public final class Timeline {
     }
 }"##;
 
+const TL_ALL_C: &str = r##"/* timeline.c -- the whole timeline: set, state machine, two modules per frame,
+   cleanup and a read-only report.
+   Build: cc timeline.c -I crates/mps-core/include -L target/release -lmps -lm */
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+#include "rigid_body.h"
+
+#define FPS 60
+#define DT (1.0 / FPS)
+#define END (81 * FPS)
+#define CLEAR_END    (9 * FPS)
+#define TYPHOON_END  (33 * FPS)
+#define STORM_END    (57 * FPS)
+#define ERUPTION_END (75 * FPS)
+#define NO_SOURCE UINT32_MAX
+
+enum Phase { CLEAR, TYPHOON, STORM, ERUPTION, CLEANUP, REPORT };
+
+static const char *const PHASE_NAMES[] = {
+    "CLEAR", "TYPHOON", "STORM", "ERUPTION", "CLEANUP", "REPORT",
+};
+
+struct Scene {
+    struct WorldHandle *world;
+    RigidBodyHandleRaw witness;
+    uint32_t pile;
+    uint32_t huts[3];
+    uint32_t typhoon, tornado, hail, volcano;
+    uint32_t out_id, out_bodies, out_impacts, bomb_count, melted_out_count;
+    uint64_t melted_out[8];
+    long phase_wind, phase_hail, phase_bombs, phase_melted;
+    long all_wind, all_hail, all_bombs, all_melted;
+};
+
+static void die(const char *what) {
+    fprintf(stderr, "%s: %s\n", what, last_error_message());
+    exit(1);
+}
+
+static enum Phase phase_at(int frame) {
+    if (frame < CLEAR_END)    return CLEAR;
+    if (frame < TYPHOON_END)  return TYPHOON;
+    if (frame < STORM_END)    return STORM;
+    if (frame < ERUPTION_END) return ERUPTION;
+    if (frame < END)          return CLEANUP;
+    return REPORT;
+}
+
+static void build_scene(struct Scene *s) {
+    RigidBodyHandleRaw ground =
+        world_insert_rigid_body(s->world, rigid_body_builder_build(rigid_body_builder_create(1)));
+    struct Obb slab = { { 0.0, -0.5, 0.0 }, { 100.0, 0.5, 100.0 }, { 0.0, 0.0, 0.0, 1.0 } };
+    world_insert_collider_with_parent(
+        s->world, collider_builder_build(collider_builder_create_obb(slab)), ground);
+
+    s->pile = granular_create(s->world, (struct Vec3){ 0.0, -9.81, 0.0 },
+                              0.25, 2.0e5, 40.0, 0.6, 0.2);
+    if (s->pile == UINT32_MAX) die("pile");
+
+    struct RigidBodyBuilderHandle *builder = rigid_body_builder_create(0);
+    rigid_body_builder_set_translation(builder, (struct Vec3){ 0.0, 1.0, 8.0 });
+    s->witness = world_insert_rigid_body(s->world, rigid_body_builder_build(builder));
+    struct ColliderBuilderHandle *sphere =
+        collider_builder_create_sphere((struct Sphere){ { 0.0, 0.0, 0.0 }, 1.0 });
+    collider_builder_set_density(sphere, 2700.0);
+    world_insert_collider_with_parent(
+        s->world, collider_builder_build(sphere), s->witness);
+
+    struct FractureMaterial material = { 30e9, 0.2, 1.0e6, 100.0, 2700.0 };
+
+    struct Vec3 seeds[8];
+    for (int ix = 0; ix < 2; ix++)
+        for (int iy = 0; iy < 2; iy++)
+            for (int iz = 0; iz < 2; iz++) {
+                int i = (ix * 2 + iy) * 2 + iz;
+                seeds[i].x = -0.25 + ix * 0.5;
+                seeds[i].y = -0.3 + iy * 0.6;
+                seeds[i].z = -0.25 + iz * 0.5;
+            }
+
+    struct ShapeDesc shape = { 1 /* ShapeType_Cuboid */, 0.5, 0.6, 0.5, 0.0 };
+    for (int i = 0; i < 3; i++) {
+        s->huts[i] = fracture_mesh_body_create_with_voronoi(
+            s->world, shape, (struct Vec3){ -3.0 + i * 3.0, 0.6, 0.0 },
+            (struct Vec3){ -0.5, -0.6, -0.5 }, (struct Vec3){ 0.5, 0.6, 0.5 },
+            seeds, 8, material, Bool_FALSE, 0.05);
+        if (s->huts[i] == UINT32_MAX) die("hut");
+
+        if (!fracture_mesh_body_link_granular_debris(
+                s->world, s->huts[i], s->pile, 1.0, 50.0, 0.25)._0)
+            die("debris link");
+    }
+}
+
+static int fractured_count(const struct Scene *s) {
+    int n = 0;
+    for (int i = 0; i < 3; i++)
+        if (fracture_mesh_body_is_fractured(s->world, s->huts[i])._0) n++;
+    return n;
+}
+
+static void enter(struct Scene *s, enum Phase phase) {
+    s->phase_wind = s->phase_hail = s->phase_bombs = s->phase_melted = 0;
+    switch (phase) {
+        case TYPHOON:
+            if (disaster_add_typhoon(s->world, (struct Vec3){ 30000.0, 0.0, 0.0 },
+                                     45.0, 30000.0, (struct Vec3){ -8.0, 0.0, -3.0 },
+                                     1.0, 0.0, 0.0, 0.0, &s->out_id) != ERR_OK)
+                die("typhoon");
+            s->typhoon = s->out_id;
+            if (!fracture_mesh_body_trigger(s->world, s->huts[0])._0) die("hut 0");
+            break;
+
+        case STORM:
+            if (disaster_add_tornado(s->world, (struct Vec3){ -30.0, 0.0, 0.0 },
+                                     80.0, 12.0, 600.0, (struct Vec3){ 3.0, 0.0, 0.0 },
+                                     1.0, 0.35, &s->out_id) != ERR_OK)
+                die("tornado");
+            s->tornado = s->out_id;
+            if (disaster_add_hail(s->world, (struct Vec3){ 0.0, 0.0, 0.0 },
+                                  200.0, 400.0, 0.01, &s->out_id) != ERR_OK)
+                die("hail");
+            s->hail = s->out_id;
+            if (!fracture_mesh_body_trigger(s->world, s->huts[1])._0) die("hut 1");
+            break;
+
+        case ERUPTION:
+            if (volcano_add(s->world, (struct Vec3){ 0.0, 0.0, 0.0 },
+                            500.0, 5000.0, 60.0, 0.0, 3.0, &s->out_id) != ERR_OK)
+                die("volcano");
+            s->volcano = s->out_id;
+            if (!fracture_mesh_body_trigger(s->world, s->huts[2])._0) die("hut 2");
+            break;
+
+        default:
+            break;
+    }
+}
+
+static void remove_disaster(struct Scene *s, uint32_t *id) {
+    if (*id == NO_SOURCE) return;
+    if (disaster_remove(s->world, *id) != ERR_OK) die("disaster remove");
+    *id = NO_SOURCE;
+}
+
+static void leave(struct Scene *s, enum Phase phase) {
+    printf("phase %-8s wind=%ld hail=%ld bombs=%ld melted=%ld fractured=%d/3 grains=%u\n",
+           PHASE_NAMES[phase], s->phase_wind, s->phase_hail, s->phase_bombs,
+           s->phase_melted, fractured_count(s),
+           granular_particle_count(s->world, s->pile));
+    switch (phase) {
+        case TYPHOON:
+            remove_disaster(s, &s->typhoon);
+            break;
+        case STORM:
+            remove_disaster(s, &s->tornado);
+            remove_disaster(s, &s->hail);
+            break;
+        case ERUPTION:
+            if (volcano_remove(s->world, s->volcano) != ERR_OK) die("volcano remove");
+            s->volcano = NO_SOURCE;
+            break;
+        default:
+            break;
+    }
+}
+
+static void step(struct Scene *s) {
+    if (disaster_advance(s->world, DT) != ERR_OK) die("advance");
+    if (disaster_apply_forces(s->world, 1.225, 1.0, 4.0, DT, Bool_TRUE,
+                              &s->out_bodies, &s->out_impacts) != ERR_OK)
+        die("apply");
+
+    if (volcano_advance(s->world, DT) != ERR_OK) die("volcano advance");
+    if (volcano_apply(s->world, DT, 1200.0, 0.2, 0.8, Bool_TRUE,
+                      &s->bomb_count, s->melted_out, 8, &s->melted_out_count) != ERR_OK)
+        die("volcano apply");
+
+    world_step(s->world, DT);
+    if (last_error_code() != ERR_OK) die("step");
+
+    long wind  = s->out_bodies;
+    long hail  = s->out_impacts;
+    long bombs = s->bomb_count;
+    long melt  = s->melted_out_count;
+    s->phase_wind += wind;    s->all_wind += wind;
+    s->phase_hail += hail;    s->all_hail += hail;
+    s->phase_bombs += bombs;  s->all_bombs += bombs;
+    s->phase_melted += melt;  s->all_melted += melt;
+}
+
+static void report(const struct Scene *s) {
+    struct Vec3 pose, vel;
+    double temp = 0.0;
+
+    rigid_body_get_translation_out(s->world, s->witness, &pose);
+    rigid_body_get_linvel_out(s->world, s->witness, &vel);
+    double mass = rigid_body_get_mass(s->world, s->witness);
+    uint32_t status = rigid_body_get_status(s->world, s->witness);
+    uint32_t why = last_error_code();
+    uint8_t thermal = volcano_body_temperature(s->world, s->witness, &temp);
+
+    printf("fractured %d/3, grains %u, wind %ld, hail %ld, bombs %ld, melted %ld\n",
+           fractured_count(s), granular_particle_count(s->world, s->pile),
+           s->all_wind, s->all_hail, s->all_bombs, s->all_melted);
+    printf("witness (%.2f, %.2f, %.2f) m, speed %.2f m/s, mass %.1f kg, status %u, err %u\n",
+           pose.x, pose.y, pose.z,
+           sqrt(vel.x * vel.x + vel.y * vel.y + vel.z * vel.z), mass, status, why);
+    if (thermal == ERR_OK)
+        printf("witness temperature %.1f K\n", temp);
+}
+
+int main(void) {
+    struct Scene s = { 0 };
+    s.typhoon = s.tornado = s.hail = s.volcano = NO_SOURCE;
+    s.world = world_create((struct Vec3){ 0.0, -9.81, 0.0 });
+    if (s.world == NULL) die("world_create");
+
+    build_scene(&s);
+
+    enum Phase phase = CLEAR;
+    enter(&s, phase);
+    for (int frame = 0; frame < END; frame++) {
+        enum Phase next = phase_at(frame);
+        if (next != phase) {
+            leave(&s, phase);          /* remove at the old phase's end */
+            enter(&s, next);           /* add at the new phase's start */
+            phase = next;
+        }
+        step(&s);
+    }
+    leave(&s, phase);                  /* the cleanup phase ends at END */
+
+    report(&s);
+
+    for (int i = 0; i < 3; i++)
+        fracture_mesh_body_remove(s.world, s.huts[i]);   /* a no-op after a break */
+    world_destroy(s.world);
+    return 0;
+}"##;
+
 // Java 22 FFM: the same timeline, every rigid-body entry by its C symbol.
 const TL_ALL_FFM: &str = r##"package org.polaris2023.mps;
 
@@ -961,6 +1205,640 @@ public final class TimelineFfm {
     }
 }"##;
 
+const TL_ALL_RUST: &str = r##"// timeline.rs -- the whole timeline on the public C ABI: `#[repr(C)]` mirrors
+// of the header's value types and `unsafe extern "C"` declarations of its
+// exports. The phase table is the only state; the world holds the rest.
+use std::ffi::{c_char, c_void, CStr};
+
+const FPS: i32 = 60;
+const DT: f64 = 1.0 / FPS as f64;
+const END: i32 = 81 * FPS;
+const CLEAR_END: i32 = 9 * FPS;
+const TYPHOON_END: i32 = 33 * FPS;
+const STORM_END: i32 = 57 * FPS;
+const ERUPTION_END: i32 = 75 * FPS;
+
+/// struct Vec3 { double x, y, z; }
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Vec3 { x: f64, y: f64, z: f64 }
+
+/// struct Quat { double i, j, k, w; }
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Quat { i: f64, j: f64, k: f64, w: f64 }
+
+/// struct Sphere { Vec3 center; double radius; }
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Sphere { center: Vec3, radius: f64 }
+
+/// struct Obb { Vec3 center; Vec3 half_extents; Quat rotation; }
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Obb { center: Vec3, half_extents: Vec3, rotation: Quat }
+
+/// struct Bool { uint8_t _0; } -- one byte, passed and returned by value.
+#[repr(C)]
+struct Bool { _0: u8 }
+
+/// struct ShapeDesc { uint32_t shape_type; double a, b, c, d; }
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct ShapeDesc { shape_type: u32, a: f64, b: f64, c: f64, d: f64 }
+
+/// struct FractureMaterial { double youngs_modulus, poisson_ratio, ...; }
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct FractureMaterial {
+    youngs_modulus: f64,
+    poisson_ratio: f64,
+    fracture_toughness: f64,
+    surface_energy: f64,
+    density: f64,
+}
+
+const BOOL_TRUE: Bool = Bool { _0: 1 };
+const BOOL_FALSE: Bool = Bool { _0: 0 };
+
+unsafe extern "C" {
+    fn world_create(gravity: Vec3) -> *mut c_void;
+    fn world_destroy(world: *mut c_void);
+    fn world_step(world: *mut c_void, delta_seconds: f64);
+
+    fn rigid_body_builder_create(status: u32) -> *mut c_void;
+    fn rigid_body_builder_set_translation(builder: *mut c_void, translation: Vec3);
+    fn rigid_body_builder_build(builder: *mut c_void) -> *mut c_void;
+    fn world_insert_rigid_body(world: *mut c_void, body: *mut c_void) -> u64;
+    fn collider_builder_create_obb(obb: Obb) -> *mut c_void;
+    fn collider_builder_create_sphere(sphere: Sphere) -> *mut c_void;
+    fn collider_builder_set_density(builder: *mut c_void, density: f64);
+    fn collider_builder_build(builder: *mut c_void) -> *mut c_void;
+    fn world_insert_collider_with_parent(
+        world: *mut c_void,
+        collider: *mut c_void,
+        parent: u64,
+    ) -> u64;
+
+    fn granular_create(
+        world: *mut c_void,
+        gravity: Vec3,
+        particle_radius: f64,
+        normal_stiffness: f64,
+        normal_damping: f64,
+        friction: f64,
+        tangential_damping: f64,
+    ) -> u32;
+    fn granular_particle_count(world: *const c_void, id: u32) -> u32;
+
+    fn fracture_mesh_body_create_with_voronoi(
+        world: *mut c_void,
+        shape: ShapeDesc,
+        translation: Vec3,
+        aabb_min: Vec3,
+        aabb_max: Vec3,
+        seeds: *const Vec3,
+        seed_count: u32,
+        material: FractureMaterial,
+        connect_fragments: Bool,
+        edge_shrink: f64,
+    ) -> u32;
+    fn fracture_mesh_body_trigger(world: *mut c_void, id: u32) -> Bool;
+    fn fracture_mesh_body_link_granular_debris(
+        world: *mut c_void,
+        id: u32,
+        granular_id: u32,
+        size_threshold: f64,
+        grain_mass: f64,
+        grain_radius: f64,
+    ) -> Bool;
+    fn fracture_mesh_body_is_fractured(world: *mut c_void, id: u32) -> Bool;
+    fn fracture_mesh_body_remove(world: *mut c_void, id: u32) -> Bool;
+
+    fn disaster_add_typhoon(
+        world: *mut c_void,
+        center: Vec3,
+        max_wind: f64,
+        radius_max_wind: f64,
+        translation: Vec3,
+        spin: f64,
+        inflow_fraction: f64,
+        height_exponent: f64,
+        reference_height: f64,
+        out_id: *mut u32,
+    ) -> u8;
+    fn disaster_add_tornado(
+        world: *mut c_void,
+        base: Vec3,
+        max_wind: f64,
+        core_radius: f64,
+        top_height: f64,
+        translation: Vec3,
+        spin: f64,
+        updraft_fraction: f64,
+        out_id: *mut u32,
+    ) -> u8;
+    fn disaster_add_hail(
+        world: *mut c_void,
+        center: Vec3,
+        radius: f64,
+        intensity: f64,
+        hail_radius: f64,
+        out_id: *mut u32,
+    ) -> u8;
+    fn disaster_advance(world: *mut c_void, dt: f64) -> u8;
+    fn disaster_apply_forces(
+        world: *mut c_void,
+        air_density: f64,
+        drag_coefficient: f64,
+        reference_area: f64,
+        dt: f64,
+        wake_up: Bool,
+        out_body_count: *mut u32,
+        out_impact_count: *mut u32,
+    ) -> u8;
+    fn disaster_remove(world: *mut c_void, id: u32) -> u8;
+
+    fn volcano_add(
+        world: *mut c_void,
+        vent: Vec3,
+        plume_radius: f64,
+        plume_height: f64,
+        max_updraft: f64,
+        lava_temperature: f64,
+        ejecta_rate: f64,
+        out_id: *mut u32,
+    ) -> u8;
+    fn volcano_advance(world: *mut c_void, dt: f64) -> u8;
+    fn volcano_apply(
+        world: *mut c_void,
+        dt: f64,
+        melt_point: f64,
+        melt_rate: f64,
+        heat_exchange_rate: f64,
+        wake_up: Bool,
+        out_bomb_count: *mut u32,
+        out_melted: *mut u64,
+        melted_capacity: u32,
+        out_melted_count: *mut u32,
+    ) -> u8;
+    fn volcano_remove(world: *mut c_void, id: u32) -> u8;
+    fn volcano_body_temperature(world: *mut c_void, body: u64, out_temp: *mut f64) -> u8;
+
+    fn rigid_body_get_translation_out(world: *const c_void, body: u64, out: *mut Vec3);
+    fn rigid_body_get_linvel_out(world: *const c_void, body: u64, out: *mut Vec3);
+    fn rigid_body_get_mass(world: *mut c_void, body: u64) -> f64;
+    fn rigid_body_get_status(world: *const c_void, body: u64) -> u32;
+    fn last_error_code() -> u32;
+    fn last_error_message() -> *const c_char;
+}
+
+/// The C ABI reports failure through the thread-local error slot, never a panic.
+fn fail(context: &str) -> ! {
+    let code = unsafe { last_error_code() };
+    let message = unsafe { CStr::from_ptr(last_error_message()) };
+    panic!("{context}: {} (code {code})", message.to_string_lossy());
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Phase { Clear, Typhoon, Storm, Eruption, Cleanup, Report }
+
+impl Phase {
+    fn name(self) -> &'static str {
+        match self {
+            Phase::Clear => "CLEAR",
+            Phase::Typhoon => "TYPHOON",
+            Phase::Storm => "STORM",
+            Phase::Eruption => "ERUPTION",
+            Phase::Cleanup => "CLEANUP",
+            Phase::Report => "REPORT",
+        }
+    }
+}
+
+fn phase_at(frame: i32) -> Phase {
+    if frame < CLEAR_END {
+        Phase::Clear
+    } else if frame < TYPHOON_END {
+        Phase::Typhoon
+    } else if frame < STORM_END {
+        Phase::Storm
+    } else if frame < ERUPTION_END {
+        Phase::Eruption
+    } else if frame < END {
+        Phase::Cleanup
+    } else {
+        Phase::Report
+    }
+}
+
+struct Scene {
+    world: *mut c_void,
+    witness: u64,
+    pile: u32,
+    huts: [u32; 3],
+    typhoon: Option<u32>,
+    tornado: Option<u32>,
+    hail: Option<u32>,
+    volcano: Option<u32>,
+    out_id: u32,
+    out_bodies: u32,
+    out_impacts: u32,
+    bomb_count: u32,
+    melted_out_count: u32,
+    melted_out: [u64; 8],
+    phase_wind: u64,
+    phase_hail: u64,
+    phase_bombs: u64,
+    phase_melted: u64,
+    all_wind: u64,
+    all_hail: u64,
+    all_bombs: u64,
+    all_melted: u64,
+}
+
+fn build_scene(s: &mut Scene) {
+    unsafe {
+        let ground = world_insert_rigid_body(
+            s.world,
+            rigid_body_builder_build(rigid_body_builder_create(1)), // BodyStatus_Fixed
+        );
+        let slab = Obb {
+            center: Vec3 { x: 0.0, y: -0.5, z: 0.0 },
+            half_extents: Vec3 { x: 100.0, y: 0.5, z: 100.0 },
+            rotation: Quat { i: 0.0, j: 0.0, k: 0.0, w: 1.0 },
+        };
+        world_insert_collider_with_parent(
+            s.world,
+            collider_builder_build(collider_builder_create_obb(slab)),
+            ground,
+        );
+
+        s.pile = granular_create(
+            s.world,
+            Vec3 { x: 0.0, y: -9.81, z: 0.0 },
+            0.25,
+            2.0e5,
+            40.0,
+            0.6,
+            0.2,
+        );
+        if s.pile == u32::MAX {
+            fail("pile");
+        }
+
+        let builder = rigid_body_builder_create(0); // BodyStatus_Dynamic
+        rigid_body_builder_set_translation(builder, Vec3 { x: 0.0, y: 1.0, z: 8.0 });
+        s.witness = world_insert_rigid_body(s.world, rigid_body_builder_build(builder));
+        let sphere = collider_builder_create_sphere(Sphere {
+            center: Vec3 { x: 0.0, y: 0.0, z: 0.0 },
+            radius: 1.0,
+        });
+        collider_builder_set_density(sphere, 2700.0);
+        world_insert_collider_with_parent(
+            s.world,
+            collider_builder_build(sphere),
+            s.witness,
+        );
+
+        let material = FractureMaterial {
+            youngs_modulus: 30e9,
+            poisson_ratio: 0.2,
+            fracture_toughness: 1.0e6,
+            surface_energy: 100.0,
+            density: 2700.0,
+        };
+
+        let mut seeds = [Vec3 { x: 0.0, y: 0.0, z: 0.0 }; 8];
+        for ix in 0..2 {
+            for iy in 0..2 {
+                for iz in 0..2 {
+                    seeds[(ix * 2 + iy) * 2 + iz] = Vec3 {
+                        x: -0.25 + ix as f64 * 0.5,
+                        y: -0.3 + iy as f64 * 0.6,
+                        z: -0.25 + iz as f64 * 0.5,
+                    };
+                }
+            }
+        }
+
+        let shape = ShapeDesc { shape_type: 1 /* Cuboid */, a: 0.5, b: 0.6, c: 0.5, d: 0.0 };
+        for i in 0..3 {
+            s.huts[i] = fracture_mesh_body_create_with_voronoi(
+                s.world,
+                shape,
+                Vec3 { x: -3.0 + i as f64 * 3.0, y: 0.6, z: 0.0 },
+                Vec3 { x: -0.5, y: -0.6, z: -0.5 },
+                Vec3 { x: 0.5, y: 0.6, z: 0.5 },
+                seeds.as_ptr(),
+                8,
+                material,
+                BOOL_FALSE, // connect_fragments
+                0.05,       // edge_shrink
+            );
+            if s.huts[i] == u32::MAX {
+                fail("hut");
+            }
+
+            if fracture_mesh_body_link_granular_debris(
+                s.world, s.huts[i], s.pile, 1.0, 50.0, 0.25,
+            )._0 == 0
+            {
+                fail("debris link");
+            }
+        }
+    }
+}
+
+fn fractured_count(s: &Scene) -> usize {
+    let mut n = 0;
+    for hut in s.huts {
+        if unsafe { fracture_mesh_body_is_fractured(s.world, hut)._0 != 0 } {
+            n += 1;
+        }
+    }
+    n
+}
+
+fn grain_count(s: &Scene) -> u32 {
+    unsafe { granular_particle_count(s.world, s.pile) }
+}
+
+fn enter(s: &mut Scene, phase: Phase) {
+    s.phase_wind = 0;
+    s.phase_hail = 0;
+    s.phase_bombs = 0;
+    s.phase_melted = 0;
+
+    match phase {
+        Phase::Typhoon => unsafe {
+            if disaster_add_typhoon(
+                s.world,
+                Vec3 { x: 30_000.0, y: 0.0, z: 0.0 },
+                45.0,
+                30_000.0,
+                Vec3 { x: -8.0, y: 0.0, z: -3.0 },
+                1.0,
+                0.0,
+                0.0,
+                0.0,
+                &mut s.out_id,
+            ) != 0
+            {
+                fail("typhoon");
+            }
+            s.typhoon = Some(s.out_id);
+            if fracture_mesh_body_trigger(s.world, s.huts[0])._0 == 0 {
+                fail("hut 0");
+            }
+        },
+        Phase::Storm => unsafe {
+            if disaster_add_tornado(
+                s.world,
+                Vec3 { x: -30.0, y: 0.0, z: 0.0 },
+                80.0,
+                12.0,
+                600.0,
+                Vec3 { x: 3.0, y: 0.0, z: 0.0 },
+                1.0,
+                0.35,
+                &mut s.out_id,
+            ) != 0
+            {
+                fail("tornado");
+            }
+            s.tornado = Some(s.out_id);
+            if disaster_add_hail(
+                s.world,
+                Vec3 { x: 0.0, y: 0.0, z: 0.0 },
+                200.0,
+                400.0,
+                0.01,
+                &mut s.out_id,
+            ) != 0
+            {
+                fail("hail");
+            }
+            s.hail = Some(s.out_id);
+            if fracture_mesh_body_trigger(s.world, s.huts[1])._0 == 0 {
+                fail("hut 1");
+            }
+        },
+        Phase::Eruption => unsafe {
+            if volcano_add(
+                s.world,
+                Vec3 { x: 0.0, y: 0.0, z: 0.0 },
+                500.0,
+                5_000.0,
+                60.0,
+                0.0,
+                3.0,
+                &mut s.out_id,
+            ) != 0
+            {
+                fail("volcano");
+            }
+            s.volcano = Some(s.out_id);
+            if fracture_mesh_body_trigger(s.world, s.huts[2])._0 == 0 {
+                fail("hut 2");
+            }
+        },
+        Phase::Clear | Phase::Cleanup | Phase::Report => {}
+    }
+}
+
+fn remove_disaster(world: *mut c_void, id: &mut Option<u32>) {
+    let Some(source) = *id else { return };
+    unsafe {
+        if disaster_remove(world, source) != 0 {
+            fail("disaster remove");
+        }
+    }
+    *id = None;
+}
+
+fn leave(s: &mut Scene, phase: Phase) {
+    println!(
+        "phase {:<8} wind={} hail={} bombs={} melted={} fractured={}/3 grains={}",
+        phase.name(),
+        s.phase_wind,
+        s.phase_hail,
+        s.phase_bombs,
+        s.phase_melted,
+        fractured_count(s),
+        grain_count(s)
+    );
+    match phase {
+        Phase::Typhoon => remove_disaster(s.world, &mut s.typhoon),
+        Phase::Storm => {
+            remove_disaster(s.world, &mut s.tornado);
+            remove_disaster(s.world, &mut s.hail);
+        }
+        Phase::Eruption => {
+            if let Some(id) = s.volcano {
+                unsafe {
+                    if volcano_remove(s.world, id) != 0 {
+                        fail("volcano remove");
+                    }
+                }
+                s.volcano = None;
+            }
+        }
+        Phase::Clear | Phase::Cleanup | Phase::Report => {}
+    }
+}
+
+fn step(s: &mut Scene) {
+    unsafe {
+        if disaster_advance(s.world, DT) != 0 {
+            fail("advance");
+        }
+        if disaster_apply_forces(
+            s.world,
+            1.225,
+            1.0,
+            4.0,
+            DT,
+            BOOL_TRUE,
+            &mut s.out_bodies,
+            &mut s.out_impacts,
+        ) != 0
+        {
+            fail("apply");
+        }
+
+        if volcano_advance(s.world, DT) != 0 {
+            fail("volcano advance");
+        }
+        if volcano_apply(
+            s.world,
+            DT,
+            1_200.0,
+            0.2,
+            0.8,
+            BOOL_TRUE,
+            &mut s.bomb_count,
+            s.melted_out.as_mut_ptr(),
+            8,
+            &mut s.melted_out_count,
+        ) != 0
+        {
+            fail("volcano apply");
+        }
+
+        world_step(s.world, DT);
+        if last_error_code() != 0 {
+            fail("step");
+        }
+
+        let wind = u64::from(s.out_bodies);
+        let hail = u64::from(s.out_impacts);
+        let bombs = u64::from(s.bomb_count);
+        let melt = u64::from(s.melted_out_count);
+        s.phase_wind += wind;
+        s.all_wind += wind;
+        s.phase_hail += hail;
+        s.all_hail += hail;
+        s.phase_bombs += bombs;
+        s.all_bombs += bombs;
+        s.phase_melted += melt;
+        s.all_melted += melt;
+    }
+}
+
+fn report(s: &Scene) {
+    unsafe {
+        let mut pose = Vec3 { x: 0.0, y: 0.0, z: 0.0 };
+        let mut vel = Vec3 { x: 0.0, y: 0.0, z: 0.0 };
+        let mut temp = 0.0f64;
+
+        rigid_body_get_translation_out(s.world, s.witness, &mut pose);
+        rigid_body_get_linvel_out(s.world, s.witness, &mut vel);
+        let mass = rigid_body_get_mass(s.world, s.witness);
+        let status = rigid_body_get_status(s.world, s.witness);
+        let why = last_error_code();
+        let thermal = volcano_body_temperature(s.world, s.witness, &mut temp);
+
+        println!(
+            "fractured {}/3, grains {}, wind {}, hail {}, bombs {}, melted {}",
+            fractured_count(s),
+            grain_count(s),
+            s.all_wind,
+            s.all_hail,
+            s.all_bombs,
+            s.all_melted
+        );
+        println!(
+            "witness ({:.2}, {:.2}, {:.2}) m, speed {:.2} m/s, mass {:.1} kg, \
+             status {status}, err {why}",
+            pose.x,
+            pose.y,
+            pose.z,
+            vel.x.hypot(vel.y).hypot(vel.z),
+            mass
+        );
+        if thermal == 0 {
+            println!("witness temperature {temp:.1} K");
+        }
+    }
+}
+
+fn main() {
+    unsafe {
+        let world = world_create(Vec3 { x: 0.0, y: -9.81, z: 0.0 });
+        if world.is_null() {
+            fail("world_create");
+        }
+
+        let mut scene = Scene {
+            world,
+            witness: 0,
+            pile: 0,
+            huts: [0; 3],
+            typhoon: None,
+            tornado: None,
+            hail: None,
+            volcano: None,
+            out_id: 0,
+            out_bodies: 0,
+            out_impacts: 0,
+            bomb_count: 0,
+            melted_out_count: 0,
+            melted_out: [0; 8],
+            phase_wind: 0,
+            phase_hail: 0,
+            phase_bombs: 0,
+            phase_melted: 0,
+            all_wind: 0,
+            all_hail: 0,
+            all_bombs: 0,
+            all_melted: 0,
+        };
+
+        build_scene(&mut scene);
+
+        let mut phase = Phase::Clear;
+        enter(&mut scene, phase);
+        for frame in 0..END {
+            let next = phase_at(frame);
+            if next != phase {
+                leave(&mut scene, phase); // remove at the old phase's end
+                enter(&mut scene, next); // add at the new phase's start
+                phase = next;
+            }
+            step(&mut scene);
+        }
+        leave(&mut scene, phase); // the cleanup phase ends at END
+
+        report(&scene);
+
+        for hut in scene.huts {
+            fracture_mesh_body_remove(world, hut); // a no-op after a break
+        }
+        world_destroy(world);
+    }
+}"##;
+
 /// Timeline tutorial — a state machine that drives one world through clear
 /// weather, a typhoon, a tornado with hail, an eruption, cleanup and a
 /// read-only damage report.
@@ -1095,9 +1973,12 @@ pub fn TimelineTutorial() -> Element {
             h2 { class: "section-heading", { t!("tl-s6-title") } }
             p { class: "p-lead", { t!("tl-s6-p1") } }
             div { class: "code-lang-group",
-                // No C frame: the complete timeline is the Java/JNI class; FFM reaches the same C ABI.
+                // Four frames: the C ABI is the reference, the JNI and FFM hosts
+                // reach the same exports, and the Rust host links them directly.
+                pre { "data-lang": "c", code { { TL_ALL_C } } }
                 pre { "data-lang": "jni", code { { TL_ALL } } }
                 pre { "data-lang": "ffm", code { { TL_ALL_FFM } } }
+                pre { "data-lang": "rust", code { { TL_ALL_RUST } } }
             }
             p { class: "p-muted", { t!("tl-s6-p2") } }
         }

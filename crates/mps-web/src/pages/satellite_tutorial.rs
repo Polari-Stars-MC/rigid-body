@@ -167,6 +167,120 @@ public final class SatelliteFfm {
     }
 }"##;
 
+// One orbit from a Rust host: cosmos.h is the only contract, so the opaque
+// handles, the by-value Vec3 and every entry are declared here.
+const EX_S3_C1_RUST: &str = r##"// satellite.rs -- one orbit through the C ABI from a Rust host.
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct Vec3 {
+    x: f64,
+    y: f64,
+    z: f64,
+}
+
+// struct Bool is one byte in the header; this program passes none, but the
+// layout is declared so the mirror stays complete.
+#[repr(C)]
+struct Bool {
+    _0: u8,
+}
+
+#[repr(C)]
+struct CosmosWorld {
+    _private: [u8; 0],
+}
+
+#[repr(C)]
+struct CosmosRigidBodyBuilder {
+    _private: [u8; 0],
+}
+
+unsafe extern "C" {
+    fn cosmos_abi_version() -> u32;
+    fn cosmos_world_create(
+        dt: f64,
+        solver_iterations: u32,
+        ccd_substeps: u32,
+        orbit_integration: u32,
+        verlet_substeps: u32,
+        n_body_softening_sq: f64,
+    ) -> *mut CosmosWorld;
+    fn cosmos_world_destroy(world: *mut CosmosWorld);
+    fn cosmos_world_set_central_body(world: *mut CosmosWorld, id: i32) -> u8;
+    fn cosmos_world_add_celestial(
+        world: *mut CosmosWorld,
+        celestial_id: i32,
+        max_sh_degree: u32,
+    ) -> i32;
+    fn cosmos_satellite_builder(
+        mass: f64,
+        px: f64,
+        py: f64,
+        pz: f64,
+        vx: f64,
+        vy: f64,
+        vz: f64,
+        radius: f64,
+    ) -> *mut CosmosRigidBodyBuilder;
+    fn cosmos_world_insert_body(
+        world: *mut CosmosWorld,
+        builder: *mut CosmosRigidBodyBuilder,
+    ) -> u64;
+    fn cosmos_world_step(world: *mut CosmosWorld, dt: f64) -> i32;
+    fn cosmos_body_translation_out(
+        world: *const CosmosWorld,
+        body: u64,
+        out: *mut Vec3,
+    ) -> i32;
+    fn cosmos_world_save(world: *const CosmosWorld, path: *const u8, path_len: u32) -> u32;
+}
+
+fn main() {
+    unsafe {
+        // The header's own version entry: a host linking just this cdylib reads
+        // it before trusting any other declaration.
+        assert_eq!(cosmos_abi_version(), 8, "cosmos.h ABI changed");
+
+        // dt 1 s, 8 solver iterations, 1 CCD substep, 2 = Yoshida4, 1 substep.
+        let world = cosmos_world_create(1.0, 8, 1, 2, 1, 0.0);
+        assert!(!world.is_null(), "cosmos world");
+
+        // 3 = Earth at the origin; degree 4 spherical harmonics.
+        assert_ne!(cosmos_world_set_central_body(world, 3), 0, "no Earth");
+        assert!(cosmos_world_add_celestial(world, 3, 4) >= 0, "no gravity field");
+
+        // 1 t in a 7,000 km circular orbit (~7.546 km/s), radius 1 m.
+        let satellite = cosmos_world_insert_body(
+            world,
+            cosmos_satellite_builder(1000.0, 7.0e6, 0.0, 0.0, 0.0, 7.546e3, 0.0, 1.0),
+        );
+        assert_ne!(satellite, 0, "insert");
+
+        for step in 0..5827 {
+            // >0 advanced milliseconds; <0 skipped.
+            let r = cosmos_world_step(world, 1.0);
+            if r < 0 {
+                println!("step {step} skipped ({r})");
+                break;
+            }
+        }
+
+        let mut p = Vec3::default();
+        assert_eq!(cosmos_body_translation_out(world, satellite, &mut p), 1);
+        println!("satellite {:.1} {:.1} {:.1} m", p.x, p.y, p.z);
+
+        // The C entry takes bytes plus a length; the absolute-path rule stays.
+        let path = "/var/tmp/mission.mps".as_bytes();
+        let rc = cosmos_world_save(world, path.as_ptr(), path.len() as u32);
+        if rc != 0 {
+            println!("save refused: {rc}");
+        }
+
+        cosmos_world_destroy(world);
+    }
+}"##;
+
 /// Satellite orbit — a focused tutorial split out of the old examples chapter.
 pub fn SatelliteTutorial() -> Element {
     rsx! {
@@ -187,6 +301,7 @@ pub fn SatelliteTutorial() -> Element {
                     pre { "data-lang": "c", code { { EX_S3_C1_C } } }
                     pre { "data-lang": "jni", code { { EX_S3_C1 } } }
                     pre { "data-lang": "ffm", code { { EX_S3_C1_FFM } } }
+                    pre { "data-lang": "rust", code { { EX_S3_C1_RUST } } }
                 }
                 p { class: "p-muted", { t!("ex-s3-p2") } }
             }

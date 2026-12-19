@@ -343,6 +343,181 @@ public final class TrajectoryFfm {
     }
 }"##;
 
+const TJ_MAIN_RUST: &str = r##"// trajectory.rs - the same run through the C ABI, with no binding layer.
+// Build: rustc trajectory.rs -L target/release
+#[repr(C)]
+#[derive(Clone, Copy, Default, PartialEq)]
+struct Vec3 { x: f64, y: f64, z: f64 }
+
+// struct Bool is one byte: a non-zero field is true.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Bool { _0: u8 }
+
+// Handles stay opaque: only the pointer value crosses this boundary.
+#[repr(C)]
+struct WorldHandle { _private: [u8; 0] }
+#[repr(C)]
+struct RigidBodyBuilderHandle { _private: [u8; 0] }
+#[repr(C)]
+struct RigidBodyMemHandle { _private: [u8; 0] }
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct TrajectoryState { position: Vec3, velocity: Vec3 }
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct TrajectoryEnvironment {
+    gravity: Vec3,
+    flow_velocity: Vec3,
+    mass: f64,
+    reference_area: f64,
+    density: f64,
+    drag_coefficient: f64,
+    lift_coefficient: f64,
+    lift_direction: Vec3,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct TrajectoryForceReport {
+    gravity_force: Vec3,
+    drag_force: Vec3,
+    lift_force: Vec3,
+    total_force: Vec3,
+    acceleration: Vec3,
+}
+
+#[link(name = "mps")]
+unsafe extern "C" {
+    fn world_create(gravity: Vec3) -> *mut WorldHandle;
+    fn world_destroy(world: *mut WorldHandle);
+    fn world_step(world: *mut WorldHandle, delta_seconds: f64);
+    fn world_insert_rigid_body(world: *mut WorldHandle,
+                               memory_handle: *mut RigidBodyMemHandle) -> u64;
+    fn rigid_body_builder_create(status: u32) -> *mut RigidBodyBuilderHandle;
+    fn rigid_body_builder_build(builder: *mut RigidBodyBuilderHandle) -> *mut RigidBodyMemHandle;
+    fn rigid_body_builder_set_translation(builder: *mut RigidBodyBuilderHandle,
+                                          translation: Vec3);
+    fn rigid_body_builder_set_linvel(builder: *mut RigidBodyBuilderHandle, linvel: Vec3);
+    fn rigid_body_builder_set_additional_mass(builder: *mut RigidBodyBuilderHandle, mass: f64);
+    fn rigid_body_set_translation(world: *mut WorldHandle, handle: u64,
+                                  translation: Vec3, wake_up: Bool) -> Bool;
+    fn rigid_body_set_linvel(world: *mut WorldHandle, handle: u64,
+                             linvel: Vec3, wake_up: Bool) -> Bool;
+    fn rigid_body_get_mass(world: *mut WorldHandle, handle: u64) -> f64;
+    fn rigid_body_get_translation_out(world: *const WorldHandle, handle: u64,
+                                      out_translation: *mut Vec3);
+    fn rigid_body_get_linvel_out(world: *const WorldHandle, handle: u64,
+                                 out_linvel: *mut Vec3);
+    fn trajectory_estimate_forces(state: TrajectoryState, env: TrajectoryEnvironment,
+                                  out_report: *mut TrajectoryForceReport) -> Bool;
+    fn trajectory_integrate_step(state: TrajectoryState, env: TrajectoryEnvironment, dt: f64,
+                                 out_state: *mut TrajectoryState,
+                                 out_report: *mut TrajectoryForceReport) -> Bool;
+    fn trajectory_apply_forces_to_body(world: *mut WorldHandle, body_handle: u64,
+                                       env: TrajectoryEnvironment, wake_up: Bool,
+                                       out_report: *mut TrajectoryForceReport) -> Bool;
+    fn last_error_code() -> u32;
+}
+
+fn v3(x: f64, y: f64, z: f64) -> Vec3 { Vec3 { x, y, z } }
+
+fn near3(a: Vec3, b: Vec3, eps: f64) -> bool {
+    (a.x - b.x).abs() <= eps && (a.y - b.y).abs() <= eps && (a.z - b.z).abs() <= eps
+}
+
+fn main() {
+    // SAFETY: the world cdylib is loaded for the process lifetime, and every
+    // handle below comes from a create call on this world in this function.
+    unsafe {
+        let launch = TrajectoryState { position: v3(0.0, 0.0, 0.0),
+                                       velocity: v3(30.0, 40.0, 0.0) };
+        let env = TrajectoryEnvironment {
+            gravity: v3(0.0, -9.81, 0.0),
+            flow_velocity: v3(0.0, 0.0, 0.0),
+            mass: 2.0,
+            reference_area: 0.05,
+            density: 1.225,
+            drag_coefficient: 0.47,
+            lift_coefficient: 0.30,
+            lift_direction: v3(0.0, 0.0, 1.0),
+        };
+        let vacuum = TrajectoryEnvironment { reference_area: 0.0, ..env };
+
+        // 1. The forces at the launch point.
+        let mut est = TrajectoryForceReport::default();
+        if trajectory_estimate_forces(launch, env, &mut est)._0 == 0 {
+            eprintln!("estimate: {}", last_error_code());
+            return;
+        }
+        println!("estimate: drag ({:.2} {:.2} {:.2}) N",
+                 est.drag_force.x, est.drag_force.y, est.drag_force.z);
+        println!("          total ({:.2} {:.2} {:.2}) N a ({:.2} {:.2} {:.2}) m/s^2",
+                 est.total_force.x, est.total_force.y, est.total_force.z,
+                 est.acceleration.x, est.acceleration.y, est.acceleration.z);
+
+        // 2. One step in vacuum (analytic) and one with air (same estimator).
+        let (mut vacuum_step, mut drag_step) =
+            (TrajectoryState::default(), TrajectoryState::default());
+        let mut step_report = TrajectoryForceReport::default();
+        if trajectory_integrate_step(launch, vacuum, 0.5,
+                                     &mut vacuum_step, &mut step_report)._0 == 0 {
+            return;
+        }
+        println!("vacuum:   v ({:.2} {:.2} {:.2}) p ({:.2} {:.2} {:.2})",
+                 vacuum_step.velocity.x, vacuum_step.velocity.y, vacuum_step.velocity.z,
+                 vacuum_step.position.x, vacuum_step.position.y, vacuum_step.position.z);
+        if trajectory_integrate_step(launch, env, 0.5,
+                                     &mut drag_step, &mut step_report)._0 == 0 {
+            return;
+        }
+        println!("with air: v ({:.2} {:.2} {:.2}) p ({:.2} {:.2} {:.2})",
+                 drag_step.velocity.x, drag_step.velocity.y, drag_step.velocity.z,
+                 drag_step.position.x, drag_step.position.y, drag_step.position.z);
+
+        // 3. The same environment on a body; the world keeps zero gravity.
+        let world = world_create(v3(0.0, 0.0, 0.0));
+        if world.is_null() { return; }
+        let builder = rigid_body_builder_create(0);          // 0 = BodyStatus_Dynamic
+        rigid_body_builder_set_additional_mass(builder, 2.0);
+        rigid_body_builder_set_translation(builder, launch.position);
+        rigid_body_builder_set_linvel(builder, launch.velocity);
+        let body = world_insert_rigid_body(world, rigid_body_builder_build(builder));
+        if body == 0 { world_destroy(world); return; }
+
+        // The first step folds the builder's additional mass into the body.
+        world_step(world, 0.001);
+        rigid_body_set_translation(world, body, launch.position, Bool { _0: 1 });
+        rigid_body_set_linvel(world, body, launch.velocity, Bool { _0: 1 });
+        println!("body mass {:.3} kg", rigid_body_get_mass(world, body));
+
+        let mut applied = TrajectoryForceReport::default();
+        if trajectory_apply_forces_to_body(world, body, env,
+                                           Bool { _0: 0 }, &mut applied)._0 == 0 {
+            world_destroy(world);
+            return;
+        }
+        println!("report equal: {}", est.total_force == applied.total_force);
+
+        world_step(world, 0.5);                 // the force acts for this step only
+        let (mut p, mut v) = (Vec3::default(), Vec3::default());
+        rigid_body_get_translation_out(world, body, &mut p);
+        rigid_body_get_linvel_out(world, body, &mut v);
+        println!("engine:   v ({:.3} {:.3} {:.3}) p ({:.3} {:.3} {:.3})",
+                 v.x, v.y, v.z, p.x, p.y, p.z);
+        println!("step twin:v ({:.3} {:.3} {:.3}) p ({:.3} {:.3} {:.3})",
+                 drag_step.velocity.x, drag_step.velocity.y, drag_step.velocity.z,
+                 drag_step.position.x, drag_step.position.y, drag_step.position.z);
+        println!("agreement: {}, errors {}",
+                 near3(v, drag_step.velocity, 1e-9) && near3(p, drag_step.position, 1e-9),
+                 last_error_code());
+
+        world_destroy(world);
+    }
+}"##;
+
 /// Trajectory estimation — one ballistic arc, one glide arc, and the same state
 /// on a real body.
 ///
@@ -596,7 +771,7 @@ pub fn TrajectoryTutorial() -> Element {
             p { class: "p-muted", { t!("tj-s5-p5") } }
         }
 
-        // ── 6. The complete program, three hosts ───────────────────────────
+        // ── 6. The complete program, four hosts ────────────────────────────
         div { class: "section-divider",
             h2 { class: "section-heading", { t!("tj-s6-title") } }
             p { class: "p-lead", { t!("tj-s6-p1") } }
@@ -604,6 +779,7 @@ pub fn TrajectoryTutorial() -> Element {
                 pre { "data-lang": "c", code { { TJ_MAIN_C } } }
                 pre { "data-lang": "jni", code { { TJ_MAIN_JNI } } }
                 pre { "data-lang": "ffm", code { { TJ_MAIN_FFM } } }
+                pre { "data-lang": "rust", code { { TJ_MAIN_RUST } } }
             }
             p { class: "p-muted", { t!("tj-s6-p2") } }
             p { class: "p-muted", { t!("tj-s6-p3") } }

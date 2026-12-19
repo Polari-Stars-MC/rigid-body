@@ -217,6 +217,106 @@ public final class RecipesFfm {
     }
 }"##;
 
+const MAIN_JAVA_RUST: &str = r##"// MPSTest.rs -- the same loop from a Rust host. The names below are the
+// generated header's C exports; linking the cdylib is the host build's job, so
+// the program only declares them.
+use std::ffi::{c_char, CStr};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Vec3 { x: f64, y: f64, z: f64 }
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Sphere { center: Vec3, radius: f64 }
+
+// Opaque handles: the header publishes the tag, never the layout.
+#[repr(C)]
+struct WorldHandle { _private: [u8; 0] }
+#[repr(C)]
+struct RigidBodyBuilderHandle { _private: [u8; 0] }
+#[repr(C)]
+struct RigidBodyMemHandle { _private: [u8; 0] }
+#[repr(C)]
+struct ColliderBuilderHandle { _private: [u8; 0] }
+#[repr(C)]
+struct ColliderMemHandle { _private: [u8; 0] }
+
+unsafe extern "C" {
+    fn world_create(gravity: Vec3) -> *mut WorldHandle;
+    fn world_destroy(world: *mut WorldHandle);
+    fn world_step(world: *mut WorldHandle, delta_seconds: f64);
+    fn rigid_body_builder_create(status: u32) -> *mut RigidBodyBuilderHandle;
+    fn rigid_body_builder_set_translation(builder: *mut RigidBodyBuilderHandle, translation: Vec3);
+    fn rigid_body_builder_build(builder: *mut RigidBodyBuilderHandle) -> *mut RigidBodyMemHandle;
+    fn world_insert_rigid_body(world: *mut WorldHandle, memory_handle: *mut RigidBodyMemHandle) -> u64;
+    fn collider_builder_create_sphere(sphere: Sphere) -> *mut ColliderBuilderHandle;
+    fn collider_builder_build(builder: *mut ColliderBuilderHandle) -> *mut ColliderMemHandle;
+    fn world_insert_collider_with_parent(
+        world: *mut WorldHandle,
+        memory_handle: *mut ColliderMemHandle,
+        parent: u64,
+    ) -> u64;
+    fn rigid_body_get_translation_out(
+        world: *const WorldHandle,
+        handle: u64,
+        out_translation: *mut Vec3,
+    );
+    fn last_error_code() -> u32;
+    fn last_error_message() -> *const c_char;
+}
+
+fn main() {
+    unsafe {
+        let world = world_create(Vec3 { x: 0.0, y: -9.81, z: 0.0 });
+        if world.is_null() {
+            eprintln!("world: {}", last_message());
+            return;
+        }
+
+        let builder = rigid_body_builder_create(0);            // BodyStatus_Dynamic
+        rigid_body_builder_set_translation(builder, Vec3 { x: 0.0, y: 10.0, z: 0.0 });
+        let body = world_insert_rigid_body(world, rigid_body_builder_build(builder));
+        if body == 0 {
+            eprintln!("insert: {}", last_message());
+            world_destroy(world);
+            return;
+        }
+
+        // struct Sphere is { struct Vec3 center; double radius; }, passed by value.
+        let sphere = Sphere { center: Vec3 { x: 0.0, y: 0.0, z: 0.0 }, radius: 0.5 };
+        let collider = collider_builder_build(collider_builder_create_sphere(sphere));
+        if world_insert_collider_with_parent(world, collider, body) == 0 {
+            eprintln!("collider: {}", last_message());
+        }
+
+        for step in 0..240 {
+            world_step(world, 1.0 / 60.0);
+            if last_error_code() != 0 {                        // dt outside (0, 1] is refused
+                eprintln!("step {step}: {}", last_message());
+                break;
+            }
+        }
+
+        let mut p = Vec3 { x: 0.0, y: 0.0, z: 0.0 };
+        rigid_body_get_translation_out(world, body, &mut p);
+        println!("y = {:.3} m", p.y);
+
+        world_destroy(world);
+    }
+}
+
+// The slot is borrowed and the next FFI call invalidates it, so copy it out now.
+fn last_message() -> String {
+    unsafe {
+        let text = last_error_message();
+        if text.is_null() {
+            return String::from("(no message)");
+        }
+        CStr::from_ptr(text).to_string_lossy().into_owned()
+    }
+}"##;
+
 const BUILD_SHELL: &str = r##"cargo fetch --locked                         # populate the cache for offline resolution
 cargo build --release --locked -p mps-jni     # artifact: [lib] name = "mps"
 javac -d out MPSNative.java MPSTest.java      # both files, same package and directory
@@ -317,6 +417,7 @@ pub fn Recipes() -> Element {
                 pre { "data-lang": "c", code { { MAIN_JAVA_C } } }
                 pre { "data-lang": "jni", code { { MAIN_JAVA } } }
                 pre { "data-lang": "ffm", code { { MAIN_JAVA_FFM } } }
+                pre { "data-lang": "rust", code { { MAIN_JAVA_RUST } } }
             }
             div { class: "code-block",
                 pre { code { { BUILD_SHELL } } }

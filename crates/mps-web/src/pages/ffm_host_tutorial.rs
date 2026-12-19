@@ -38,6 +38,25 @@ SymbolLookup world = SymbolLookup.libraryLookup(Path.of(worldLib), arena);  // l
 SymbolLookup loaded = SymbolLookup.loaderLookup();
 MemorySegment setGravity = loaded.find("world_set_gravity").orElseThrow();"##;
 
+const FH_LOAD_RUST: &str = r##"// No run-time load step: rustc hands both cdylibs to the linker, which records
+// them as dependencies, exactly as cc does. The world entries resolve from
+// libmps; the probe entries have no generated header, because mps-ffm is a
+// Rust-only cdylib, so the host declares their prototypes itself.
+//
+// rustc ffmhost.rs --edition 2024 -L target/release -l dylib=mps -l dylib=mps_ffm -o ffmhost
+
+// struct Bool is one byte; the probe answers are read through this field.
+#[repr(C)]
+struct Bool {
+    _0: u8,
+}
+
+unsafe extern "C" {
+    fn abi_version() -> u32;
+    fn abi_supports_ffm() -> Bool;
+    fn abi_supports_jni() -> Bool;
+}"##;
+
 const FH_PROBE_C: &str = r##"/* abi_version is uint32_t; the two capability answers are one-byte struct
    Bool values, so they are read through their field, never cast to int. */
 uint32_t version = abi_version();
@@ -76,6 +95,18 @@ boolean ffm = ((MemorySegment) supportsFfm.invokeExact((SegmentAllocator) arena)
 boolean jni = ((MemorySegment) supportsJni.invokeExact((SegmentAllocator) arena)).get(JAVA_BYTE, 0L) != 0;
 if (abi != 5) throw new IllegalStateException("ABI " + abi);"##;
 
+const FH_PROBE_RUST: &str = r##"// abi_version is u32; the two capability answers are one-byte structs, so they
+// are read through their field, never cast to an integer.
+let version = unsafe { abi_version() };
+if version != 5 {                       // ABI_VERSION is 5 in this release
+    eprintln!("ABI {version}, expected 5");
+    std::process::exit(1);              // a mismatch stops a host, it is not a warning
+}
+if unsafe { abi_supports_ffm()._0 != 0 && abi_supports_jni()._0 == 0 } {
+    // This is the probe: a plain extern "C" surface, no Java_* symbol.
+    println!("probe ok, abi {version}");
+}"##;
+
 const FH_HANDLE_C: &str = r##"/* A handle is a value, not a pointer: world_insert_rigid_body returns a
    uint64_t and 0 is what a refused insert returns, because 0 is never minted. */
 RigidBodyHandleRaw body = world_insert_rigid_body(world, rigid_body_builder_build(builder));
@@ -93,6 +124,14 @@ MethodHandle insert = linker.downcallHandle(world.find("world_insert_rigid_body"
         FunctionDescriptor.of(JAVA_LONG, ADDRESS, ADDRESS));
 long body = (long) insert.invokeExact(worldSegment, builtBody);
 if (body == 0L) throw new IllegalStateException("insert refused");"##;
+
+const FH_HANDLE_RUST: &str = r##"// A handle is a value, not a pointer: world_insert_rigid_body returns u64 and 0
+// is what a refused insert returns, because 0 is never minted.
+let body = unsafe { world_insert_rigid_body(world, rigid_body_builder_build(builder)) };
+if body == 0 {
+    let message = unsafe { std::ffi::CStr::from_ptr(last_error_message()) };
+    eprintln!("insert: {}", message.to_string_lossy());
+}"##;
 
 const FH_VALUE_C: &str = r##"/* rigid_body.h passes struct Vec3 by value on the way in and writes results
    through a pointer on the way out. */
@@ -143,6 +182,21 @@ MemorySegment out = arena.allocate(VEC3, 8);
 readByPointer.invokeExact(worldSegment, body, out);
 double yByPointer = out.get(C_DOUBLE, 8L);"##;
 
+const FH_VALUE_RUST: &str = r##"// rigid_body.h passes struct Vec3 by value on the way in and writes results
+// through a pointer on the way out; #[repr(C)] is the whole contract.
+#[repr(C)]
+struct Vec3 {
+    x: f64,
+    y: f64,
+    z: f64,
+}
+
+let world = unsafe { world_create(Vec3 { x: 0.0, y: -9.81, z: 0.0 }) };
+
+let mut p = Vec3 { x: 0.0, y: 0.0, z: 0.0 };
+unsafe { rigid_body_get_translation_out(world, body, &mut p) };   // by reference
+println!("y = {:.3} m", p.y);"##;
+
 const FH_SLOT_C: &str = r##"/* world_step returns void: a rejected dt is visible only in the error slot, and
    that slot is thread-local to this cdylib. */
 world_step(world, 0.0);                           /* outside (0, 1]: refused */
@@ -176,6 +230,17 @@ if (err != 0) {
     System.out.println(err + " " + text.getString(0));
 }
 lastClear.invokeExact();"##;
+
+const FH_SLOT_RUST: &str = r##"// world_step returns nothing: a rejected dt is visible only in the error slot,
+// and that slot is thread-local to this cdylib.
+unsafe { world_step(world, 0.0) };                    // outside (0, 1]: refused
+let code = unsafe { last_error_code() };
+if code != 0 {
+    let name = unsafe { std::ffi::CStr::from_ptr(error_code_name(code)) };
+    let message = unsafe { std::ffi::CStr::from_ptr(last_error_message()) };
+    eprintln!("{}: {}", name.to_string_lossy(), message.to_string_lossy());
+}
+unsafe { last_error_clear() };                        // start the batch from a known slot"##;
 
 const FH_MAIN_C: &str = r##"#include <stdint.h>
 #include <stdio.h>
@@ -388,6 +453,140 @@ public final class FfmHostFfm {
     }
 }"##;
 
+const FH_MAIN_RUST: &str = r##"// ffmhost.rs - the same scene through the C ABI: one world, one dynamic sphere,
+// 240 steps, one y read. The probe and the world entries are declared here;
+// both cdylibs are linked, and neither header is included.
+//
+// rustc ffmhost.rs --edition 2024 -L target/release -l dylib=mps -l dylib=mps_ffm -o ffmhost
+
+#[derive(Clone, Copy)]
+#[repr(C)]
+struct Vec3 {
+    x: f64,
+    y: f64,
+    z: f64,
+}
+
+#[derive(Clone, Copy)]
+#[repr(C)]
+struct Sphere {
+    center: Vec3,
+    radius: f64,
+}
+
+// struct Bool is one byte; read the field, never cast it to a bool.
+#[derive(Clone, Copy)]
+#[repr(C)]
+struct Bool {
+    _0: u8,
+}
+
+#[repr(C)]
+struct WorldHandle {
+    _opaque: [u8; 0],
+}
+
+#[repr(C)]
+struct RigidBodyBuilderHandle {
+    _opaque: [u8; 0],
+}
+
+#[repr(C)]
+struct RigidBodyMemHandle {
+    _opaque: [u8; 0],
+}
+
+#[repr(C)]
+struct ColliderBuilderHandle {
+    _opaque: [u8; 0],
+}
+
+#[repr(C)]
+struct ColliderMemHandle {
+    _opaque: [u8; 0],
+}
+
+unsafe extern "C" {
+    // mps-ffm: the probe, which has no generated header.
+    fn abi_version() -> u32;
+    fn abi_supports_ffm() -> Bool;
+
+    // mps: the world ABI, declared from rigid_body.h.
+    fn world_create(gravity: Vec3) -> *mut WorldHandle;
+    fn world_destroy(world: *mut WorldHandle);
+    fn world_step(world: *mut WorldHandle, delta_seconds: f64);
+    fn world_insert_rigid_body(world: *mut WorldHandle,
+                               memory_handle: *mut RigidBodyMemHandle) -> u64;
+    fn rigid_body_builder_create(status: u32) -> *mut RigidBodyBuilderHandle;
+    fn rigid_body_builder_set_translation(builder: *mut RigidBodyBuilderHandle,
+                                          translation: Vec3);
+    fn rigid_body_builder_build(builder: *mut RigidBodyBuilderHandle)
+        -> *mut RigidBodyMemHandle;
+    fn collider_builder_create_sphere(sphere: Sphere) -> *mut ColliderBuilderHandle;
+    fn collider_builder_build(builder: *mut ColliderBuilderHandle) -> *mut ColliderMemHandle;
+    fn world_insert_collider_with_parent(world: *mut WorldHandle,
+                                         memory_handle: *mut ColliderMemHandle,
+                                         parent: u64) -> u64;
+    fn rigid_body_get_translation_out(world: *const WorldHandle, handle: u64,
+                                      out_translation: *mut Vec3);
+    fn last_error_code() -> u32;
+    fn last_error_message() -> *const std::ffi::c_char;
+}
+
+fn main() {
+    unsafe {
+        // Probe first: version, then the FFM capability bit.
+        if abi_version() != 5 || abi_supports_ffm()._0 == 0 {
+            eprintln!("probe refused: abi {}", abi_version());
+            std::process::exit(1);
+        }
+
+        let world = world_create(Vec3 { x: 0.0, y: -9.81, z: 0.0 });
+        if world.is_null() {
+            let message = std::ffi::CStr::from_ptr(last_error_message());
+            eprintln!("world: {}", message.to_string_lossy());
+            std::process::exit(1);
+        }
+
+        // One dynamic sphere, 0.5 m radius, 10 m above the origin.
+        let builder = rigid_body_builder_create(0);              // BodyStatus_Dynamic
+        rigid_body_builder_set_translation(builder, Vec3 { x: 0.0, y: 10.0, z: 0.0 });
+        let body = world_insert_rigid_body(world, rigid_body_builder_build(builder));
+        if body == 0 {
+            let message = std::ffi::CStr::from_ptr(last_error_message());
+            eprintln!("insert: {}", message.to_string_lossy());
+            world_destroy(world);
+            std::process::exit(1);
+        }
+
+        // collider_builder_create_sphere takes struct Sphere by value.
+        let ball = Sphere {
+            center: Vec3 { x: 0.0, y: 0.0, z: 0.0 },
+            radius: 0.5,
+        };
+        world_insert_collider_with_parent(
+            world,
+            collider_builder_build(collider_builder_create_sphere(ball)),
+            body,
+        );
+
+        for step in 0..240 {
+            world_step(world, 1.0 / 60.0);
+            if last_error_code() != 0 {
+                let message = std::ffi::CStr::from_ptr(last_error_message());
+                eprintln!("step {step}: {}", message.to_string_lossy());
+                break;
+            }
+        }
+
+        let mut p = Vec3 { x: 0.0, y: 0.0, z: 0.0 };
+        rigid_body_get_translation_out(world, body, &mut p);
+        println!("y = {:.3} m", p.y);
+
+        world_destroy(world);
+    }
+}"##;
+
 const FH_BUILD_C: &str = r##"# The two cdylibs first; the probe has no header to install.
 cargo build --release --locked -p mps-ffm -p mps-jni
 
@@ -404,6 +603,13 @@ const FH_BUILD_FFM: &str = r##"# No declarations at all: the layouts in the prog
 javac -d out FfmHostFfm.java
 java --enable-native-access=ALL-UNNAMED -cp out org.polaris2023.mps.FfmHostFfm \
      target/release/libmps_ffm.so target/release/libmps.so"##;
+
+const FH_BUILD_RUST: &str = r##"# The two cdylibs first; the probe has no header to install.
+cargo build --release --locked -p mps-ffm -p mps-jni
+
+# Link both: the world ABI resolves from libmps, the probe from libmps_ffm.
+rustc ffmhost.rs --edition 2024 -L target/release -l dylib=mps -l dylib=mps_ffm -o ffmhost
+./ffmhost"##;
 
 /// Host integration — calling the same simulation from C, from JNI and through
 /// `java.lang.foreign`, with the C ABI as the reference for both Java paths.
@@ -466,6 +672,7 @@ pub fn FfmHostTutorial() -> Element {
                     pre { "data-lang": "c", code { { FH_LOAD_C } } }
                     pre { "data-lang": "jni", code { { FH_LOAD_JNI } } }
                     pre { "data-lang": "ffm", code { { FH_LOAD_FFM } } }
+                    pre { "data-lang": "rust", code { { FH_LOAD_RUST } } }
                 }
                 p { class: "p-muted", { t!("fh-s1-p2") } }
             }
@@ -479,6 +686,7 @@ pub fn FfmHostTutorial() -> Element {
                     pre { "data-lang": "c", code { { FH_PROBE_C } } }
                     pre { "data-lang": "jni", code { { FH_PROBE_JNI } } }
                     pre { "data-lang": "ffm", code { { FH_PROBE_FFM } } }
+                    pre { "data-lang": "rust", code { { FH_PROBE_RUST } } }
                 }
                 p { class: "p-muted", { t!("fh-s2-p2") } }
                 p { class: "p-muted", { t!("fh-s2-p3") } }
@@ -535,6 +743,7 @@ pub fn FfmHostTutorial() -> Element {
                     pre { "data-lang": "c", code { { FH_HANDLE_C } } }
                     pre { "data-lang": "jni", code { { FH_HANDLE_JNI } } }
                     pre { "data-lang": "ffm", code { { FH_HANDLE_FFM } } }
+                    pre { "data-lang": "rust", code { { FH_HANDLE_RUST } } }
                 }
                 p { class: "p-muted", { t!("fh-s3-p2") } }
             }
@@ -548,6 +757,7 @@ pub fn FfmHostTutorial() -> Element {
                     pre { "data-lang": "c", code { { FH_VALUE_C } } }
                     pre { "data-lang": "jni", code { { FH_VALUE_JNI } } }
                     pre { "data-lang": "ffm", code { { FH_VALUE_FFM } } }
+                    pre { "data-lang": "rust", code { { FH_VALUE_RUST } } }
                 }
                 p { class: "p-muted", { t!("fh-s4-p2") } }
                 p { class: "p-muted", { t!("fh-s4-p3") } }
@@ -600,6 +810,7 @@ pub fn FfmHostTutorial() -> Element {
                     pre { "data-lang": "c", code { { FH_SLOT_C } } }
                     pre { "data-lang": "jni", code { { FH_SLOT_JNI } } }
                     pre { "data-lang": "ffm", code { { FH_SLOT_FFM } } }
+                    pre { "data-lang": "rust", code { { FH_SLOT_RUST } } }
                 }
                 p { class: "p-muted", { t!("fh-s5-p2") } }
             }
@@ -613,6 +824,7 @@ pub fn FfmHostTutorial() -> Element {
                     pre { "data-lang": "c", code { { FH_MAIN_C } } }
                     pre { "data-lang": "jni", code { { FH_MAIN_JNI } } }
                     pre { "data-lang": "ffm", code { { FH_MAIN_FFM } } }
+                    pre { "data-lang": "rust", code { { FH_MAIN_RUST } } }
                 }
                 p { class: "p-muted", { t!("fh-s6-p2") } }
                 p { class: "p-muted", { t!("fh-s6-cap2") } }
@@ -620,6 +832,7 @@ pub fn FfmHostTutorial() -> Element {
                     pre { "data-lang": "c", code { { FH_BUILD_C } } }
                     pre { "data-lang": "jni", code { { FH_BUILD_JNI } } }
                     pre { "data-lang": "ffm", code { { FH_BUILD_FFM } } }
+                    pre { "data-lang": "rust", code { { FH_BUILD_RUST } } }
                 }
                 p { class: "p-muted", { t!("fh-s6-p3") } }
             }

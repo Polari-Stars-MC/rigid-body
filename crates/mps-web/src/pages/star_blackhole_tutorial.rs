@@ -199,6 +199,93 @@ public final class StarBlackholeWorldFfm {
     }
 }"##;
 
+const SB_WORLD_RUST: &str = r##"// star_blackhole.rs -- the same world half as a Rust host: cosmos.h is the
+// only contract, so the opaque handles, the by-value Vec3 and every entry are
+// declared here.
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct Vec3 {
+    x: f64,
+    y: f64,
+    z: f64,
+}
+
+#[repr(C)]
+struct CosmosWorld {
+    _private: [u8; 0],
+}
+
+#[repr(C)]
+struct CosmosRigidBodyBuilder {
+    _private: [u8; 0],
+}
+
+unsafe extern "C" {
+    fn cosmos_world_create(
+        dt: f64,
+        solver_iterations: u32,
+        ccd_substeps: u32,
+        orbit_integration: u32,
+        verlet_substeps: u32,
+        n_body_softening_sq: f64,
+    ) -> *mut CosmosWorld;
+    fn cosmos_fixed_body_builder(px: f64, py: f64, pz: f64) -> *mut CosmosRigidBodyBuilder;
+    fn cosmos_world_insert_body_as_gravity_source(
+        world: *mut CosmosWorld,
+        builder: *mut CosmosRigidBodyBuilder,
+        mass: f64,
+    ) -> u64;
+    fn cosmos_satellite_builder(
+        mass: f64,
+        px: f64,
+        py: f64,
+        pz: f64,
+        vx: f64,
+        vy: f64,
+        vz: f64,
+        radius: f64,
+    ) -> *mut CosmosRigidBodyBuilder;
+    fn cosmos_world_insert_body(
+        world: *mut CosmosWorld,
+        builder: *mut CosmosRigidBodyBuilder,
+    ) -> u64;
+}
+
+const G_C: f64 = 6.67430e-11;
+const MSUN: f64 = 1.98847e30;
+const M_BH: f64 = 25.0 * MSUN;
+const C_C: f64 = 299792458.0;
+const RS: f64 = 2.0 * G_C * M_BH / (C_C * C_C);
+
+fn main() {
+    unsafe {
+        // dt, solver iterations, ccd substeps, 2 = Yoshida4, verlet substeps, softening
+        let world = cosmos_world_create(0.5, 8, 0, 2, 1, 0.0);
+        assert!(!world.is_null(), "world failed");
+
+        let hole = cosmos_fixed_body_builder(0.0, 0.0, 0.0);
+        let bh = cosmos_world_insert_body_as_gravity_source(world, hole, M_BH);
+        assert_ne!(bh, 0, "hole failed");
+
+        // A test mass at 1000 rs: v = sqrt(GM / r) = 6 703.6 km/s, period 69.2 s.
+        let r0 = 1000.0 * RS;
+        let v0 = (G_C * M_BH / r0).sqrt();
+        let probe = cosmos_world_insert_body(
+            world,
+            cosmos_satellite_builder(1.0, r0, 0.0, 0.0, 0.0, v0, 0.0, 1000.0),
+        );
+        assert_ne!(probe, 0, "probe failed");
+
+        println!(
+            "rs {:.3} km, r0 {:.1} km, v0 {:.1} km/s",
+            RS / 1e3,
+            r0 / 1e3,
+            v0 / 1e3
+        );
+    }
+}"##;
+
 const SB_ORBIT_C: &str = r##"    // Two orbits at 1000 rs (Newtonian regime: v0 is 2.24 percent of c).
     for (int step = 1; step <= 400; step++) {
         if (cosmos_world_step(world, 0.5) < 0) { printf("step failed\n"); return 1; }
@@ -280,6 +367,7 @@ pub fn StarBlackholeTutorial() -> Element {
                 pre { "data-lang": "c", code { { SB_WORLD_C } } }
                 pre { "data-lang": "jni", code { { SB_WORLD_JNI } } }
                 pre { "data-lang": "ffm", code { { SB_WORLD_FFM } } }
+                pre { "data-lang": "rust", code { { SB_WORLD_RUST } } }
             }
             p { class: "p-muted", { t!("sb-s6-p2") } }
             pre { code { { SB_ORBIT_C } } }

@@ -202,6 +202,92 @@ public static void main(String[] args) {
     }
 }"##;
 
+const WX_ALL_C: &str = r##"/* weather.c -- one town under three sources: a typhoon, a tornado and hail.
+   Build: cc weather.c -I crates/mps-core/include -L target/release -lmps -lm */
+#include <stdint.h>
+#include <stdio.h>
+
+#include "rigid_body.h"
+
+int main(void) {
+    struct WorldHandle *world = world_create((struct Vec3){ 0.0, -9.81, 0.0 });
+    RigidBodyHandleRaw crates[24];
+    uint32_t typhoon_id = 0, tornado_id = 0, hail_id = 0;
+    uint32_t wind_bodies = 0, impacts = 0;
+    struct Vec3 wind, pose, vel;
+    double dt = 1.0 / 60.0;
+
+    if (world == NULL) goto fail;
+
+    /* Ground slab, 400 x 400 m, top face at y = 0. */
+    RigidBodyHandleRaw ground =
+        world_insert_rigid_body(world, rigid_body_builder_build(rigid_body_builder_create(1)));
+    struct Obb slab = { { 0.0, -0.5, 0.0 }, { 200.0, 0.5, 200.0 }, { 0.0, 0.0, 0.0, 1.0 } };
+    world_insert_collider_with_parent(
+        world, collider_builder_build(collider_builder_create_obb(slab)), ground);
+
+    /* 24 dynamic crates on the plaza. */
+    for (int i = 0; i < 24; i++) {
+        struct RigidBodyBuilderHandle *builder = rigid_body_builder_create(0);
+        rigid_body_builder_set_translation(builder,
+            (struct Vec3){ -60.0 + (i % 6) * 24.0, 0.6, -40.0 + (i / 6) * 20.0 });
+        crates[i] = world_insert_rigid_body(world, rigid_body_builder_build(builder));
+        struct Obb box = { { 0.0, 0.0, 0.0 }, { 0.5, 0.6, 0.5 }, { 0.0, 0.0, 0.0, 1.0 } };
+        world_insert_collider_with_parent(
+            world, collider_builder_build(collider_builder_create_obb(box)), crates[i]);
+    }
+
+    /* 1) Typhoon 30 km east, 45 m/s at the 30 km radius of maximum wind,
+       drifting west-southwest; 0 0 0 takes the model defaults. */
+    if (disaster_add_typhoon(world, (struct Vec3){ 30000.0, 0.0, 0.0 }, 45.0, 30000.0,
+                             (struct Vec3){ -8.0, 0.0, -3.0 }, 1.0,
+                             0.0, 0.0, 0.0, &typhoon_id) != ERR_OK)
+        goto fail;
+
+    /* 2) Tornado downtown: 80 m/s at the 60 m core edge, a 1.5 km funnel. */
+    if (disaster_add_tornado(world, (struct Vec3){ 0.0, 0.0, 0.0 }, 80.0, 60.0, 1500.0,
+                             (struct Vec3){ 4.0, 0.0, 0.0 }, 1.0, 0.35, &tornado_id) != ERR_OK)
+        goto fail;
+
+    /* 3) Hail over the plaza: a 150 m disc, 400 impacts per m2 per second, 1 cm stones. */
+    if (disaster_add_hail(world, (struct Vec3){ 0.0, 0.0, 0.0 },
+                          150.0, 400.0, 0.01, &hail_id) != ERR_OK)
+        goto fail;
+
+    /* The field before any step: both vortices summed, 10 m above the ground. */
+    if (disaster_sample_wind(world, (struct Vec3){ 120.0, 10.0, 0.0 }, &wind) != ERR_OK)
+        goto fail;
+    printf("wind %.2f %.2f %.2f m/s\n", wind.x, wind.y, wind.z);
+
+    for (int f = 0; f < 600; f++) {
+        if (disaster_advance(world, dt) != ERR_OK) goto fail;
+        if (disaster_apply_forces(world, 1.225, 1.0, 2.5, dt, Bool_TRUE,
+                                  &wind_bodies, &impacts) != ERR_OK)
+            goto fail;
+        world_step(world, dt);
+
+        if (f % 60 == 0) {
+            rigid_body_get_translation_out(world, crates[0], &pose);
+            rigid_body_get_linvel_out(world, crates[0], &vel);
+            printf("t=%5.1f s bodies=%2u impacts=%4u crate0 y=%.3f m vy=%.3f m/s\n",
+                   f * dt, wind_bodies, impacts, pose.y, vel.y);
+        }
+    }
+
+    /* Tear down in reverse order; a stale id answers ERR_NOT_FOUND. */
+    if (disaster_remove(world, hail_id) != ERR_OK) goto fail;
+    if (disaster_remove(world, tornado_id) != ERR_OK) goto fail;
+    if (disaster_remove(world, typhoon_id) != ERR_OK) goto fail;
+
+    world_destroy(world);
+    return 0;
+
+fail:
+    fprintf(stderr, "weather: %s\n", last_error_message());
+    if (world != NULL) world_destroy(world);
+    return 1;
+}"##;
+
 const WX_ALL_FFM: &str = r##"// WeatherFfm.java -- the same sandbox through java.lang.foreign: three sources,
 // 600 steps, and every entry by its C symbol name.
 package org.polaris2023.mps;
@@ -403,6 +489,262 @@ public final class WeatherFfm {
     }
 }"##;
 
+const WX_ALL_RUST: &str = r##"// weather.rs -- the same sandbox on the public C ABI: `#[repr(C)]` mirrors of
+// the header's value types and `unsafe extern "C"` declarations of its exports.
+use std::ffi::{c_char, c_void, CStr};
+
+const DT: f64 = 1.0 / 60.0;
+
+/// struct Vec3 { double x, y, z; }
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Vec3 { x: f64, y: f64, z: f64 }
+
+/// struct Quat { double i, j, k, w; }
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Quat { i: f64, j: f64, k: f64, w: f64 }
+
+/// struct Obb { Vec3 center; Vec3 half_extents; Quat rotation; }
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Obb { center: Vec3, half_extents: Vec3, rotation: Quat }
+
+/// struct Bool { uint8_t _0; } -- one byte, passed and returned by value.
+#[repr(C)]
+struct Bool { _0: u8 }
+
+const BOOL_TRUE: Bool = Bool { _0: 1 };
+
+unsafe extern "C" {
+    fn world_create(gravity: Vec3) -> *mut c_void;
+    fn world_destroy(world: *mut c_void);
+    fn world_step(world: *mut c_void, delta_seconds: f64);
+
+    fn rigid_body_builder_create(status: u32) -> *mut c_void;
+    fn rigid_body_builder_set_translation(builder: *mut c_void, translation: Vec3);
+    fn rigid_body_builder_build(builder: *mut c_void) -> *mut c_void;
+    fn world_insert_rigid_body(world: *mut c_void, body: *mut c_void) -> u64;
+    fn collider_builder_create_obb(obb: Obb) -> *mut c_void;
+    fn collider_builder_build(builder: *mut c_void) -> *mut c_void;
+    fn world_insert_collider_with_parent(
+        world: *mut c_void,
+        collider: *mut c_void,
+        parent: u64,
+    ) -> u64;
+
+    fn disaster_add_typhoon(
+        world: *mut c_void,
+        center: Vec3,
+        max_wind: f64,
+        radius_max_wind: f64,
+        translation: Vec3,
+        spin: f64,
+        inflow_fraction: f64,
+        height_exponent: f64,
+        reference_height: f64,
+        out_id: *mut u32,
+    ) -> u8;
+    fn disaster_add_tornado(
+        world: *mut c_void,
+        base: Vec3,
+        max_wind: f64,
+        core_radius: f64,
+        top_height: f64,
+        translation: Vec3,
+        spin: f64,
+        updraft_fraction: f64,
+        out_id: *mut u32,
+    ) -> u8;
+    fn disaster_add_hail(
+        world: *mut c_void,
+        center: Vec3,
+        radius: f64,
+        intensity: f64,
+        hail_radius: f64,
+        out_id: *mut u32,
+    ) -> u8;
+    fn disaster_sample_wind(world: *mut c_void, point: Vec3, out_wind: *mut Vec3) -> u8;
+    fn disaster_advance(world: *mut c_void, dt: f64) -> u8;
+    fn disaster_apply_forces(
+        world: *mut c_void,
+        air_density: f64,
+        drag_coefficient: f64,
+        reference_area: f64,
+        dt: f64,
+        wake_up: Bool,
+        out_body_count: *mut u32,
+        out_impact_count: *mut u32,
+    ) -> u8;
+    fn disaster_remove(world: *mut c_void, id: u32) -> u8;
+
+    fn rigid_body_get_translation_out(world: *mut c_void, body: u64, out: *mut Vec3);
+    fn rigid_body_get_linvel_out(world: *mut c_void, body: u64, out: *mut Vec3);
+    fn last_error_code() -> u32;
+    fn last_error_message() -> *const c_char;
+}
+
+/// The C ABI reports failure through the thread-local error slot, never a panic.
+fn fail(context: &str) -> ! {
+    let code = unsafe { last_error_code() };
+    let message = unsafe { CStr::from_ptr(last_error_message()) };
+    panic!("{context}: {} (code {code})", message.to_string_lossy());
+}
+
+fn main() {
+    unsafe {
+        let world = world_create(Vec3 { x: 0.0, y: -9.81, z: 0.0 });
+        if world.is_null() {
+            fail("world_create");
+        }
+
+        // Ground slab, 400 x 400 m, top face at y = 0.
+        let ground = world_insert_rigid_body(
+            world,
+            rigid_body_builder_build(rigid_body_builder_create(1)), // BodyStatus_Fixed
+        );
+        let slab = Obb {
+            center: Vec3 { x: 0.0, y: -0.5, z: 0.0 },
+            half_extents: Vec3 { x: 200.0, y: 0.5, z: 200.0 },
+            rotation: Quat { i: 0.0, j: 0.0, k: 0.0, w: 1.0 },
+        };
+        world_insert_collider_with_parent(
+            world,
+            collider_builder_build(collider_builder_create_obb(slab)),
+            ground,
+        );
+
+        // 24 dynamic crates on the plaza.
+        let mut crates = [0u64; 24];
+        for i in 0..24 {
+            let builder = rigid_body_builder_create(0); // BodyStatus_Dynamic
+            rigid_body_builder_set_translation(
+                builder,
+                Vec3 {
+                    x: -60.0 + (i % 6) as f64 * 24.0,
+                    y: 0.6,
+                    z: -40.0 + (i / 6) as f64 * 20.0,
+                },
+            );
+            crates[i] = world_insert_rigid_body(world, rigid_body_builder_build(builder));
+            let box_ = Obb {
+                center: Vec3 { x: 0.0, y: 0.0, z: 0.0 },
+                half_extents: Vec3 { x: 0.5, y: 0.6, z: 0.5 },
+                rotation: Quat { i: 0.0, j: 0.0, k: 0.0, w: 1.0 },
+            };
+            world_insert_collider_with_parent(
+                world,
+                collider_builder_build(collider_builder_create_obb(box_)),
+                crates[i],
+            );
+        }
+
+        let mut typhoon_id = 0u32;
+        let mut tornado_id = 0u32;
+        let mut hail_id = 0u32;
+
+        // 1) Typhoon 30 km east, drifting west-southwest; 0 0 0 takes the defaults.
+        if disaster_add_typhoon(
+            world,
+            Vec3 { x: 30_000.0, y: 0.0, z: 0.0 },
+            45.0,
+            30_000.0,
+            Vec3 { x: -8.0, y: 0.0, z: -3.0 },
+            1.0,
+            0.0,
+            0.0,
+            0.0,
+            &mut typhoon_id,
+        ) != 0
+        {
+            fail("typhoon");
+        }
+
+        // 2) Tornado downtown, 80 m/s at the 60 m core edge, 1.5 km funnel.
+        if disaster_add_tornado(
+            world,
+            Vec3 { x: 0.0, y: 0.0, z: 0.0 },
+            80.0,
+            60.0,
+            1_500.0,
+            Vec3 { x: 4.0, y: 0.0, z: 0.0 },
+            1.0,
+            0.35,
+            &mut tornado_id,
+        ) != 0
+        {
+            fail("tornado");
+        }
+
+        // 3) Hail over the plaza: 150 m disc, 400 impacts per m2 per second, 1 cm stones.
+        if disaster_add_hail(
+            world,
+            Vec3 { x: 0.0, y: 0.0, z: 0.0 },
+            150.0,
+            400.0,
+            0.01,
+            &mut hail_id,
+        ) != 0
+        {
+            fail("hail");
+        }
+
+        // The field before any step: both vortices summed, 10 m above the ground.
+        let mut wind = Vec3 { x: 0.0, y: 0.0, z: 0.0 };
+        if disaster_sample_wind(world, Vec3 { x: 120.0, y: 10.0, z: 0.0 }, &mut wind) != 0 {
+            fail("wind");
+        }
+        println!("wind {:.2} {:.2} {:.2} m/s", wind.x, wind.y, wind.z);
+
+        let mut wind_bodies = 0u32;
+        let mut impacts = 0u32;
+        for f in 0..600 {
+            if disaster_advance(world, DT) != 0 {
+                fail("advance");
+            }
+            if disaster_apply_forces(
+                world,
+                1.225,
+                1.0,
+                2.5,
+                DT,
+                BOOL_TRUE,
+                &mut wind_bodies,
+                &mut impacts,
+            ) != 0
+            {
+                fail("apply");
+            }
+            world_step(world, DT);
+
+            if f % 60 == 0 {
+                let mut pose = Vec3 { x: 0.0, y: 0.0, z: 0.0 };
+                let mut vel = Vec3 { x: 0.0, y: 0.0, z: 0.0 };
+                rigid_body_get_translation_out(world, crates[0], &mut pose);
+                rigid_body_get_linvel_out(world, crates[0], &mut vel);
+                println!(
+                    "t={:5.1} s bodies={wind_bodies:2} impacts={impacts:4} \
+                     crate0 y={:.3} m vy={:.3} m/s",
+                    f as f64 * DT, pose.y, vel.y
+                );
+            }
+        }
+
+        // Tear down in reverse order; a stale id answers ERR_NOT_FOUND.
+        if disaster_remove(world, hail_id) != 0 {
+            fail("hail id");
+        }
+        if disaster_remove(world, tornado_id) != 0 {
+            fail("tornado id");
+        }
+        if disaster_remove(world, typhoon_id) != 0 {
+            fail("typhoon id");
+        }
+
+        world_destroy(world);
+    }
+}"##;
+
 /// Weather tutorial — a town scene driven by a typhoon, a tornado and a
 /// hailstorm at the same time.
 ///
@@ -531,11 +873,13 @@ pub fn WeatherTutorial() -> Element {
         div { class: "section-divider",
             h2 { class: "section-heading", { t!("wx-s5-title") } }
             p { class: "p-lead", { t!("wx-s5-p1") } }
-            // No C frame: this program is already the JNI host, so the original
-            // stays in the jni frame and only the FFM variant is added.
+            // Four frames: the C ABI is the reference, the JNI and FFM hosts
+            // reach the same exports, and the Rust host links them directly.
             div { class: "code-lang-group",
+                pre { "data-lang": "c", code { { WX_ALL_C } } }
                 pre { "data-lang": "jni", code { { WX_ALL } } }
                 pre { "data-lang": "ffm", code { { WX_ALL_FFM } } }
+                pre { "data-lang": "rust", code { { WX_ALL_RUST } } }
             }
             p { class: "p-muted", { t!("wx-s5-p2") } }
         }

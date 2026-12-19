@@ -239,6 +239,103 @@ public static void main(String[] args) {
     }
 }"##;
 
+const HD_ALL_C: &str = r##"/* hail.c -- four fracture panels under one hail cell, 600 frames.
+   Build: cc hail.c -I crates/mps-core/include -L target/release -lmps -lm */
+#include <stdint.h>
+#include <stdio.h>
+
+#include "rigid_body.h"
+
+#define DT (1.0 / 60.0)
+
+int main(void) {
+    struct WorldHandle *world = world_create((struct Vec3){ 0.0, 0.0, 0.0 });
+    uint32_t panels[4], debris = 0, hail = 0;
+    uint32_t out_bodies = 0, out_impacts = 0;
+    double damage = 0.0;
+
+    if (world == NULL) goto fail;
+
+    /* 1. Static ground, 40 m x 40 m, top face at y = 0. */
+    if (world_insert_collider(world, collider_builder_build(
+            collider_builder_create_obb(
+                (struct Obb){ { 0.0, -0.5, 0.0 }, { 20.0, 0.5, 20.0 },
+                              { 0.0, 0.0, 0.0, 1.0 } }))) == 0)
+        goto fail;
+
+    /* 2. The DEM body that receives the small fragments. */
+    debris = granular_create(world, (struct Vec3){ 0.0, 0.0, 0.0 },
+                             0.02, 900.0, 0.6, 0.65, 0.35);
+    if (debris == UINT32_MAX) goto fail;
+
+    /* 3. Four 2 m x 0.08 m x 3 m panels, each cut into 216 Voronoi cells. */
+    struct FractureMaterial material = { 50e9, 0.25, 1.2e6, 120.0, 2500.0 };
+
+    struct Vec3 seeds[216];
+    for (int s = 0; s < 216; s++) {
+        int ix = s % 12, iz = s / 12;
+        seeds[s].x = -1.0 + 2.0 * (ix + 0.5) / 12.0;
+        seeds[s].y = 0.0;
+        seeds[s].z = -1.5 + 3.0 * (iz + 0.5) / 18.0;
+    }
+
+    struct ShapeDesc shape = { 1 /* ShapeType_Cuboid */, 1.0, 0.04, 1.5, 0.0 };
+    for (int p = 0; p < 4; p++) {
+        panels[p] = fracture_mesh_body_create_with_voronoi(
+            world, shape, (struct Vec3){ -4.5 + p * 3.0, 0.04, 0.0 },
+            (struct Vec3){ -1.0, -0.04, -1.5 }, (struct Vec3){ 1.0, 0.04, 1.5 },
+            seeds, 216, material, Bool_TRUE, 0.05);
+        if (panels[p] == UINT32_MAX) goto fail;
+
+        /* The ledger is installed before the first step; there is no disable entry. */
+        if (!fracture_mesh_body_enable_impact_damage(world, panels[p], 1.0e-4, 1.0)._0)
+            goto fail;
+        if (!fracture_mesh_body_link_granular_debris(world, panels[p], debris,
+                                                     0.12, 0.0005, 0.02)._0)
+            goto fail;
+    }
+
+    /* 4. One hail cell over the row: 7.5 m disc, 100 impacts per m2 per second,
+          6 cm stones. */
+    if (disaster_add_hail(world, (struct Vec3){ 0.0, 0.0, 0.0 },
+                          7.5, 100.0, 0.03, &hail) != ERR_OK)
+        goto fail;
+
+    /* 5. 600 frames of 1/60 s; a statistics line every second. */
+    for (int f = 0; f < 600; f++) {
+        if (disaster_advance(world, DT) != ERR_OK) goto fail;
+        if (disaster_apply_forces(world, 1.225, 1.0, 6.0, DT, Bool_TRUE,
+                                  &out_bodies, &out_impacts) != ERR_OK)
+            goto fail;
+        world_step(world, DT);
+
+        if (f % 60 != 0) continue;
+
+        double sum = 0.0;
+        int broken = 0;
+        for (int p = 0; p < 4; p++) {
+            if (!fracture_mesh_body_get_impact_damage(world, panels[p], &damage)._0)
+                goto fail;
+            sum += damage;
+            if (fracture_mesh_body_is_fractured(world, panels[p])._0) broken++;
+        }
+        printf("t=%4.1f s mean ratio %.3f, broken %d, impacts %u, grains %u\n",
+               f * DT, sum / 4.0, broken, out_impacts,
+               granular_particle_count(world, debris));
+    }
+
+    /* Tear down: the source first, the world last. */
+    if (disaster_remove(world, hail) != ERR_OK) goto fail;
+
+    world_destroy(world);
+    return 0;
+
+fail:
+    fprintf(stderr, "hail: %s\n", last_error_message());
+    if (world != NULL) world_destroy(world);
+    return 1;
+}"##;
+
 // Java 22 FFM: the same scene, every rigid-body entry resolved by its C symbol.
 const HD_ALL_FFM: &str = r##"package org.polaris2023.mps;
 
@@ -439,6 +536,290 @@ public final class HailFfm {
     }
 }"##;
 
+const HD_ALL_RUST: &str = r##"// hail.rs -- the same scene on the public C ABI: `#[repr(C)]` mirrors of the
+// header's value types and `unsafe extern "C"` declarations of its exports.
+use std::ffi::{c_char, c_void, CStr};
+
+const DT: f64 = 1.0 / 60.0;
+
+/// struct Vec3 { double x, y, z; }
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Vec3 { x: f64, y: f64, z: f64 }
+
+/// struct Quat { double i, j, k, w; }
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Quat { i: f64, j: f64, k: f64, w: f64 }
+
+/// struct Obb { Vec3 center; Vec3 half_extents; Quat rotation; }
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Obb { center: Vec3, half_extents: Vec3, rotation: Quat }
+
+/// struct Bool { uint8_t _0; } -- one byte, passed and returned by value.
+#[repr(C)]
+struct Bool { _0: u8 }
+
+/// struct ShapeDesc { uint32_t shape_type; double a, b, c, d; }
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct ShapeDesc { shape_type: u32, a: f64, b: f64, c: f64, d: f64 }
+
+/// struct FractureMaterial { double youngs_modulus, poisson_ratio, ...; }
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct FractureMaterial {
+    youngs_modulus: f64,
+    poisson_ratio: f64,
+    fracture_toughness: f64,
+    surface_energy: f64,
+    density: f64,
+}
+
+const BOOL_TRUE: Bool = Bool { _0: 1 };
+
+unsafe extern "C" {
+    fn world_create(gravity: Vec3) -> *mut c_void;
+    fn world_destroy(world: *mut c_void);
+    fn world_step(world: *mut c_void, delta_seconds: f64);
+
+    fn collider_builder_create_obb(obb: Obb) -> *mut c_void;
+    fn collider_builder_build(builder: *mut c_void) -> *mut c_void;
+    fn world_insert_collider(world: *mut c_void, collider: *mut c_void) -> u64;
+
+    fn granular_create(
+        world: *mut c_void,
+        gravity: Vec3,
+        particle_radius: f64,
+        normal_stiffness: f64,
+        normal_damping: f64,
+        friction: f64,
+        tangential_damping: f64,
+    ) -> u32;
+    fn granular_particle_count(world: *const c_void, id: u32) -> u32;
+
+    fn fracture_mesh_body_create_with_voronoi(
+        world: *mut c_void,
+        shape: ShapeDesc,
+        translation: Vec3,
+        aabb_min: Vec3,
+        aabb_max: Vec3,
+        seeds: *const Vec3,
+        seed_count: u32,
+        material: FractureMaterial,
+        connect_fragments: Bool,
+        edge_shrink: f64,
+    ) -> u32;
+    fn fracture_mesh_body_enable_impact_damage(
+        world: *mut c_void,
+        id: u32,
+        scale: f64,
+        threshold: f64,
+    ) -> Bool;
+    fn fracture_mesh_body_link_granular_debris(
+        world: *mut c_void,
+        id: u32,
+        granular_id: u32,
+        size_threshold: f64,
+        grain_mass: f64,
+        grain_radius: f64,
+    ) -> Bool;
+    fn fracture_mesh_body_get_impact_damage(
+        world: *mut c_void,
+        id: u32,
+        out_damage: *mut f64,
+    ) -> Bool;
+    fn fracture_mesh_body_is_fractured(world: *mut c_void, id: u32) -> Bool;
+
+    fn disaster_add_hail(
+        world: *mut c_void,
+        center: Vec3,
+        radius: f64,
+        intensity: f64,
+        hail_radius: f64,
+        out_id: *mut u32,
+    ) -> u8;
+    fn disaster_advance(world: *mut c_void, dt: f64) -> u8;
+    fn disaster_apply_forces(
+        world: *mut c_void,
+        air_density: f64,
+        drag_coefficient: f64,
+        reference_area: f64,
+        dt: f64,
+        wake_up: Bool,
+        out_body_count: *mut u32,
+        out_impact_count: *mut u32,
+    ) -> u8;
+    fn disaster_remove(world: *mut c_void, id: u32) -> u8;
+
+    fn last_error_code() -> u32;
+    fn last_error_message() -> *const c_char;
+}
+
+/// The C ABI reports failure through the thread-local error slot, never a panic.
+fn fail(context: &str) -> ! {
+    let code = unsafe { last_error_code() };
+    let message = unsafe { CStr::from_ptr(last_error_message()) };
+    panic!("{context}: {} (code {code})", message.to_string_lossy());
+}
+
+fn main() {
+    unsafe {
+        // Zero gravity: the hail load is the whole ledger.
+        let world = world_create(Vec3 { x: 0.0, y: 0.0, z: 0.0 });
+        if world.is_null() {
+            fail("world_create");
+        }
+
+        // 1. Static ground, 40 m x 40 m, top face at y = 0.
+        let slab = Obb {
+            center: Vec3 { x: 0.0, y: -0.5, z: 0.0 },
+            half_extents: Vec3 { x: 20.0, y: 0.5, z: 20.0 },
+            rotation: Quat { i: 0.0, j: 0.0, k: 0.0, w: 1.0 },
+        };
+        if world_insert_collider(
+            world,
+            collider_builder_build(collider_builder_create_obb(slab)),
+        ) == 0
+        {
+            fail("ground");
+        }
+
+        // 2. The DEM body that receives the small fragments.
+        let debris = granular_create(
+            world,
+            Vec3 { x: 0.0, y: 0.0, z: 0.0 },
+            0.02,
+            900.0,
+            0.6,
+            0.65,
+            0.35,
+        );
+        if debris == u32::MAX {
+            fail("debris");
+        }
+
+        // 3. Four 2 m x 0.08 m x 3 m panels, each cut into 216 Voronoi cells.
+        let material = FractureMaterial {
+            youngs_modulus: 50e9,
+            poisson_ratio: 0.25,
+            fracture_toughness: 1.2e6,
+            surface_energy: 120.0,
+            density: 2500.0,
+        };
+
+        let mut seeds = [Vec3 { x: 0.0, y: 0.0, z: 0.0 }; 216];
+        for (s, seed) in seeds.iter_mut().enumerate() {
+            let (ix, iz) = (s % 12, s / 12);
+            seed.x = -1.0 + 2.0 * (ix as f64 + 0.5) / 12.0;
+            seed.y = 0.0;
+            seed.z = -1.5 + 3.0 * (iz as f64 + 0.5) / 18.0;
+        }
+
+        let shape = ShapeDesc { shape_type: 1 /* Cuboid */, a: 1.0, b: 0.04, c: 1.5, d: 0.0 };
+        let mut panels = [0u32; 4];
+        for p in 0..4 {
+            panels[p] = fracture_mesh_body_create_with_voronoi(
+                world,
+                shape,
+                Vec3 { x: -4.5 + p as f64 * 3.0, y: 0.04, z: 0.0 },
+                Vec3 { x: -1.0, y: -0.04, z: -1.5 },
+                Vec3 { x: 1.0, y: 0.04, z: 1.5 },
+                seeds.as_ptr(),
+                216,
+                material,
+                BOOL_TRUE, // connect_fragments
+                0.05,      // edge_shrink
+            );
+            if panels[p] == u32::MAX {
+                fail("panel");
+            }
+
+            // The ledger is installed before the first step; there is no disable entry.
+            if fracture_mesh_body_enable_impact_damage(world, panels[p], 1.0e-4, 1.0)._0 == 0 {
+                fail("impact damage");
+            }
+            if fracture_mesh_body_link_granular_debris(
+                world, panels[p], debris, 0.12, 0.0005, 0.02,
+            )._0 == 0
+            {
+                fail("debris link");
+            }
+        }
+
+        // 4. One hail cell over the row: 7.5 m disc, 100 impacts per m2 per
+        //    second, 6 cm stones.
+        let mut hail = 0u32;
+        if disaster_add_hail(
+            world,
+            Vec3 { x: 0.0, y: 0.0, z: 0.0 },
+            7.5,
+            100.0,
+            0.03,
+            &mut hail,
+        ) != 0
+        {
+            fail("hail");
+        }
+
+        // 5. 600 frames of 1/60 s; a statistics line every second.
+        let mut out_bodies = 0u32;
+        let mut out_impacts = 0u32;
+        let mut damage = 0.0f64;
+
+        for f in 0..600 {
+            if disaster_advance(world, DT) != 0 {
+                fail("advance");
+            }
+            if disaster_apply_forces(
+                world,
+                1.225,
+                1.0,
+                6.0,
+                DT,
+                BOOL_TRUE,
+                &mut out_bodies,
+                &mut out_impacts,
+            ) != 0
+            {
+                fail("apply forces");
+            }
+            world_step(world, DT);
+
+            if f % 60 != 0 {
+                continue;
+            }
+
+            let mut sum = 0.0f64;
+            let mut broken = 0usize;
+            for p in 0..4 {
+                if fracture_mesh_body_get_impact_damage(world, panels[p], &mut damage)._0 == 0 {
+                    fail("damage");
+                }
+                sum += damage; // threshold 1.0: the ratio
+                if fracture_mesh_body_is_fractured(world, panels[p])._0 != 0 {
+                    broken += 1;
+                }
+            }
+            println!(
+                "t={:4.1} s mean ratio {:.3}, broken {broken}, impacts {out_impacts}, \
+                 grains {}",
+                f as f64 * DT,
+                sum / 4.0,
+                granular_particle_count(world, debris)
+            );
+        }
+
+        // Tear down: the source first, the world last.
+        if disaster_remove(world, hail) != 0 {
+            fail("remove");
+        }
+
+        world_destroy(world);
+    }
+}"##;
+
 /// Hail damage statistics — a hail source over a row of fracture-mesh panels.
 ///
 /// Prose lives in `i18n/locales/*.ftl` (`hd-*`); the code lives in the
@@ -568,9 +949,12 @@ pub fn HailTutorial() -> Element {
             p { class: "p-lead", { t!("hd-s6-p1") } }
             p { class: "p-muted", { t!("hd-s6-p2") } }
             div { class: "code-lang-group",
-                // No C frame: the page's complete program is the JNI one; this adds the C ABI through FFM.
+                // Four frames: the C ABI is the reference, the JNI and FFM hosts
+                // reach the same exports, and the Rust host links them directly.
+                pre { "data-lang": "c", code { { HD_ALL_C } } }
                 pre { "data-lang": "jni", code { { HD_ALL } } }
                 pre { "data-lang": "ffm", code { { HD_ALL_FFM } } }
+                pre { "data-lang": "rust", code { { HD_ALL_RUST } } }
             }
         }
 

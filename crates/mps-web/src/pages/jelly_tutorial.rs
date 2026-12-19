@@ -427,6 +427,402 @@ public final class JellySceneFfm {
     }
 }"##;
 
+const JL_S6_C1_C: &str = r##"/* Complete scene, C surface: a jelly cube drops on a fixed floor and a glued
+   balloon rides it. build: cc jelly.c -I crates/mps-core/include -L target/release -lmps */
+#include <stdint.h>
+#include <stdio.h>
+
+#include "rigid_body.h"
+
+#define N 3
+#define PARTICLES (N * N * N)
+#define CELLS ((N - 1) * (N - 1) * (N - 1))
+
+static int failed(const char *what) {
+    fprintf(stderr, "%s: %s\n", what, last_error_message());
+    return 1;
+}
+
+int main(void) {
+    struct WorldHandle *world = world_create((struct Vec3){ 0.0, -9.81, 0.0 });
+    if (world == NULL) return failed("world");
+
+    /* A fixed half-space at y = 0: the floor the jelly lands on. */
+    RigidBodyHandleRaw floor = world_insert_rigid_body(world,
+            rigid_body_builder_build(rigid_body_builder_create(BodyStatus_Fixed)));
+    if (floor == 0) return failed("floor");
+    if (world_insert_collider_with_parent(world,
+            collider_builder_build(collider_builder_create_halfspace(
+                (struct Vec3){ 0.0, 1.0, 0.0 })), floor) == 0)
+        return failed("floor collider");
+
+    /* 27 particles on a 3 x 3 x 3 lattice: one ABI call builds the tetra mesh. */
+    const double spacing = 0.2;
+    struct Vec3 pos[PARTICLES];
+    for (int z = 0; z < N; z++)
+        for (int y = 0; y < N; y++)
+            for (int x = 0; x < N; x++)
+                pos[x + N * (y + N * z)] = (struct Vec3){
+                    x * spacing, 0.1 + y * spacing, z * spacing };
+
+    /* Six Kuhn tetrahedra per cell of the lattice. */
+    static const uint32_t kuhn[6][4] = {
+        { 0, 1, 3, 7 }, { 0, 1, 5, 7 }, { 0, 2, 3, 7 },
+        { 0, 2, 6, 7 }, { 0, 4, 5, 7 }, { 0, 4, 6, 7 },
+    };
+    uint32_t tets[6 * CELLS * 4];
+    uint32_t t = 0;
+    for (int z = 0; z < N - 1; z++)
+        for (int y = 0; y < N - 1; y++)
+            for (int x = 0; x < N - 1; x++) {
+                uint32_t base = x + N * (y + N * z), plane = N * N;
+                uint32_t corner[8] = { base, base + 1, base + N, base + N + 1,
+                                       base + plane, base + plane + 1,
+                                       base + plane + N, base + plane + N + 1 };
+                for (int c = 0; c < 6; c++)
+                    for (int k = 0; k < 4; k++)
+                        tets[t++] = corner[kuhn[c][k]];
+            }
+
+    uint32_t jelly = soft_body_build_tetra_mesh(world, (struct Vec3){ 0.0, -9.81, 0.0 },
+            pos, PARTICLES, tets, 6 * CELLS, 0.05, 1.0e-4, 8);
+    if (jelly == UINT32_MAX) return failed("tetra mesh");
+
+    /* The balloon: a closed octahedron, seven particles and eight cells. */
+    uint32_t balloon = soft_body_create(world, (struct Vec3){ 0.0, -9.81, 0.0 });
+    if (balloon == UINT32_MAX) return failed("balloon");
+    if (!soft_body_configure_solver(world, balloon, 1, 8, 1.0e-4)._0) return failed("balloon solver");
+
+    const double r = 0.5, height = 1.6, mass = 0.02;
+    static const struct Vec3 axis[7] = {
+        { 0.0, 0.0, 0.0 }, { 0.5, 0.0, 0.0 }, { -0.5, 0.0, 0.0 },
+        { 0.0, 0.5, 0.0 }, { 0.0, -0.5, 0.0 }, { 0.0, 0.0, 0.5 }, { 0.0, 0.0, -0.5 },
+    };
+    for (int a = 0; a < 7; a++)
+        if (soft_body_add_particle(world, balloon, axis[a].x, height + axis[a].y, axis[a].z,
+                                   mass, Bool_FALSE) == UINT32_MAX)
+            return failed("balloon particle");
+
+    static const uint32_t faces[8][3] = {
+        { 1, 3, 5 }, { 2, 3, 5 }, { 1, 4, 5 }, { 2, 4, 5 },
+        { 1, 3, 6 }, { 2, 3, 6 }, { 1, 4, 6 }, { 2, 4, 6 },
+    };
+    for (int f = 0; f < 8; f++) {
+        if (!soft_body_add_triangle(world, balloon,
+                faces[f][0], faces[f][1], faces[f][2])._0)
+            return failed("balloon face");
+        if (!soft_body_add_tetrahedron(world, balloon,
+                0, faces[f][0], faces[f][1], faces[f][2])._0)
+            return failed("balloon cell");
+    }
+    if (!soft_body_set_pressure(world, balloon, 1200.0)._0) return failed("balloon pressure");
+
+    /* One dynamic ball per free particle: that is what the floor pushes. */
+    if (!soft_body_enable_collision(world, jelly, 0.05, Bool_TRUE)._0)
+        return failed("jelly collision");
+    if (!soft_body_enable_collision(world, balloon, 0.03, Bool_TRUE)._0)
+        return failed("balloon collision");
+
+    /* Glue needs both sides, so both bodies opt in. */
+    if (!soft_body_set_damping(world, jelly, 0.02)._0) return failed("jelly damping");
+    if (!soft_body_set_cohesion(world, jelly, 0.15, 8.0, 0.5)._0) return failed("jelly glue");
+    if (!soft_body_set_cohesion(world, balloon, 0.15, 8.0, 0.5)._0)
+        return failed("balloon glue");
+
+    /* The solve belongs to the world: this is the only step there is. */
+    for (int frame = 0; frame < 240; frame++) world_step(world, 1.0 / 60.0);
+
+    printf("jelly: %.3f of %d tetrahedra\n", soft_body_total_volume(world, jelly), 6 * CELLS);
+    printf("balloon: %.3f of %d tetrahedra\n", soft_body_total_volume(world, balloon), 8);
+
+    world_destroy(world);
+    return 0;
+}"##;
+
+const JL_S6_C1_RUST: &str = r##"// The same jelly cube and balloon from a Rust host: the tetra lattice, the
+// pressure shell and the glue, over hand-declared C symbols.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Bool {
+    _0: u8,
+}
+
+const BOOL_TRUE: Bool = Bool { _0: 1 };
+const BOOL_FALSE: Bool = Bool { _0: 0 };
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Vec3 {
+    x: f64,
+    y: f64,
+    z: f64,
+}
+
+struct WorldHandle {
+    _private: [u8; 0],
+}
+struct RigidBodyBuilderHandle {
+    _private: [u8; 0],
+}
+struct RigidBodyMemHandle {
+    _private: [u8; 0],
+}
+struct ColliderBuilderHandle {
+    _private: [u8; 0],
+}
+struct ColliderMemHandle {
+    _private: [u8; 0],
+}
+
+const N: usize = 3;
+const PARTICLES: usize = N * N * N;
+const CELLS: usize = (N - 1) * (N - 1) * (N - 1);
+const FIXED: u32 = 1;                                  // BodyStatus_Fixed
+
+unsafe extern "C" {
+    fn world_create(gravity: Vec3) -> *mut WorldHandle;
+    fn world_destroy(world: *mut WorldHandle);
+    fn world_step(world: *mut WorldHandle, delta_seconds: f64);
+    fn last_error_message() -> *const core::ffi::c_char;
+
+    fn rigid_body_builder_create(status: u32) -> *mut RigidBodyBuilderHandle;
+    fn rigid_body_builder_build(builder: *mut RigidBodyBuilderHandle) -> *mut RigidBodyMemHandle;
+    fn world_insert_rigid_body(world: *mut WorldHandle, built: *mut RigidBodyMemHandle) -> u64;
+    fn collider_builder_create_halfspace(normal: Vec3) -> *mut ColliderBuilderHandle;
+    fn collider_builder_build(builder: *mut ColliderBuilderHandle) -> *mut ColliderMemHandle;
+    fn world_insert_collider_with_parent(world: *mut WorldHandle,
+                                         memory_handle: *mut ColliderMemHandle,
+                                         parent: u64) -> u64;
+
+    fn soft_body_build_tetra_mesh(world: *mut WorldHandle, gravity: Vec3,
+                                  particles: *const Vec3, particles_len: u32,
+                                  tets: *const u32, tets_len: u32,
+                                  particle_mass: f64, compliance: f64,
+                                  iterations: u32) -> u32;
+    fn soft_body_create(world: *mut WorldHandle, gravity: Vec3) -> u32;
+    fn soft_body_configure_solver(world: *mut WorldHandle, id: u32, solver_mode: u32,
+                                  iterations: u32, compliance: f64) -> Bool;
+    fn soft_body_add_particle(world: *mut WorldHandle, id: u32, x: f64, y: f64, z: f64,
+                              mass: f64, pinned: Bool) -> u32;
+    fn soft_body_add_triangle(world: *mut WorldHandle, id: u32, a: u32, b: u32, c: u32) -> Bool;
+    fn soft_body_add_tetrahedron(world: *mut WorldHandle, id: u32,
+                                 a: u32, b: u32, c: u32, d: u32) -> Bool;
+    fn soft_body_set_pressure(world: *mut WorldHandle, id: u32, pressure: f64) -> Bool;
+    fn soft_body_set_damping(world: *mut WorldHandle, id: u32, damping: f64) -> Bool;
+    fn soft_body_set_cohesion(world: *mut WorldHandle, id: u32, radius: f64,
+                              stiffness: f64, break_distance: f64) -> Bool;
+    fn soft_body_enable_collision(world: *mut WorldHandle, id: u32,
+                                  particle_radius: f64, enabled: Bool) -> Bool;
+    fn soft_body_total_volume(world: *const WorldHandle, id: u32) -> f64;
+}
+
+fn last_error() -> String {
+    unsafe {
+        let text = last_error_message();
+        if text.is_null() {
+            return String::from("no message");
+        }
+        core::ffi::CStr::from_ptr(text).to_string_lossy().into_owned()
+    }
+}
+
+fn main() {
+    unsafe {
+        let world = world_create(Vec3 { x: 0.0, y: -9.81, z: 0.0 });
+        if world.is_null() {
+            eprintln!("world: {}", last_error());
+            return;
+        }
+
+        // A fixed half-space at y = 0: the floor the jelly lands on.
+        let floor = world_insert_rigid_body(
+            world,
+            rigid_body_builder_build(rigid_body_builder_create(FIXED)),
+        );
+        if floor == 0 {
+            eprintln!("floor: {}", last_error());
+            world_destroy(world);
+            return;
+        }
+        let floor_collider = world_insert_collider_with_parent(
+            world,
+            collider_builder_build(collider_builder_create_halfspace(Vec3 {
+                x: 0.0,
+                y: 1.0,
+                z: 0.0,
+            })),
+            floor,
+        );
+        if floor_collider == 0 {
+            eprintln!("floor collider: {}", last_error());
+            world_destroy(world);
+            return;
+        }
+
+        // 27 particles on a 3 x 3 x 3 lattice: one ABI call builds the tetra mesh.
+        const SPACING: f64 = 0.2;
+        let mut pos = vec![Vec3 { x: 0.0, y: 0.0, z: 0.0 }; PARTICLES];
+        for z in 0..N {
+            for y in 0..N {
+                for x in 0..N {
+                    pos[x + N * (y + N * z)] = Vec3 {
+                        x: x as f64 * SPACING,
+                        y: 0.1 + y as f64 * SPACING,
+                        z: z as f64 * SPACING,
+                    };
+                }
+            }
+        }
+
+        // Six Kuhn tetrahedra per cell of the lattice.
+        let kuhn: [[usize; 4]; 6] = [
+            [0, 1, 3, 7],
+            [0, 1, 5, 7],
+            [0, 2, 3, 7],
+            [0, 2, 6, 7],
+            [0, 4, 5, 7],
+            [0, 4, 6, 7],
+        ];
+        let mut tets: Vec<u32> = Vec::with_capacity(6 * CELLS * 4);
+        for z in 0..N - 1 {
+            for y in 0..N - 1 {
+                for x in 0..N - 1 {
+                    let base = x + N * (y + N * z);
+                    let plane = N * N;
+                    let corner = [
+                        base,
+                        base + 1,
+                        base + N,
+                        base + N + 1,
+                        base + plane,
+                        base + plane + 1,
+                        base + plane + N,
+                        base + plane + N + 1,
+                    ];
+                    for cell in kuhn {
+                        for c in cell {
+                            tets.push(corner[c] as u32);
+                        }
+                    }
+                }
+            }
+        }
+
+        let jelly = soft_body_build_tetra_mesh(
+            world,
+            Vec3 { x: 0.0, y: -9.81, z: 0.0 },
+            pos.as_ptr(),
+            PARTICLES as u32,
+            tets.as_ptr(),
+            (6 * CELLS) as u32,
+            0.05,
+            1.0e-4,
+            8,
+        );
+        if jelly == u32::MAX {
+            eprintln!("tetra mesh: {}", last_error());
+            world_destroy(world);
+            return;
+        }
+
+        // The balloon: a closed octahedron, seven particles and eight cells.
+        let balloon = soft_body_create(world, Vec3 { x: 0.0, y: -9.81, z: 0.0 });
+        if balloon == u32::MAX {
+            eprintln!("balloon: {}", last_error());
+            world_destroy(world);
+            return;
+        }
+        if soft_body_configure_solver(world, balloon, 1, 8, 1.0e-4)._0 == 0 {
+            eprintln!("balloon solver: {}", last_error());
+            world_destroy(world);
+            return;
+        }
+
+        const R: f64 = 0.5;
+        const HEIGHT: f64 = 1.6;
+        const MASS: f64 = 0.02;
+        let axis = [
+            Vec3 { x: 0.0, y: 0.0, z: 0.0 },
+            Vec3 { x: R, y: 0.0, z: 0.0 },
+            Vec3 { x: -R, y: 0.0, z: 0.0 },
+            Vec3 { x: 0.0, y: R, z: 0.0 },
+            Vec3 { x: 0.0, y: -R, z: 0.0 },
+            Vec3 { x: 0.0, y: 0.0, z: R },
+            Vec3 { x: 0.0, y: 0.0, z: -R },
+        ];
+        for a in axis {
+            if soft_body_add_particle(world, balloon, a.x, HEIGHT + a.y, a.z,
+                                      MASS, BOOL_FALSE) == u32::MAX
+            {
+                eprintln!("balloon particle: {}", last_error());
+                world_destroy(world);
+                return;
+            }
+        }
+
+        let faces: [[u32; 3]; 8] = [
+            [1, 3, 5],
+            [2, 3, 5],
+            [1, 4, 5],
+            [2, 4, 5],
+            [1, 3, 6],
+            [2, 3, 6],
+            [1, 4, 6],
+            [2, 4, 6],
+        ];
+        for f in faces {
+            if soft_body_add_triangle(world, balloon, f[0], f[1], f[2])._0 == 0 {
+                eprintln!("balloon face: {}", last_error());
+                world_destroy(world);
+                return;
+            }
+            if soft_body_add_tetrahedron(world, balloon, 0, f[0], f[1], f[2])._0 == 0 {
+                eprintln!("balloon cell: {}", last_error());
+                world_destroy(world);
+                return;
+            }
+        }
+        if soft_body_set_pressure(world, balloon, 1200.0)._0 == 0 {
+            eprintln!("balloon pressure: {}", last_error());
+            world_destroy(world);
+            return;
+        }
+
+        // One dynamic ball per free particle: that is what the floor pushes.
+        if soft_body_enable_collision(world, jelly, 0.05, BOOL_TRUE)._0 == 0
+            || soft_body_enable_collision(world, balloon, 0.03, BOOL_TRUE)._0 == 0
+        {
+            eprintln!("collision: {}", last_error());
+            world_destroy(world);
+            return;
+        }
+
+        // Glue needs both sides, so both bodies opt in.
+        if soft_body_set_damping(world, jelly, 0.02)._0 == 0
+            || soft_body_set_cohesion(world, jelly, 0.15, 8.0, 0.5)._0 == 0
+            || soft_body_set_cohesion(world, balloon, 0.15, 8.0, 0.5)._0 == 0
+        {
+            eprintln!("glue: {}", last_error());
+            world_destroy(world);
+            return;
+        }
+
+        // The solve belongs to the world: this is the only step there is.
+        for _ in 0..240 {
+            world_step(world, 1.0 / 60.0);
+        }
+
+        println!("jelly: {:.3} of {} tetrahedra", soft_body_total_volume(world, jelly),
+                 6 * CELLS);
+        println!("balloon: {:.3} of 8 tetrahedra", soft_body_total_volume(world, balloon));
+
+        world_destroy(world);
+    }
+}
+// build: cargo build --release -p mps-jni
+//        rustc jelly.rs --edition 2024 -L target/release -lmps                    (Linux, macOS)
+//        rustc jelly.rs --edition 2024 -L target/release -C link-arg=mps.dll.lib  (Windows)"##;
+
 /// Volumetric soft bodies — a tetrahedral jelly cube and a pressure-inflated balloon.
 ///
 /// Prose lives in `i18n/locales/*.ftl` (`jl-*`); the code lives in the constants
@@ -536,10 +932,12 @@ pub fn JellyTutorial() -> Element {
         div { class: "section-divider",
             h2 { class: "section-heading", { t!("jl-s6-title") } }
             p { class: "p-lead", { t!("jl-s6-p1") } }
-            // No C frame: the complete program is the Java JNI surface itself.
+            // The same scene in four hosts: C, Java/JNI, Java/FFM and Rust.
             div { class: "code-lang-group",
+                pre { "data-lang": "c", code { { JL_S6_C1_C } } }
                 pre { "data-lang": "jni", code { { JL_S6_C1 } } }
                 pre { "data-lang": "ffm", code { { JL_S6_C1_FFM } } }
+                pre { "data-lang": "rust", code { { JL_S6_C1_RUST } } }
             }
             p { class: "p-muted", { t!("jl-s6-p2") } }
             p { class: "p-muted", { t!("jl-s6-p3") } }

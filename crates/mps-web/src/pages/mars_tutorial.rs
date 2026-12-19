@@ -350,6 +350,203 @@ public final class MarsFfm {
     }
 }"##;
 
+const MA_TRANSFER_RUST: &str = r##"// transfer.rs -- the same transfer as a Rust host: cosmos.h is the only
+// contract, so the opaque handles, the by-value Vec3 and every entry are
+// declared here. The shared arena is written through the same byte offsets.
+use std::f64::consts::PI;
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct Vec3 {
+    x: f64,
+    y: f64,
+    z: f64,
+}
+
+#[repr(C)]
+struct CosmosWorld {
+    _private: [u8; 0],
+}
+
+#[repr(C)]
+struct CosmosRigidBodyBuilder {
+    _private: [u8; 0],
+}
+
+unsafe extern "C" {
+    fn cosmos_world_create(
+        dt: f64,
+        solver_iterations: u32,
+        ccd_substeps: u32,
+        orbit_integration: u32,
+        verlet_substeps: u32,
+        n_body_softening_sq: f64,
+    ) -> *mut CosmosWorld;
+    fn cosmos_world_set_central_body(world: *mut CosmosWorld, id: i32) -> u8;
+    fn cosmos_world_add_celestial(
+        world: *mut CosmosWorld,
+        celestial_id: i32,
+        max_sh_degree: u32,
+    ) -> i32;
+    fn cosmos_satellite_builder(
+        mass: f64,
+        px: f64,
+        py: f64,
+        pz: f64,
+        vx: f64,
+        vy: f64,
+        vz: f64,
+        radius: f64,
+    ) -> *mut CosmosRigidBodyBuilder;
+    fn cosmos_world_insert_body(
+        world: *mut CosmosWorld,
+        builder: *mut CosmosRigidBodyBuilder,
+    ) -> u64;
+    fn cosmos_world_create_shared_arena(
+        world: *mut CosmosWorld,
+        max_bodies: u32,
+        max_commands: u32,
+        out_address: *mut u64,
+        out_size: *mut u64,
+    ) -> i32;
+    fn cosmos_hohmann_departure_velocity(
+        mu: f64,
+        radius1: f64,
+        radius2: f64,
+        velocity: Vec3,
+        out: *mut Vec3,
+    ) -> u32;
+    fn cosmos_world_step(world: *mut CosmosWorld, dt: f64) -> i32;
+    fn cosmos_world_get_shared_arena_rejected_commands(world: *const CosmosWorld) -> u32;
+    fn cosmos_body_translation_out(
+        world: *const CosmosWorld,
+        body: u64,
+        out: *mut Vec3,
+    ) -> i32;
+    fn cosmos_body_linvel_out(world: *const CosmosWorld, body: u64, out: *mut Vec3) -> i32;
+    fn cosmos_world_destroy(world: *mut CosmosWorld);
+}
+
+const MU_SUN: f64 = 1.3271244004193938e20; // SUN_GM, m^3/s^2
+const AU: f64 = 1.495978707e11; // exact AU, m
+const A_EARTH: f64 = 1.00000261; // Earth mean semi-major axis, AU
+const A_MARS: f64 = 1.52371034; // Mars mean semi-major axis, AU
+const MASS: f64 = 5000.0; // kg at departure
+const DT: f64 = 10.0; // s, the hard step cap
+
+// Command protocol v3 slot layout: the offsets are the arena header's, not the
+// program's choice. Type 4 = ApplyImpulse, arguments in N s at the centre of
+// mass; the body index is the arena index, not the packed handle.
+unsafe fn write_impulse(a: *mut u8, body_index: u32, jx: f64, jy: f64, jz: f64) {
+    unsafe {
+        let ring = a.add(96).cast::<u64>().read_unaligned(); // cmd_ring_offset
+        let stride = a.add(56).cast::<u32>().read_unaligned(); // cmd_slot_stride
+        let cap = a.add(28).cast::<u32>().read_unaligned(); // max_commands
+        let n = a.add(44).cast::<u32>().read_unaligned(); // cmd_write = pending commands
+        let slot = a.add(ring as usize + (n % cap) as usize * stride as usize);
+        slot.cast::<u32>().write_unaligned(4); // ApplyImpulse
+        slot.add(4).cast::<u32>().write_unaligned(body_index);
+        slot.add(8).cast::<f64>().write_unaligned(jx);
+        slot.add(16).cast::<f64>().write_unaligned(jy);
+        slot.add(24).cast::<f64>().write_unaligned(jz);
+        a.add(44).cast::<u32>().write_unaligned(n + 1); // commit: the next step drains it
+    }
+}
+
+fn main() {
+    unsafe {
+        let r1 = AU * A_EARTH; // 1.49598261e11 m
+        let r2 = AU * A_MARS; // 2.27943822e11 m
+        let v_c1 = (MU_SUN / r1).sqrt(); // 29 784.65 m/s
+        let v_c2 = (MU_SUN / r2).sqrt(); // 24 129.14 m/s
+        let a_t = 0.5 * (r1 + r2); // 1.88771042e11 m
+
+        // dt, solver iterations, ccd substeps, 2 = Yoshida4, verlet substeps, softening
+        let world = cosmos_world_create(DT, 8, 0, 2, 1, 0.0);
+        assert!(!world.is_null(), "world creation failed");
+
+        // Heliocentric world: the Sun is the only source. Earth and Mars are not
+        // registered, because a celestial source sits at the world origin.
+        assert_ne!(cosmos_world_set_central_body(world, 0), 0); // the Sun, diagnostics
+        assert!(cosmos_world_add_celestial(world, 0, 0) >= 0); // degree 0 = point mass
+
+        // Earth's mean orbit, circular speed, prograde in the xy plane.
+        let ship = cosmos_world_insert_body(
+            world,
+            cosmos_satellite_builder(MASS, r1, 0.0, 0.0, 0.0, v_c1, 0.0, 10.0),
+        );
+        assert_ne!(ship, 0, "insert failed");
+
+        let mut base = 0u64;
+        let mut size = 0u64;
+        assert_eq!(
+            cosmos_world_create_shared_arena(world, 4, 64, &mut base, &mut size),
+            1
+        );
+        let a = base as *mut u8;
+
+        // Mandatory handshake: flags bits 16..32 must declare command protocol 3.
+        let flags = a.add(12).cast::<u32>().read_unaligned();
+        a.add(12)
+            .cast::<u32>()
+            .write_unaligned((flags & 0xFFFF) | (3u32 << 16));
+
+        // ---- departure: the library's own Hohmann exit gives the post-burn speed
+        let v0 = Vec3 {
+            x: 0.0,
+            y: v_c1,
+            z: 0.0,
+        };
+        let mut departure = Vec3::default();
+        assert_eq!(
+            cosmos_hohmann_departure_velocity(MU_SUN, r1, r2, v0, &mut departure),
+            0
+        );
+
+        let dv1 = departure.y - v0.y; // 2 944.80 m/s
+        let tof = PI * (a_t * a_t * a_t / MU_SUN).sqrt(); // 22 366 452.89 s
+        println!(
+            "dv1 {dv1:.2} m/s, impulse {:.0} N s, tof {tof:.2} s ({:.2} d)",
+            MASS * dv1,
+            tof / 86400.0
+        );
+
+        // The burn is an impulse: the arena consumes N s, not m/s.
+        write_impulse(
+            a,
+            0,
+            MASS * (departure.x - v0.x),
+            MASS * (departure.y - v0.y),
+            MASS * (departure.z - v0.z),
+        );
+        assert!(cosmos_world_step(world, DT) >= 0);
+        assert_eq!(cosmos_world_get_shared_arena_rejected_commands(world), 0);
+
+        // ---- coast half a transfer ellipse: 2 236 645 steps of 10 s ----------
+        let steps = (tof / DT + 0.5) as u64;
+        for i in 0..steps {
+            assert!(cosmos_world_step(world, DT) >= 0, "step rejected at {i}");
+        }
+
+        // ---- read the arrival radius back ------------------------------------
+        let mut p = Vec3::default();
+        let mut v = Vec3::default();
+        assert_eq!(cosmos_body_translation_out(world, ship, &mut p), 1);
+        assert_eq!(cosmos_body_linvel_out(world, ship, &mut v), 1);
+
+        let r = (p.x * p.x + p.y * p.y + p.z * p.z).sqrt();
+        let speed = (v.x * v.x + v.y * v.y + v.z * v.z).sqrt();
+        let v_a = (MU_SUN * (2.0 / r2 - 1.0 / a_t)).sqrt();
+        println!("arrival r {r:.9e} m, r / r2 {:.6}", r / r2);
+        println!(
+            "arrival speed {speed:.2} m/s, circularisation dv2 {:.2} m/s",
+            v_c2 - v_a
+        );
+
+        cosmos_world_destroy(world);
+    }
+}"##;
+
 /// Earth to Mars - a complete Hohmann transfer with the synodic window.
 ///
 /// Prose lives in `i18n/locales/*.ftl` (`ma-*`); the code lives in the
@@ -468,9 +665,9 @@ pub fn MarsTutorial() -> Element {
                 p { class: "p-muted", { t!("ma-s4-p2") } }
                 div { class: "code-lang-group",
                     pre { "data-lang": "c", code { { MA_TRANSFER_C } } }
-                    // No jni frame: cosmos_hohmann_departure_velocity and
-                    // cosmos_world_get_shared_arena_rejected_commands have no MPSNative entry.
+                    // No jni frame: cosmos_hohmann_departure_velocity and cosmos_world_get_shared_arena_rejected_commands have no MPSNative entry.
                     pre { "data-lang": "ffm", code { { MA_TRANSFER_FFM } } }
+                    pre { "data-lang": "rust", code { { MA_TRANSFER_RUST } } }
                 }
                 p { class: "p-muted", { t!("ma-s4-p3") } }
                 p { class: "p-muted", { t!("ma-s4-p4") } }

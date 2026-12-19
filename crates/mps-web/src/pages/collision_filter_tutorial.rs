@@ -487,6 +487,389 @@ public final class FiltersFfm {
     }
 }"##;
 
+const FLT_SCENE_RUST: &str = r##"// The filtering scene from a Rust host. Groups and query filters are structs
+// passed by value, so their layouts are declared here, not guessed.
+use core::ffi::c_char;
+
+const TEAM_A: u32 = 0x1; // the player and its bullets
+const TEAM_B: u32 = 0x2; // teammates
+const WORLD: u32 = 0x4; // level geometry and props
+const GATE: u32 = 0x8; // trigger volumes
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Bool {
+    _0: u8,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Vec3 {
+    x: f64,
+    y: f64,
+    z: f64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct InteractionGroupsDesc {
+    memberships: u32,
+    filter: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct ShapeDesc {
+    shape_type: u32,
+    a: f64,
+    b: f64,
+    c: f64,
+    d: f64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Sphere {
+    center: Vec3,
+    radius: f64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct QueryFilterDesc {
+    flags: u32,
+    groups: InteractionGroupsDesc,
+    use_groups: Bool,
+    exclude_collider: u64,
+    use_exclude_collider: Bool,
+    exclude_rigid_body: u64,
+    use_exclude_rigid_body: Bool,
+}
+
+struct WorldHandle {
+    _private: [u8; 0],
+}
+struct RigidBodyBuilderHandle {
+    _private: [u8; 0],
+}
+struct RigidBodyMemHandle {
+    _private: [u8; 0],
+}
+struct ColliderBuilderHandle {
+    _private: [u8; 0],
+}
+struct ColliderMemHandle {
+    _private: [u8; 0],
+}
+
+unsafe extern "C" {
+    fn world_create(gravity: Vec3) -> *mut WorldHandle;
+    fn world_destroy(world: *mut WorldHandle);
+    fn world_step(world: *mut WorldHandle, delta_seconds: f64);
+    fn last_error_code() -> u32;
+    fn last_error_message() -> *const c_char;
+
+    fn collider_builder_create_ex(shape_desc: ShapeDesc) -> *mut ColliderBuilderHandle;
+    fn collider_builder_create_sphere(sphere: Sphere) -> *mut ColliderBuilderHandle;
+    fn collider_builder_set_collision_groups(
+        builder: *mut ColliderBuilderHandle,
+        groups: InteractionGroupsDesc,
+    );
+    fn collider_builder_set_sensor(builder: *mut ColliderBuilderHandle, sensor: Bool);
+    fn collider_builder_build(builder: *mut ColliderBuilderHandle) -> *mut ColliderMemHandle;
+    fn world_insert_collider(
+        world: *mut WorldHandle,
+        memory_handle: *mut ColliderMemHandle,
+    ) -> u64;
+    fn world_insert_collider_with_parent(
+        world: *mut WorldHandle,
+        memory_handle: *mut ColliderMemHandle,
+        parent: u64,
+    ) -> u64;
+    fn world_set_collision_enabled(
+        world: *mut WorldHandle,
+        collider1: u64,
+        collider2: u64,
+        enabled: Bool,
+    );
+
+    fn rigid_body_builder_create(status: u32) -> *mut RigidBodyBuilderHandle;
+    fn rigid_body_builder_set_translation(
+        builder: *mut RigidBodyBuilderHandle,
+        translation: Vec3,
+    );
+    fn rigid_body_builder_set_linvel(builder: *mut RigidBodyBuilderHandle, linvel: Vec3);
+    fn rigid_body_builder_build(builder: *mut RigidBodyBuilderHandle) -> *mut RigidBodyMemHandle;
+    fn world_insert_rigid_body(world: *mut WorldHandle, built: *mut RigidBodyMemHandle) -> u64;
+
+    fn rigid_body_get_translation_out(
+        world: *const WorldHandle,
+        handle: u64,
+        out_translation: *mut Vec3,
+    );
+    fn query_intersect_sphere(
+        world: *const WorldHandle,
+        sphere: Sphere,
+        filter: QueryFilterDesc,
+        out_handles: *mut u64,
+        capacity: u32,
+    ) -> u32;
+}
+
+fn groups(memberships: u32, filter: u32) -> InteractionGroupsDesc {
+    InteractionGroupsDesc {
+        memberships,
+        filter,
+    }
+}
+
+fn zero_filter() -> QueryFilterDesc {
+    QueryFilterDesc {
+        flags: 0,
+        groups: groups(0, 0),
+        use_groups: Bool { _0: 0 },
+        exclude_collider: 0,
+        use_exclude_collider: Bool { _0: 0 },
+        exclude_rigid_body: 0,
+        use_exclude_rigid_body: Bool { _0: 0 },
+    }
+}
+
+unsafe fn falling_body(
+    world: *mut WorldHandle,
+    x: f64,
+    y: f64,
+    z: f64,
+    vx: f64,
+    vy: f64,
+    vz: f64,
+) -> u64 {
+    let b = rigid_body_builder_create(0); // BodyStatus_Dynamic
+    rigid_body_builder_set_translation(b, Vec3 { x, y, z });
+    rigid_body_builder_set_linvel(b, Vec3 { x: vx, y: vy, z: vz });
+    world_insert_rigid_body(world, rigid_body_builder_build(b))
+}
+
+unsafe fn ball_on(
+    world: *mut WorldHandle,
+    radius: f64,
+    mask: InteractionGroupsDesc,
+    body: u64,
+) -> u64 {
+    let b = collider_builder_create_sphere(Sphere {
+        center: Vec3 {
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+        },
+        radius,
+    });
+    collider_builder_set_collision_groups(b, mask);
+    let built = collider_builder_build(b);
+    if body == 0 {
+        world_insert_collider(world, built)
+    } else {
+        world_insert_collider_with_parent(world, built, body)
+    }
+}
+
+fn main() {
+    unsafe {
+        let world = world_create(Vec3 {
+            x: 0.0,
+            y: -9.81,
+            z: 0.0,
+        });
+        if world.is_null() {
+            let why = core::ffi::CStr::from_ptr(last_error_message());
+            eprintln!("world: {}", why.to_string_lossy());
+            return;
+        }
+
+        // The world: one static cuboid whose top face is y = 0.1.
+        let floor_builder = collider_builder_create_ex(ShapeDesc {
+            shape_type: 1, // ShapeType_Cuboid
+            a: 20.0,
+            b: 0.1,
+            c: 20.0,
+            d: 0.0,
+        });
+        collider_builder_set_collision_groups(
+            floor_builder,
+            groups(WORLD, TEAM_A | TEAM_B | WORLD),
+        );
+        world_insert_collider(world, collider_builder_build(floor_builder));
+
+        // Player: falls onto the world.
+        let player = falling_body(world, 3.0, 1.0, 0.0, 0.0, 0.0, 0.0);
+        ball_on(
+            world,
+            0.5,
+            groups(TEAM_A, WORLD | TEAM_B | GATE),
+            player,
+        );
+
+        // Sensor: the player spawns inside it. Its masks admit the player, so
+        // only the sensor flag keeps it from pushing; it still reports overlaps.
+        let gate_builder = collider_builder_create_sphere(Sphere {
+            center: Vec3 {
+                x: 3.0,
+                y: 1.0,
+                z: 0.0,
+            },
+            radius: 1.5,
+        });
+        collider_builder_set_sensor(gate_builder, Bool { _0: 1 });
+        collider_builder_set_collision_groups(gate_builder, groups(GATE, TEAM_A));
+        let gate = world_insert_collider(world, collider_builder_build(gate_builder));
+
+        // Teammate: TEAM_B, standing in the bullet's path.
+        let mate = falling_body(world, 0.0, 1.0, 4.0, 0.0, 0.0, 0.0);
+        ball_on(world, 0.5, groups(TEAM_B, WORLD | TEAM_A), mate);
+
+        // Bullet: TEAM_A, admitting only the world. It and the teammate share
+        // no admitted bit in either direction, so it passes through the mate.
+        let bullet = falling_body(world, 0.0, 1.0, 8.0, 0.0, 0.0, -20.0);
+        ball_on(world, 0.05, groups(TEAM_A, WORLD), bullet);
+
+        // Two props whose masks do admit each other.
+        let prop_a = falling_body(world, -6.0, 5.0, 0.0, 0.0, 0.0, 0.0);
+        let prop_a_collider = ball_on(world, 0.5, groups(WORLD, WORLD), prop_a);
+
+        let prop_b_builder = collider_builder_create_sphere(Sphere {
+            center: Vec3 {
+                x: -6.0,
+                y: 2.0,
+                z: 0.0,
+            },
+            radius: 0.5,
+        });
+        collider_builder_set_collision_groups(prop_b_builder, groups(WORLD, WORLD));
+        let prop_b_collider = world_insert_collider(world, collider_builder_build(prop_b_builder));
+
+        // The explicit exclusion: prop A drops through prop B onto the world.
+        world_set_collision_enabled(world, prop_a_collider, prop_b_collider, Bool { _0: 0 });
+
+        for _ in 0..120 {
+            world_step(world, 1.0 / 60.0);
+        }
+
+        let (mut p, mut mate_p, mut bullet_p, mut prop_p) = (
+            Vec3 {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            },
+            Vec3 {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            },
+            Vec3 {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            },
+            Vec3 {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            },
+        );
+        rigid_body_get_translation_out(world, player, &mut p);
+        rigid_body_get_translation_out(world, mate, &mut mate_p);
+        rigid_body_get_translation_out(world, bullet, &mut bullet_p);
+        rigid_body_get_translation_out(world, prop_a, &mut prop_p);
+        println!(
+            "player y {:.3}  teammate x {:.3}  bullet z {:.3}  prop y {:.3}",
+            p.y, mate_p.x, bullet_p.z, prop_p.y
+        );
+
+        // A probe centred on the sensor: three hits, then two after each removal.
+        let probe = Sphere {
+            center: Vec3 {
+                x: 3.0,
+                y: 1.0,
+                z: 0.0,
+            },
+            radius: 2.0,
+        };
+        let mut hits = [0u64; 8];
+
+        let all = query_intersect_sphere(world, probe, zero_filter(), hits.as_mut_ptr(), 8);
+        let no_sensor = query_intersect_sphere(
+            world,
+            probe,
+            QueryFilterDesc {
+                flags: 8, // drop sensors
+                ..zero_filter()
+            },
+            hits.as_mut_ptr(),
+            8,
+        );
+        let no_body = query_intersect_sphere(
+            world,
+            probe,
+            QueryFilterDesc {
+                exclude_rigid_body: player,
+                use_exclude_rigid_body: Bool { _0: 1 },
+                ..zero_filter()
+            },
+            hits.as_mut_ptr(),
+            8,
+        );
+        let no_collider = query_intersect_sphere(
+            world,
+            probe,
+            QueryFilterDesc {
+                exclude_collider: gate,
+                use_exclude_collider: Bool { _0: 1 },
+                ..zero_filter()
+            },
+            hits.as_mut_ptr(),
+            8,
+        );
+
+        println!(
+            "probe: all {}, no sensors {}, no player body {}, no sensor collider {}",
+            all, no_sensor, no_body, no_collider
+        );
+
+        // The disabled pair is still two hits: exclusion here is per call.
+        let prop_probe = Sphere {
+            center: Vec3 {
+                x: -6.0,
+                y: 2.0,
+                z: 0.0,
+            },
+            radius: 2.0,
+        };
+        let props_all =
+            query_intersect_sphere(world, prop_probe, zero_filter(), hits.as_mut_ptr(), 8);
+        let props_one_less = query_intersect_sphere(
+            world,
+            prop_probe,
+            QueryFilterDesc {
+                exclude_collider: prop_b_collider,
+                use_exclude_collider: Bool { _0: 1 },
+                ..zero_filter()
+            },
+            hits.as_mut_ptr(),
+            8,
+        );
+
+        println!(
+            "props: with the disabled pair {}, after excluding prop B {}",
+            props_all, props_one_less
+        );
+
+        println!("last error {}", last_error_code());
+        world_destroy(world);
+    }
+}
+// build: cargo build --release -p mps-jni
+//        rustc filters.rs --edition 2024 -L target/release -lmps"##;
+
 /// Collision filtering and layers — one scene with teams, a query-only sensor,
 /// a pair switched off by hand and a query filter that subtracts a collider or
 /// a rigid body.
@@ -655,10 +1038,12 @@ pub fn CollisionFilterTutorial() -> Element {
             p { class: "p-muted", { t!("flt-s5-groups") } }
             p { class: "p-muted", { t!("flt-s5-what") } }
 
-            // No JNI surface: mps-jni exports no world_set_collision_enabled.
+            // jni omitted: mps-jni exports no world_set_collision_enabled, so the
+            // explicit pair switch this scene teaches has no Java binding.
             div { class: "code-lang-group",
                 pre { "data-lang": "c", code { { FLT_SCENE_C } } }
                 pre { "data-lang": "ffm", code { { FLT_SCENE_FFM } } }
+                pre { "data-lang": "rust", code { { FLT_SCENE_RUST } } }
             }
         }
 

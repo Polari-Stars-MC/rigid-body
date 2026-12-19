@@ -180,6 +180,128 @@ public final class CharacterFfm {
     }
 }"##;
 
+const EX_S7_C2_RUST: &str = r##"// The character controller from a Rust host: ShapeDesc and the movement record
+// are plain repr(C) types, so both cross the boundary by value unchanged.
+use std::ffi::{c_char, CStr};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Vec3 { x: f64, y: f64, z: f64 }
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Bool { _0: u8 }
+
+const TRUE: Bool = Bool { _0: 1 };
+const FALSE: Bool = Bool { _0: 0 };
+
+// struct ShapeDesc: u32 shape_type, four bytes of padding, then a..d.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct ShapeDesc { shape_type: u32, a: f64, b: f64, c: f64, d: f64 }
+
+// struct EffectiveCharacterMovement: Vec3, grounded, sliding, six bytes of padding.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct EffectiveCharacterMovement {
+    translation: Vec3,
+    grounded: Bool,
+    is_sliding_down_slope: Bool,
+}
+
+#[repr(C)]
+struct WorldHandle { _private: [u8; 0] }
+
+unsafe extern "C" {
+    fn world_create(gravity: Vec3) -> *mut WorldHandle;
+    fn world_destroy(world: *mut WorldHandle);
+    fn character_body_create(world: *mut WorldHandle, shape: ShapeDesc, translation: Vec3) -> u32;
+    fn character_body_set_autostep(
+        world: *mut WorldHandle,
+        id: u32,
+        enabled: Bool,
+        max_height: f64,
+        min_width: f64,
+        include_dynamic_bodies: Bool,
+    ) -> Bool;
+    fn character_body_set_snap_to_ground(
+        world: *mut WorldHandle,
+        id: u32,
+        enabled: Bool,
+        distance: f64,
+    ) -> Bool;
+    fn character_body_set_slope_angles(
+        world: *mut WorldHandle,
+        id: u32,
+        max_climb_angle: f64,
+        min_slide_angle: f64,
+    ) -> Bool;
+    fn character_body_set_slide(world: *mut WorldHandle, id: u32, slide: Bool) -> Bool;
+    fn character_body_move(
+        world: *mut WorldHandle,
+        id: u32,
+        desired: Vec3,
+        dt: f64,
+    ) -> EffectiveCharacterMovement;
+    fn last_error_message() -> *const c_char;
+}
+
+fn main() {
+    unsafe {
+        let world = world_create(Vec3 { x: 0.0, y: -9.81, z: 0.0 });
+        if world.is_null() {
+            eprintln!("world: {}", last_message());
+            return;
+        }
+
+        // CapsuleY: a 1.8 m character, 0.9 m half height and 0.35 m radius.
+        let capsule = ShapeDesc { shape_type: 2, a: 0.9, b: 0.35, c: 0.0, d: 0.0 };
+        let cid = character_body_create(world, capsule, Vec3 { x: 0.0, y: 1.0, z: 0.0 });
+        if cid == u32::MAX {
+            eprintln!("character: {}", last_message());
+            world_destroy(world);
+            return;
+        }
+
+        character_body_set_autostep(world, cid, TRUE, 0.35, 0.2, FALSE);
+        character_body_set_snap_to_ground(world, cid, TRUE, 0.5);
+        character_body_set_slope_angles(
+            world,
+            cid,
+            50.0_f64.to_radians(),                             // max climb
+            40.0_f64.to_radians(),                             // min slide
+        );
+        character_body_set_slide(world, cid, TRUE);
+
+        let mut mv = character_body_move(world, cid, Vec3 { x: 0.1, y: 0.0, z: 0.0 }, 1.0 / 60.0);
+        if mv.grounded._0 != 0 {                               // jump only while on the ground
+            mv = character_body_move(world, cid, Vec3 { x: 0.0, y: 0.45, z: 0.0 }, 1.0 / 60.0);
+        }
+
+        println!(
+            "character {cid} at {:.3} {:.3} {:.3} (grounded {}, sliding {})",
+            mv.translation.x,
+            mv.translation.y,
+            mv.translation.z,
+            mv.grounded._0,
+            mv.is_sliding_down_slope._0
+        );
+
+        world_destroy(world);
+    }
+}
+
+// The slot is borrowed and the next FFI call invalidates it, so copy it out now.
+fn last_message() -> String {
+    unsafe {
+        let text = last_error_message();
+        if text.is_null() {
+            return String::new();
+        }
+        CStr::from_ptr(text).to_string_lossy().into_owned()
+    }
+}"##;
+
 /// Queries and characters — a focused tutorial split out of the old examples chapter.
 pub fn QueryCharacterTutorial() -> Element {
     rsx! {
@@ -210,6 +332,7 @@ pub fn QueryCharacterTutorial() -> Element {
                     pre { "data-lang": "c", code { { EX_S7_C2_C } } }
                     pre { "data-lang": "jni", code { { EX_S7_C2 } } }
                     pre { "data-lang": "ffm", code { { EX_S7_C2_FFM } } }
+                    pre { "data-lang": "rust", code { { EX_S7_C2_RUST } } }
                 }
                 p { class: "p-muted", { t!("ex-s7-p3") } }
             }

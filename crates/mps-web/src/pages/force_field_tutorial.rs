@@ -609,6 +609,293 @@ public final class ForceFieldFfm {
     }
 }"##;
 
+const FF_MAIN_RUST: &str = r##"// forcefield.rs -- three worlds, one law each, as a Rust host: rigid_body.h is
+// the only contract, so the five structs and every entry are declared here.
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct Bool {
+    _0: u8,
+}
+
+const TRUE: Bool = Bool { _0: 1 };
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct Vec3 {
+    x: f64,
+    y: f64,
+    z: f64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct ShapeDesc {
+    shape_type: u32, // 4 bytes of padding before the first double
+    a: f64,
+    b: f64,
+    c: f64,
+    d: f64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct Sphere {
+    center: Vec3,
+    radius: f64,
+}
+
+// Five one-byte flags, each padded into its own eight-byte slot, and 21 doubles.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct ExternalForceLaw {
+    buoyancy_enabled: Bool,
+    fluid_density: f64,
+    displaced_volume: f64,
+    buoyancy_gravity: Vec3,
+    electromagnetic_enabled: Bool,
+    charge: f64,
+    electric_field: Vec3,
+    magnetic_field: Vec3,
+    elastic_enabled: Bool,
+    spring_anchor: Vec3,
+    spring_stiffness: f64,
+    spring_damping: f64,
+    gravity_enabled: Bool,
+    gravity_source: Vec3,
+    gravitational_parameter: f64,
+    enabled: Bool,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct NewtonGravityLaw {
+    gravitational_constant: f64,
+    min_distance: f64,
+    max_distance: f64, // 0 = no cut-off
+    enabled: Bool,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct CustomPhysicsReport {
+    body_count: u32,
+    drag_body_count: u32,
+    external_force_body_count: u32,
+    total_drag_force: Vec3,
+    total_external_force: Vec3,
+    max_reynolds_number: f64,
+}
+
+#[repr(C)]
+struct WorldHandle {
+    _private: [u8; 0],
+}
+
+#[repr(C)]
+struct RigidBodyBuilderHandle {
+    _private: [u8; 0],
+}
+
+#[repr(C)]
+struct RigidBodyMemHandle {
+    _private: [u8; 0],
+}
+
+#[repr(C)]
+struct ColliderBuilderHandle {
+    _private: [u8; 0],
+}
+
+#[repr(C)]
+struct ColliderMemHandle {
+    _private: [u8; 0],
+}
+
+unsafe extern "C" {
+    fn world_create(gravity: Vec3) -> *mut WorldHandle;
+    fn world_destroy(world: *mut WorldHandle);
+    fn world_step(world: *mut WorldHandle, delta_seconds: f64);
+    fn rigid_body_builder_create(status: u32) -> *mut RigidBodyBuilderHandle;
+    fn rigid_body_builder_set_translation(builder: *mut RigidBodyBuilderHandle, translation: Vec3);
+    fn rigid_body_builder_build(
+        builder: *mut RigidBodyBuilderHandle,
+    ) -> *mut RigidBodyMemHandle;
+    fn world_insert_rigid_body(
+        world: *mut WorldHandle,
+        memory_handle: *mut RigidBodyMemHandle,
+    ) -> u64;
+    fn collider_builder_create_ex(shape_desc: ShapeDesc) -> *mut ColliderBuilderHandle;
+    fn collider_builder_create_sphere(sphere: Sphere) -> *mut ColliderBuilderHandle;
+    fn collider_builder_set_density(builder: *mut ColliderBuilderHandle, density: f64);
+    fn collider_builder_build(
+        builder: *mut ColliderBuilderHandle,
+    ) -> *mut ColliderMemHandle;
+    fn world_insert_collider_with_parent(
+        world: *mut WorldHandle,
+        memory_handle: *mut ColliderMemHandle,
+        parent: u64,
+    ) -> u64;
+    fn world_set_external_force_law(world: *mut WorldHandle, law: ExternalForceLaw) -> Bool;
+    fn world_set_newton_gravity_law(world: *mut WorldHandle, law: NewtonGravityLaw) -> Bool;
+    fn world_get_custom_physics_report(
+        world: *const WorldHandle,
+        out_report: *mut CustomPhysicsReport,
+    ) -> Bool;
+    fn rigid_body_set_linvel(
+        world: *mut WorldHandle,
+        handle: u64,
+        linvel: Vec3,
+        wake_up: Bool,
+    ) -> Bool;
+    fn rigid_body_get_translation_out(
+        world: *const WorldHandle,
+        handle: u64,
+        out_translation: *mut Vec3,
+    );
+    fn rigid_body_get_linvel_out(world: *const WorldHandle, handle: u64, out_linvel: *mut Vec3);
+    fn last_error_code() -> u32;
+}
+
+fn v3(x: f64, y: f64, z: f64) -> Vec3 {
+    Vec3 { x, y, z }
+}
+
+fn add_body(world: *mut WorldHandle, at: Vec3) -> u64 {
+    unsafe {
+        let b = rigid_body_builder_create(0); // BodyStatus_Dynamic
+        rigid_body_builder_set_translation(b, at);
+        world_insert_rigid_body(world, rigid_body_builder_build(b))
+    }
+}
+
+fn add_box(world: *mut WorldHandle, at: Vec3, half: f64, density: f64) -> u64 {
+    unsafe {
+        let body = add_body(world, at);
+        let c = collider_builder_create_ex(ShapeDesc {
+            shape_type: 1, // ShapeType_Cuboid
+            a: half,
+            b: half,
+            c: half,
+            d: 0.0,
+        });
+        collider_builder_set_density(c, density);
+        world_insert_collider_with_parent(world, collider_builder_build(c), body);
+        body
+    }
+}
+
+fn add_ball(world: *mut WorldHandle, at: Vec3, radius: f64, density: f64) -> u64 {
+    unsafe {
+        let body = add_body(world, at);
+        let c = collider_builder_create_sphere(Sphere {
+            center: v3(0.0, 0.0, 0.0),
+            radius,
+        });
+        collider_builder_set_density(c, density);
+        world_insert_collider_with_parent(world, collider_builder_build(c), body);
+        body
+    }
+}
+
+fn position(world: *const WorldHandle, body: u64) -> Vec3 {
+    unsafe {
+        let mut p = Vec3::default();
+        rigid_body_get_translation_out(world, body, &mut p);
+        p
+    }
+}
+
+fn print_report(label: &str, world: *const WorldHandle) {
+    unsafe {
+        let mut r = CustomPhysicsReport::default();
+        if world_get_custom_physics_report(world, &mut r)._0 == 0 {
+            println!("{label}: report refused, error {}", last_error_code());
+            return;
+        }
+        println!(
+            "{label}: bodies {}, force bodies {}, total force ({:.1}, {:.1}, {:.1}) N",
+            r.body_count,
+            r.external_force_body_count,
+            r.total_external_force.x,
+            r.total_external_force.y,
+            r.total_external_force.z
+        );
+    }
+}
+
+fn main() {
+    unsafe {
+        // Scene 1: buoyancy. Density and displaced volume are world data.
+        let water = world_create(v3(0.0, -9.81, 0.0));
+        let crate_body = add_box(water, v3(0.0, 2.0, 0.0), 0.5, 500.0);
+
+        let buoyancy = ExternalForceLaw {
+            buoyancy_enabled: TRUE,
+            buoyancy_gravity: v3(0.0, -9.81, 0.0),
+            fluid_density: 1000.0,
+            displaced_volume: 1.0,
+            enabled: TRUE,
+            ..Default::default()
+        };
+        assert_ne!(world_set_external_force_law(water, buoyancy)._0, 0);
+
+        // Scene 2: the electromagnetic block. E along +x, B along +z, v0 along +x.
+        let vacuum = world_create(v3(0.0, 0.0, 0.0));
+        let ion = add_ball(vacuum, v3(0.0, 0.0, 0.0), 0.05, 500.0);
+        assert_ne!(rigid_body_set_linvel(vacuum, ion, v3(1.0, 0.0, 0.0), TRUE)._0, 0);
+
+        let em = ExternalForceLaw {
+            electromagnetic_enabled: TRUE,
+            charge: 1.0,
+            electric_field: v3(2.0, 0.0, 0.0),
+            magnetic_field: v3(0.0, 0.0, 5.0),
+            enabled: TRUE,
+            ..Default::default()
+        };
+        assert_ne!(world_set_external_force_law(vacuum, em)._0, 0);
+
+        // Scene 3: pairwise self-gravity, its own law and its own enabled flag.
+        let cloud = world_create(v3(0.0, 0.0, 0.0));
+        add_ball(cloud, v3(0.0, 0.0, 0.0), 0.5, 1000.0);
+        let b = add_ball(cloud, v3(2.0, 0.0, 0.0), 0.5, 1000.0);
+        add_ball(cloud, v3(0.0, 2.0, 0.0), 0.5, 1000.0);
+
+        let pull = NewtonGravityLaw {
+            gravitational_constant: 1.0e-3, // scene scale, not 6.67430e-11
+            min_distance: 0.05,
+            max_distance: 0.0, // no cut-off
+            enabled: TRUE,
+        };
+        assert_ne!(world_set_newton_gravity_law(cloud, pull)._0, 0);
+
+        let before = position(cloud, b);
+        for _ in 0..120 {
+            world_step(water, 1.0 / 60.0);
+            world_step(vacuum, 1.0 / 60.0);
+            world_step(cloud, 1.0 / 60.0);
+        }
+        let after = position(cloud, b);
+
+        let crate_p = position(water, crate_body);
+        let ion_p = position(vacuum, ion);
+        let mut ion_v = Vec3::default();
+        rigid_body_get_linvel_out(vacuum, ion, &mut ion_v);
+
+        println!("crate y {:.3} m", crate_p.y);
+        println!("ion x {:.3} y {:.3}, vy {:.3} m/s", ion_p.x, ion_p.y, ion_v.y);
+        println!("cloud body 2 x {:.3} -> {:.3} m", before.x, after.x);
+
+        print_report("water", water);
+        print_report("vacuum", vacuum);
+        print_report("cloud", cloud);
+
+        world_destroy(water);
+        world_destroy(vacuum);
+        world_destroy(cloud);
+    }
+}"##;
+
 /// World-level forces — one `ExternalForceLaw` per world driving buoyancy, the
 /// electromagnetic force, a spring and point gravity on every dynamic body, plus
 /// the separate `NewtonGravityLaw` for pairwise self-gravity.
@@ -788,6 +1075,7 @@ pub fn ForceFieldTutorial() -> Element {
                 pre { "data-lang": "c", code { { FF_MAIN_C } } }
                 pre { "data-lang": "jni", code { { FF_MAIN_JNI } } }
                 pre { "data-lang": "ffm", code { { FF_MAIN_FFM } } }
+                pre { "data-lang": "rust", code { { FF_MAIN_RUST } } }
             }
 
             p { class: "p-muted", { t!("ff-s6-jni") } }

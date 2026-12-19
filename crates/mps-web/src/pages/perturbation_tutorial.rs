@@ -759,6 +759,374 @@ public final class PerturbationFfm {
     }
 }"##;
 
+// The same long run from a Rust host: cosmos.h is the only contract, so the
+// opaque handles, the by-value Vec3 and every entry are declared here.
+const PT_RUN_C_RUST: &str = r##"// perturbation.rs -- the same long run through the C ABI from a Rust host.
+
+use std::f64::consts::PI;
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct Vec3 {
+    x: f64,
+    y: f64,
+    z: f64,
+}
+
+// struct Bool is one byte in the header; this program passes none, but the
+// layout is declared so the mirror stays complete.
+#[repr(C)]
+struct Bool {
+    _0: u8,
+}
+
+#[repr(C)]
+struct CosmosWorld {
+    _private: [u8; 0],
+}
+
+#[repr(C)]
+struct CosmosRigidBodyBuilder {
+    _private: [u8; 0],
+}
+
+unsafe extern "C" {
+    fn cosmos_world_create(
+        dt: f64,
+        solver_iterations: u32,
+        ccd_substeps: u32,
+        orbit_integration: u32,
+        verlet_substeps: u32,
+        n_body_softening_sq: f64,
+    ) -> *mut CosmosWorld;
+    fn cosmos_world_destroy(world: *mut CosmosWorld);
+    fn cosmos_world_set_central_body(world: *mut CosmosWorld, id: i32) -> u8;
+    fn cosmos_world_add_celestial(
+        world: *mut CosmosWorld,
+        celestial_id: i32,
+        max_sh_degree: u32,
+    ) -> i32;
+    fn cosmos_satellite_builder(
+        mass: f64,
+        px: f64,
+        py: f64,
+        pz: f64,
+        vx: f64,
+        vy: f64,
+        vz: f64,
+        radius: f64,
+    ) -> *mut CosmosRigidBodyBuilder;
+    fn cosmos_fixed_body_builder(px: f64, py: f64, pz: f64) -> *mut CosmosRigidBodyBuilder;
+    fn cosmos_world_insert_body(
+        world: *mut CosmosWorld,
+        builder: *mut CosmosRigidBodyBuilder,
+    ) -> u64;
+    fn cosmos_world_insert_body_as_gravity_source(
+        world: *mut CosmosWorld,
+        builder: *mut CosmosRigidBodyBuilder,
+        mass: f64,
+    ) -> u64;
+    fn cosmos_world_add_n_body(world: *mut CosmosWorld, body: u64, mass: f64) -> u8;
+    fn cosmos_body_translation_out(world: *const CosmosWorld, body: u64, out: *mut Vec3) -> i32;
+    fn cosmos_body_linvel_out(world: *const CosmosWorld, body: u64, out: *mut Vec3) -> i32;
+    fn cosmos_eccentricity_vector(
+        position_x: f64,
+        position_y: f64,
+        position_z: f64,
+        velocity_x: f64,
+        velocity_y: f64,
+        velocity_z: f64,
+        gm: f64,
+        out: *mut Vec3,
+    ) -> u32;
+    fn cosmos_mean_motion(gm: f64, semi_major_axis: f64, out: *mut f64) -> u32;
+    fn cosmos_world_step(world: *mut CosmosWorld, dt: f64) -> i32;
+}
+
+const MU_EARTH: f64 = 3.986004415e14; // m^3/s^2, EARTH_GM
+const R_EQ: f64 = 6378136.3; // m, EARTH_EQ_RADIUS
+const J2_EARTH: f64 = 0.00108262668355; // EARTH_J2
+const MU_MOON: f64 = 4.9028e12; // m^3/s^2, MOONS[0].gm
+const MU_SUN: f64 = 1.3271244004193938e20; // m^3/s^2, SUN_GM
+const G_SI: f64 = 6.6743e-11; // m^3/(kg s^2), G
+const AU_M: f64 = 1.495978707e11; // m, AU
+const MOON_A: f64 = 3.844e8; // m, MOONS[0].semi_major_axis
+const MOON_R: f64 = 1737400.0; // m, MOONS[0].radius
+const A_ORBIT: f64 = 2.0e7; // m, 3.1 Earth radii
+const E_ORBIT: f64 = 0.01; // eccentricity of the test orbit
+const INC_RAD: f64 = std::f64::consts::FRAC_PI_4; // 45 deg
+const DT_STEP: f64 = 10.0; // s, the ABI cap
+const DAY_STEPS: usize = 8640; // steps in one day at DT_STEP
+const DAYS: usize = 10; // length of every run
+const PROBE_KG: f64 = 1000.0; // kg
+
+#[derive(Clone, Copy, Default)]
+struct Orbit {
+    a: f64,
+    e: f64,
+    inc: f64,
+    raan: f64,
+    argp: f64,
+    energy: f64,
+}
+
+// Destroy the world and answer "failed", so no error path leaks it.
+unsafe fn fail(world: *mut CosmosWorld) -> i32 {
+    unsafe {
+        cosmos_world_destroy(world);
+        1
+    }
+}
+
+// Keep an angle difference inside (-pi, pi].
+fn wrap(d: f64) -> f64 {
+    let mut d = d;
+    while d > PI {
+        d -= 2.0 * PI;
+    }
+    while d <= -PI {
+        d += 2.0 * PI;
+    }
+    d
+}
+
+// Read the probe back and rebuild the elements from its state.
+unsafe fn measure(world: *mut CosmosWorld, probe: u64, o: &mut Orbit) -> bool {
+    unsafe {
+        let mut p = Vec3::default();
+        let mut v = Vec3::default();
+        let mut ev = Vec3::default();
+        if cosmos_body_translation_out(world, probe, &mut p) != 1 {
+            return false;
+        }
+        if cosmos_body_linvel_out(world, probe, &mut v) != 1 {
+            return false;
+        }
+        // 0 = ERR_OK. The vector points at periapsis and its length is e.
+        if cosmos_eccentricity_vector(p.x, p.y, p.z, v.x, v.y, v.z, MU_EARTH, &mut ev) != 0 {
+            return false;
+        }
+
+        let r = (p.x * p.x + p.y * p.y + p.z * p.z).sqrt();
+        let v2 = v.x * v.x + v.y * v.y + v.z * v.z;
+        let hx = p.y * v.z - p.z * v.y;
+        let hy = p.z * v.x - p.x * v.z;
+        let hz = p.x * v.y - p.y * v.x;
+        let h = (hx * hx + hy * hy + hz * hz).sqrt();
+        let nm = (hx * hx + hy * hy).sqrt(); // |z_hat x h|
+        let e = (ev.x * ev.x + ev.y * ev.y + ev.z * ev.z).sqrt();
+
+        o.a = 1.0 / (2.0 / r - v2 / MU_EARTH); // vis-viva, analytic
+        o.energy = 0.5 * v2 - MU_EARTH / r; // specific energy, analytic
+        o.e = e;
+        let mut ci = hz / h; // clamp before acos
+        if ci > 1.0 {
+            ci = 1.0;
+        }
+        if ci < -1.0 {
+            ci = -1.0;
+        }
+        o.inc = ci.acos();
+        o.raan = hx.atan2(-hy); // the node line is (-hy, hx, 0)
+
+        if e > 1e-12 && nm > 1e-12 {
+            // cos(w) = n_hat . e_hat, sin(w) = (n_hat x e_hat) . h_hat
+            let nx = -hy / nm;
+            let ny = hx / nm;
+            let (ex, ey, ez) = (ev.x / e, ev.y / e, ev.z / e);
+            let (ux, uy, uz) = (hx / h, hy / h, hz / h);
+            let sinw = (ny * ez) * ux + (-nx * ez) * uy + (nx * ey - ny * ex) * uz;
+            let cosw = nx * ex + ny * ey;
+            o.argp = sinw.atan2(cosw);
+        } else {
+            o.argp = 0.0;
+        }
+        true
+    }
+}
+
+// One run: build the world, fly it, print what changed. 0 = ok, 1 = failed.
+unsafe fn run(label: &str, degree: u32, third_bodies: bool, integration: u32) -> i32 {
+    unsafe {
+        // dt 10 s, 8 solver iterations, no CCD, the integration ordinal, 1 substep,
+        // no n-body softening.
+        let world = cosmos_world_create(DT_STEP, 8, 0, integration, 1, 0.0);
+        if world.is_null() {
+            return 1;
+        }
+
+        // Earth twice: the central body for the diagnostics, the field at `degree`.
+        if cosmos_world_set_central_body(world, 3) == 0 {
+            return fail(world);
+        }
+        // The degree is a request: the field caps it at Earth's own max_degree, 8.
+        if cosmos_world_add_celestial(world, 3, degree) < 0 {
+            return fail(world);
+        }
+
+        // The probe starts at periapsis, at the vis-viva speed of a 2.0e7 m orbit.
+        let rp = A_ORBIT * (1.0 - E_ORBIT);
+        let vp = (MU_EARTH * (2.0 / rp - 1.0 / A_ORBIT)).sqrt();
+        let probe = cosmos_world_insert_body(
+            world,
+            cosmos_satellite_builder(
+                PROBE_KG,
+                rp,
+                0.0,
+                0.0,
+                0.0,
+                vp * INC_RAD.cos(),
+                vp * INC_RAD.sin(),
+                10.0,
+            ),
+        );
+        if probe == 0 {
+            return fail(world);
+        }
+
+        if third_bodies {
+            let m_moon = MU_MOON / G_SI;
+            let moon = cosmos_world_insert_body(
+                world,
+                cosmos_satellite_builder(
+                    m_moon,
+                    MOON_A,
+                    0.0,
+                    0.0,
+                    0.0,
+                    (MU_EARTH / MOON_A).sqrt(),
+                    0.0,
+                    MOON_R,
+                ),
+            );
+            if moon == 0 {
+                return fail(world);
+            }
+            if cosmos_world_add_n_body(world, moon, m_moon) == 0 {
+                return fail(world);
+            }
+
+            let m_sun = MU_SUN / G_SI;
+            if cosmos_world_insert_body_as_gravity_source(
+                world,
+                cosmos_fixed_body_builder(AU_M, 0.0, 0.0),
+                m_sun,
+            ) == 0
+            {
+                return fail(world);
+            }
+        }
+
+        let mut start = Orbit::default();
+        let mut now = Orbit::default();
+        if !measure(world, probe, &mut start) {
+            return fail(world);
+        }
+        let mut prev = start;
+
+        let mut raan_arc = 0.0;
+        let mut argp_arc = 0.0;
+        let mut da_max: f64 = 0.0;
+        let mut de_max: f64 = 0.0;
+        let mut err_max: f64 = 0.0;
+        let mut err_last: f64 = 0.0;
+        let steps = DAYS * DAY_STEPS;
+
+        for _ in 0..steps {
+            // -2 non-finite, -3 non-positive, -4 above the 10 s cap: nothing advanced.
+            let rc = cosmos_world_step(world, DT_STEP);
+            if rc == -2 || rc == -3 || rc == -4 {
+                return fail(world);
+            }
+            if !measure(world, probe, &mut now) {
+                return fail(world);
+            }
+
+            // Unwrap both angles: a difference across the wrap is not a rotation.
+            raan_arc += wrap(now.raan - prev.raan);
+            argp_arc += wrap(now.argp - prev.argp);
+            prev = now;
+
+            let da = (now.a - start.a).abs() / start.a;
+            if da > da_max {
+                da_max = da;
+            }
+            let de = (now.e - start.e).abs();
+            if de > de_max {
+                de_max = de;
+            }
+            let err = (now.energy - start.energy).abs() / start.energy.abs();
+            if err > err_max {
+                err_max = err;
+            }
+            err_last = err;
+        }
+
+        let seconds = steps as f64 * DT_STEP;
+        let per_day = 86400.0 / seconds;
+        let to_deg = 180.0 / PI;
+
+        // ANALYTIC: mps-formula spaceflight::perturbation::sgp4_j2_secular_rates.
+        let mut n = 0.0;
+        if cosmos_mean_motion(MU_EARTH, A_ORBIT, &mut n) != 0 {
+            return fail(world);
+        }
+        let pp = A_ORBIT * (1.0 - E_ORBIT * E_ORBIT);
+        let j2f = 1.5 * J2_EARTH * n * (R_EQ / pp).powi(2);
+        let r_an = -j2f * INC_RAD.cos();
+        let w_an =
+            0.75 * J2_EARTH * n * (R_EQ / pp).powi(2) * (5.0 * INC_RAD.cos() * INC_RAD.cos() - 1.0);
+
+        println!(
+            "{:<13} degree {}  third bodies {}  mode {}  {} days",
+            label, degree, third_bodies as i32, integration, DAYS
+        );
+        println!(
+            "  a {:.9e} m  max |da|/a {:.3e}  max |de| {:.3e}",
+            start.a, da_max, de_max
+        );
+        println!(
+            "  node      {:+.6} deg/day  analytic {:+.6}",
+            raan_arc * to_deg * per_day,
+            r_an * to_deg * 86400.0
+        );
+        println!(
+            "  periapsis {:+.6} deg/day  analytic {:+.6}",
+            argp_arc * to_deg * per_day,
+            w_an * to_deg * 86400.0
+        );
+        println!("  energy error last {:.3e}  max {:.3e}", err_last, err_max);
+
+        cosmos_world_destroy(world);
+        0
+    }
+}
+
+fn main() {
+    unsafe {
+        // 1. degree by degree: the same orbit, the field cut at 2, 3, 4, 5, 6.
+        for d in 2..=6 {
+            if run("harmonics", d, false, 2) != 0 {
+                panic!("harmonics {d}");
+            }
+        }
+        // 2. the full field with the Moon and the Sun on top.
+        if run("with moon+sun", 8, true, 2) != 0 {
+            panic!("moon+sun");
+        }
+        // 3. the same conservative run under three symplectic orders.
+        if run("verlet", 8, false, 1) != 0 {
+            panic!("verlet");
+        }
+        if run("yoshida4", 8, false, 2) != 0 {
+            panic!("yoshida4");
+        }
+        if run("forest-ruth8", 8, false, 4) != 0 {
+            panic!("forest-ruth8");
+        }
+    }
+}"##;
+
 /// Orbital perturbations — what changes an orbit over a long run.
 ///
 /// The prose is in `i18n/locales/*.ftl` (`pt-*`); the code lives in the
@@ -920,6 +1288,7 @@ pub fn PerturbationTutorial() -> Element {
                     pre { "data-lang": "c", code { { PT_RUN_C } } }
                     pre { "data-lang": "jni", code { { PT_RUN_C_JNI } } }
                     pre { "data-lang": "ffm", code { { PT_RUN_C_FFM } } }
+                    pre { "data-lang": "rust", code { { PT_RUN_C_RUST } } }
                 }
 
                 p { class: "p-muted", { t!("pt-s6-p2") } }

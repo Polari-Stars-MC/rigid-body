@@ -22,8 +22,8 @@ fractureMeshBodySetTrigger(world, (int) glass, 1 /* stress intensity */, 1.0e6);
 // after each step: whatever got hit hard enough breaks itself, returns the ids
 int broken = worldAutoFractureFromContactForces(world, 1.0, idsBuffer.address(), 64);"##;
 
-// EX_S10_C1 is the JNI program, so it is the jni frame of the group; the two
-// constants below are the same pane on the C and the FFM surface.
+// EX_S10_C1 is the JNI program, so it is the jni frame of the group; the three
+// constants below are the same pane on the C, the FFM and the Rust surface.
 const EX_S10_C1_C: &str = r##"#include <stdio.h>
 
 #include "rigid_body.h"
@@ -136,6 +136,133 @@ static MemorySegment shape(Arena arena, int type, double a, double b, double c, 
     s.set(C_DOUBLE, 32L, d);
     return s;
 }"##;
+
+const EX_S10_C1_RUST: &str = r##"// The same pane from a Rust host: the seeds are a caller-owned Vec3 buffer, and
+// FractureMaterial crosses by value the way ShapeDesc does.
+use std::ffi::{c_char, CStr};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Vec3 { x: f64, y: f64, z: f64 }
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Bool { _0: u8 }
+
+// struct ShapeDesc: u32 shape_type, four bytes of padding, then a..d.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct ShapeDesc { shape_type: u32, a: f64, b: f64, c: f64, d: f64 }
+
+// struct FractureMaterial: five f64, in header order.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct FractureMaterial {
+    youngs_modulus: f64,
+    poisson_ratio: f64,
+    fracture_toughness: f64,
+    surface_energy: f64,
+    density: f64,
+}
+
+#[repr(C)]
+struct WorldHandle { _private: [u8; 0] }
+
+unsafe extern "C" {
+    fn world_create(gravity: Vec3) -> *mut WorldHandle;
+    fn world_destroy(world: *mut WorldHandle);
+    fn fracture_mesh_body_create_with_voronoi(
+        world: *mut WorldHandle,
+        shape: ShapeDesc,
+        translation: Vec3,
+        aabb_min: Vec3,
+        aabb_max: Vec3,
+        seeds: *const Vec3,
+        seed_count: u32,
+        material: FractureMaterial,
+        connect_fragments: Bool,
+        edge_shrink: f64,
+    ) -> u32;
+    fn fracture_mesh_body_set_trigger(
+        world: *mut WorldHandle,
+        id: u32,
+        mode: u32,
+        threshold: f64,
+    ) -> Bool;
+    fn world_auto_fracture_from_contact_forces(
+        world: *mut WorldHandle,
+        scale: f64,
+        out_ids: *mut u32,
+        out_cap: u32,
+    ) -> u32;
+    fn last_error_message() -> *const c_char;
+}
+
+fn main() {
+    unsafe {
+        let world = world_create(Vec3 { x: 0.0, y: -9.81, z: 0.0 });
+        if world.is_null() {
+            eprintln!("world: {}", last_message());
+            return;
+        }
+
+        // The host owns the seed buffer, in the pane's local space.
+        let mut seeds = [Vec3 { x: 0.0, y: 0.0, z: 0.0 }; 8];
+        for (index, seed) in seeds.iter_mut().enumerate() {
+            let t = index as f64 / 8.0;
+            *seed = Vec3 { x: -0.4 + 0.8 * t, y: -0.8 + 1.6 * t, z: 0.0 };
+        }
+
+        let material = FractureMaterial {
+            youngs_modulus: 50e9,
+            poisson_ratio: 0.25,
+            fracture_toughness: 1.2e6,
+            surface_energy: 120.0,
+            density: 2500.0,
+        };
+
+        let glass = fracture_mesh_body_create_with_voronoi(
+            world,
+            ShapeDesc { shape_type: 1, a: 0.5, b: 1.0, c: 0.02, d: 0.0 },  // a pane of glass
+            Vec3 { x: 0.0, y: 5.0, z: 0.0 },                               // translation
+            Vec3 { x: -0.5, y: -1.0, z: -0.02 },                           // aabb_min
+            Vec3 { x: 0.5, y: 1.0, z: 0.02 },                              // aabb_max
+            seeds.as_ptr(),
+            seeds.len() as u32,
+            material,
+            Bool { _0: 1 },                                                // connect_fragments
+            0.0,                                                           // edge_shrink
+        );
+
+        if fracture_mesh_body_set_trigger(world, glass, 1, 1.0e6)._0 == 0 {
+            eprintln!("fracture trigger refused");
+        }
+
+        // After each step: whatever got hit hard enough breaks itself.
+        let mut ids = [0u32; 64];
+        let broken = world_auto_fracture_from_contact_forces(
+            world,
+            1.0,
+            ids.as_mut_ptr(),
+            ids.len() as u32,
+        );
+        println!("{broken} bodies broke");
+
+        world_destroy(world);
+    }
+}
+
+// The slot is borrowed and the next FFI call invalidates it, so copy it out now.
+fn last_message() -> String {
+    unsafe {
+        let text = last_error_message();
+        if text.is_null() {
+            return String::new();
+        }
+        CStr::from_ptr(text).to_string_lossy().into_owned()
+    }
+}"##;
+
 const EX_S11_C1: &str = r##"byte[] chunk = new byte[16 * 16 * 16];     // 0 = empty, non-zero = solid
 long cb = colliderBuilderCreateVoxelBytes(chunk,
         16, 16, 16,                        // grid size on each axis
@@ -164,6 +291,7 @@ pub fn FractureVoxelTutorial() -> Element {
                     pre { "data-lang": "c", code { { EX_S10_C1_C } } }
                     pre { "data-lang": "jni", code { { EX_S10_C1 } } }
                     pre { "data-lang": "ffm", code { { EX_S10_C1_FFM } } }
+                    pre { "data-lang": "rust", code { { EX_S10_C1_RUST } } }
                 }
                 p { class: "p-muted", { t!("ex-s10-p2") } }
             }

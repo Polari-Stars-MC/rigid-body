@@ -382,6 +382,323 @@ public final class FlagFfm {
     }
 }"##;
 
+const CL_S6_SCENE_C: &str = r##"/* Complete scene, C surface: a 12 x 10 cloth pinned by its two top corners.
+   build: cc cloth.c -I crates/mps-core/include -L target/release -lmps */
+#include <stdint.h>
+#include <stdio.h>
+
+#include "rigid_body.h"
+
+#define COLS 12
+#define ROWS 10
+#define PARTICLES (COLS * ROWS)
+
+static const double SPACING = 0.25;
+static const double MASS = 0.1;
+static const double TOP_Y = 3.0;
+
+static int failed(const char *what) {
+    fprintf(stderr, "%s: %s\n", what, last_error_message());
+    return 1;
+}
+
+int main(void) {
+    struct WorldHandle *world = world_create((struct Vec3){ 0.0, -9.81, 0.0 });
+    if (world == NULL) return failed("world");
+
+    /* The body starts in MassSpring; the switch is what makes the edges XPBD
+       distance constraints instead of springs. */
+    uint32_t cloth = soft_body_create(world, (struct Vec3){ 0.0, -9.81, 0.0 });
+    if (cloth == UINT32_MAX) return failed("soft_body_create");
+    if (!soft_body_configure_solver(world, cloth, 1, 8, 0.0)._0) return failed("solver");
+
+    /* Row-major grid in the XY plane, hanging down from TOP_Y. */
+    for (uint32_t row = 0; row < ROWS; row++) {
+        for (uint32_t col = 0; col < COLS; col++) {
+            int pin = row == 0 && (col == 0 || col == COLS - 1);   /* two top corners */
+            if (soft_body_add_particle(world, cloth,
+                    col * SPACING, TOP_Y - row * SPACING, 0.0, MASS,
+                    pin ? Bool_TRUE : Bool_FALSE) == UINT32_MAX)
+                return failed("add_particle");
+        }
+    }
+
+    /* Structural edges: right and down neighbours, rest length from the flat grid. */
+    for (uint32_t row = 0; row < ROWS; row++) {
+        for (uint32_t col = 0; col < COLS; col++) {
+            uint32_t i = row * COLS + col;
+            if (col + 1 < COLS &&
+                !soft_body_add_distance_constraint(world, cloth, i, i + 1, 0.0)._0)
+                return failed("right edge");
+            if (row + 1 < ROWS &&
+                !soft_body_add_distance_constraint(world, cloth, i, i + COLS, 0.0)._0)
+                return failed("down edge");
+        }
+    }
+
+    /* Bending: both diagonals of every cell; the two triangles close the surface. */
+    for (uint32_t row = 0; row + 1 < ROWS; row++) {
+        for (uint32_t col = 0; col + 1 < COLS; col++) {
+            uint32_t i = row * COLS + col;
+            if (!soft_body_add_bending(world, cloth, i, i + COLS + 1)._0) return failed("bend");
+            if (!soft_body_add_bending(world, cloth, i + 1, i + COLS)._0) return failed("bend");
+            if (!soft_body_add_triangle(world, cloth, i, i + COLS + 1, i + 1)._0)
+                return failed("face");
+            if (!soft_body_add_triangle(world, cloth, i, i + COLS, i + COLS + 1)._0)
+                return failed("face");
+        }
+    }
+
+    /* A steady wind along +Z: 8 m/s^2 of acceleration, 0.2 /s of linear drag. */
+    if (!soft_body_apply_wind(world, cloth, (struct Vec3){ 0.0, 0.0, 8.0 }, 0.2)._0)
+        return failed("wind");
+    /* Particle spheres of radius 0.1 m; 0 stiffness is a hard repulsion. */
+    if (!soft_body_set_self_collision(world, cloth, 0.1, 0.0)._0)
+        return failed("self_collision");
+    if (!soft_body_set_damping(world, cloth, 0.02)._0) return failed("damping");
+    if (soft_body_set_substeps(world, cloth, 2) == 0) return failed("substeps");
+
+    for (uint32_t frame = 0; frame < 240; frame++) {
+        world_step(world, 1.0 / 60.0);                 /* dt must be in (0, 1] */
+        if (last_error_code() != ERR_OK) return failed("step");
+    }
+
+    /* Probe the total first: a null output and capacity 0 write nothing. */
+    uint32_t n = soft_body_read_particles(world, cloth, NULL, NULL, 0);
+    if (n != PARTICLES) return failed("read_particles");
+
+    struct Vec3 pos[PARTICLES];
+    double inv[PARTICLES];
+    if (soft_body_read_particles(world, cloth, pos, inv, n) != n)
+        return failed("read_particles");
+
+    /* Particle 0 is the pinned top-left corner; the last row is free. */
+    struct Vec3 anchor;
+    if (!soft_body_get_particle(world, cloth, 0, &anchor, NULL)._0)
+        return failed("particle 0");
+    uint32_t free_corner = (ROWS - 1) * COLS + (COLS - 1);
+    printf("pinned corner (%.3f, %.3f), inv mass %.1f\n", anchor.x, anchor.y, inv[0]);
+    printf("free bottom corner z %.3f m\n", pos[free_corner].z);
+
+    world_destroy(world);
+    return 0;
+}"##;
+
+const CL_S6_SCENE_RUST: &str = r##"// The same flag from a Rust host: the grid, the XPBD constraints and the
+// read-back, with the world cdylib linked and the structs declared by hand.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Bool {
+    _0: u8,
+}
+
+const BOOL_TRUE: Bool = Bool { _0: 1 };
+const BOOL_FALSE: Bool = Bool { _0: 0 };
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Vec3 {
+    x: f64,
+    y: f64,
+    z: f64,
+}
+
+struct WorldHandle {
+    _private: [u8; 0],
+}
+
+const COLS: u32 = 12;
+const ROWS: u32 = 10;
+const PARTICLES: usize = (COLS * ROWS) as usize;
+const SPACING: f64 = 0.25;
+const MASS: f64 = 0.1;
+const TOP_Y: f64 = 3.0;
+
+unsafe extern "C" {
+    fn world_create(gravity: Vec3) -> *mut WorldHandle;
+    fn world_destroy(world: *mut WorldHandle);
+    fn world_step(world: *mut WorldHandle, delta_seconds: f64);
+    fn last_error_code() -> u32;
+    fn last_error_message() -> *const core::ffi::c_char;
+
+    fn soft_body_create(world: *mut WorldHandle, gravity: Vec3) -> u32;
+    fn soft_body_configure_solver(world: *mut WorldHandle, id: u32, solver_mode: u32,
+                                  iterations: u32, compliance: f64) -> Bool;
+    fn soft_body_add_particle(world: *mut WorldHandle, id: u32, x: f64, y: f64, z: f64,
+                              mass: f64, pinned: Bool) -> u32;
+    fn soft_body_add_distance_constraint(world: *mut WorldHandle, id: u32, a: u32, b: u32,
+                                         compliance: f64) -> Bool;
+    fn soft_body_add_bending(world: *mut WorldHandle, id: u32, p: u32, q: u32) -> Bool;
+    fn soft_body_add_triangle(world: *mut WorldHandle, id: u32, a: u32, b: u32, c: u32) -> Bool;
+    fn soft_body_apply_wind(world: *mut WorldHandle, id: u32, accel: Vec3, drag: f64) -> Bool;
+    fn soft_body_set_self_collision(world: *mut WorldHandle, id: u32, radius: f64,
+                                    stiffness: f64) -> Bool;
+    fn soft_body_set_damping(world: *mut WorldHandle, id: u32, damping: f64) -> Bool;
+    fn soft_body_set_substeps(world: *mut WorldHandle, id: u32, n: u32) -> u32;
+    fn soft_body_read_particles(world: *const WorldHandle, id: u32, out_pos: *mut Vec3,
+                                out_inv_mass: *mut f64, capacity: u32) -> u32;
+    fn soft_body_get_particle(world: *const WorldHandle, id: u32, index: u32,
+                              out_pos: *mut Vec3, out_vel: *mut Vec3) -> Bool;
+}
+
+fn last_error() -> String {
+    unsafe {
+        let text = last_error_message();
+        if text.is_null() {
+            return String::from("no message");
+        }
+        core::ffi::CStr::from_ptr(text).to_string_lossy().into_owned()
+    }
+}
+
+fn main() {
+    unsafe {
+        let world = world_create(Vec3 { x: 0.0, y: -9.81, z: 0.0 });
+        if world.is_null() {
+            eprintln!("world: {}", last_error());
+            return;
+        }
+
+        // The body starts in MassSpring; this switch makes the edges XPBD
+        // distance constraints instead of springs.
+        let cloth = soft_body_create(world, Vec3 { x: 0.0, y: -9.81, z: 0.0 });
+        if cloth == u32::MAX {
+            eprintln!("soft_body_create: {}", last_error());
+            world_destroy(world);
+            return;
+        }
+        if soft_body_configure_solver(world, cloth, 1, 8, 0.0)._0 == 0 {
+            eprintln!("solver: {}", last_error());
+            world_destroy(world);
+            return;
+        }
+
+        // Row-major grid in the XY plane, hanging down from TOP_Y.
+        for row in 0..ROWS {
+            for col in 0..COLS {
+                let pin = row == 0 && (col == 0 || col == COLS - 1);   // two top corners
+                let particle = soft_body_add_particle(
+                    world, cloth,
+                    col as f64 * SPACING, TOP_Y - row as f64 * SPACING, 0.0, MASS,
+                    if pin { BOOL_TRUE } else { BOOL_FALSE },
+                );
+                if particle == u32::MAX {
+                    eprintln!("add_particle: {}", last_error());
+                    world_destroy(world);
+                    return;
+                }
+            }
+        }
+
+        // Structural edges: right and down neighbours, rest length from the flat grid.
+        for row in 0..ROWS {
+            for col in 0..COLS {
+                let i = row * COLS + col;
+                if col + 1 < COLS
+                    && soft_body_add_distance_constraint(world, cloth, i, i + 1, 0.0)._0 == 0
+                {
+                    eprintln!("right edge: {}", last_error());
+                    world_destroy(world);
+                    return;
+                }
+                if row + 1 < ROWS
+                    && soft_body_add_distance_constraint(world, cloth, i, i + COLS, 0.0)._0 == 0
+                {
+                    eprintln!("down edge: {}", last_error());
+                    world_destroy(world);
+                    return;
+                }
+            }
+        }
+
+        // Bending: both diagonals of every cell; the two triangles close the surface.
+        for row in 0..ROWS - 1 {
+            for col in 0..COLS - 1 {
+                let i = row * COLS + col;
+                if soft_body_add_bending(world, cloth, i, i + COLS + 1)._0 == 0
+                    || soft_body_add_bending(world, cloth, i + 1, i + COLS)._0 == 0
+                {
+                    eprintln!("bend: {}", last_error());
+                    world_destroy(world);
+                    return;
+                }
+                if soft_body_add_triangle(world, cloth, i, i + COLS + 1, i + 1)._0 == 0
+                    || soft_body_add_triangle(world, cloth, i, i + COLS, i + COLS + 1)._0 == 0
+                {
+                    eprintln!("face: {}", last_error());
+                    world_destroy(world);
+                    return;
+                }
+            }
+        }
+
+        // A steady wind along +Z: 8 m/s^2 of acceleration, 0.2 /s of linear drag.
+        if soft_body_apply_wind(world, cloth, Vec3 { x: 0.0, y: 0.0, z: 8.0 }, 0.2)._0 == 0 {
+            eprintln!("wind: {}", last_error());
+            world_destroy(world);
+            return;
+        }
+        // Particle spheres of radius 0.1 m; 0 stiffness is a hard repulsion.
+        if soft_body_set_self_collision(world, cloth, 0.1, 0.0)._0 == 0 {
+            eprintln!("self_collision: {}", last_error());
+            world_destroy(world);
+            return;
+        }
+        if soft_body_set_damping(world, cloth, 0.02)._0 == 0 {
+            eprintln!("damping: {}", last_error());
+            world_destroy(world);
+            return;
+        }
+        if soft_body_set_substeps(world, cloth, 2) == 0 {
+            eprintln!("substeps: {}", last_error());
+            world_destroy(world);
+            return;
+        }
+
+        for frame in 0..240 {
+            world_step(world, 1.0 / 60.0);                 // dt must be in (0, 1]
+            if last_error_code() != 0 {
+                eprintln!("step {}: {}", frame, last_error());
+                world_destroy(world);
+                return;
+            }
+        }
+
+        // Probe the total first: a null output and capacity 0 write nothing.
+        let n = soft_body_read_particles(world, cloth, core::ptr::null_mut(),
+                                         core::ptr::null_mut(), 0);
+        if n as usize != PARTICLES {
+            eprintln!("read_particles: {}", last_error());
+            world_destroy(world);
+            return;
+        }
+
+        let mut pos = vec![Vec3 { x: 0.0, y: 0.0, z: 0.0 }; PARTICLES];
+        let mut inv = vec![0.0f64; PARTICLES];
+        if soft_body_read_particles(world, cloth, pos.as_mut_ptr(), inv.as_mut_ptr(), n) != n {
+            eprintln!("read_particles: {}", last_error());
+            world_destroy(world);
+            return;
+        }
+
+        // Particle 0 is the pinned top-left corner; the last row is free.
+        let mut anchor = Vec3 { x: 0.0, y: 0.0, z: 0.0 };
+        if soft_body_get_particle(world, cloth, 0, &mut anchor, core::ptr::null_mut())._0 == 0 {
+            eprintln!("particle 0: {}", last_error());
+            world_destroy(world);
+            return;
+        }
+        let free_corner = ((ROWS - 1) * COLS + (COLS - 1)) as usize;
+        println!("pinned corner ({:.3}, {:.3}), inv mass {:.1}", anchor.x, anchor.y, inv[0]);
+        println!("free bottom corner z {:.3} m", pos[free_corner].z);
+
+        world_destroy(world);
+    }
+}
+// build: cargo build --release -p mps-jni
+//        rustc cloth.rs --edition 2024 -L target/release -lmps                    (Linux, macOS)
+//        rustc cloth.rs --edition 2024 -L target/release -C link-arg=mps.dll.lib  (Windows)"##;
+
 /// Cloth tutorial — a particle grid, XPBD distance constraints, wind, read-back.
 ///
 /// Prose lives in `i18n/locales/*.ftl` (`cl-*`); the Java snippets live in the
@@ -491,10 +808,12 @@ pub fn ClothTutorial() -> Element {
                 h2 { class: "section-heading", { t!("cl-s6-title") } }
                 p { class: "p-lead", { t!("cl-s6-p1") } }
                 p { class: "p-muted", { t!("cl-s6-p2") } }
-                // No C frame: the complete program is the Java JNI surface itself.
+                // The same scene in four hosts: C, Java/JNI, Java/FFM and Rust.
                 div { class: "code-lang-group",
+                    pre { "data-lang": "c", code { { CL_S6_SCENE_C } } }
                     pre { "data-lang": "jni", code { { CL_S6_SCENE } } }
                     pre { "data-lang": "ffm", code { { CL_S6_SCENE_FFM } } }
+                    pre { "data-lang": "rust", code { { CL_S6_SCENE_RUST } } }
                 }
                 p { class: "p-muted", { t!("cl-s6-p3") } }
             }

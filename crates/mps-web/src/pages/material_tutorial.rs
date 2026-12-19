@@ -358,6 +358,165 @@ static double call(MemorySegment answer, MemorySegment out) {
     return out.get(C_DOUBLE, 0L);
 }"##;
 
+const MM_BRACKET_RUST: &str = r##"// The bracket from a Rust host. These entries take no world: the C symbols are
+// pure formula calls, and a false Bool is the whole failure channel.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Bool {
+    _0: u8,
+}
+
+unsafe extern "C" {
+    fn material_mechanics_beam_bending_stress(
+        bending_moment: f64,
+        distance_from_neutral_axis: f64,
+        area_moment_of_inertia: f64,
+        out: *mut f64,
+    ) -> Bool;
+    fn material_mechanics_von_mises_stress(
+        sx: f64,
+        sy: f64,
+        sz: f64,
+        txy: f64,
+        tyz: f64,
+        tzx: f64,
+        out: *mut f64,
+    ) -> Bool;
+    fn material_mechanics_von_mises_yield_check(
+        von_mises_stress: f64,
+        yield_stress: f64,
+        out: *mut f64,
+    ) -> Bool;
+    fn material_mechanics_goodman_correction(
+        stress_amplitude: f64,
+        mean_stress: f64,
+        ultimate_tensile: f64,
+        out: *mut f64,
+    ) -> Bool;
+    fn material_mechanics_basquin_cycles_to_failure(
+        stress_amplitude: f64,
+        fatigue_strength_coefficient: f64,
+        fatigue_exponent: f64,
+        out: *mut f64,
+    ) -> Bool;
+    fn material_mechanics_miners_damage(ratios: *const f64, count: u32, out: *mut f64) -> Bool;
+    fn material_mechanics_ki_edge_crack(stress: f64, crack_length: f64, out: *mut f64) -> Bool;
+    fn material_mechanics_fracture_check(
+        stress_intensity: f64,
+        fracture_toughness: f64,
+        out: *mut f64,
+    ) -> Bool;
+    fn material_mechanics_critical_crack_length(
+        stress: f64,
+        fracture_toughness: f64,
+        out: *mut f64,
+    ) -> Bool;
+    fn last_error_code() -> u32;
+}
+
+// A false answer is a hard stop, never a stale value. The slot is read right
+// after the call that wrote it, before the next entry can overwrite it.
+fn checked(ok: Bool, out: f64) -> f64 {
+    if ok._0 == 0 {
+        panic!("entry rejected: {}", unsafe { last_error_code() });
+    }
+    out
+}
+
+fn main() {
+    unsafe {
+        // The bracket: a 0.40 m cantilever arm with a 20 mm x 60 mm section,
+        // loaded at the tip.
+        let (e, sy, su) = (200.0e9, 600.0e6, 800.0e6);
+        let (kic, sf, b) = (50.0e6, 1200.0e6, -0.09);
+        let (l, w, h) = (0.40, 0.02, 0.06);
+        let inertia = w * h * h * h / 12.0; // 3.6e-7 m^4
+        let c = h / 2.0; // 0.03 m
+
+        // Two blocks, each from P_min to P_max: 0..12 kN for 2e6 cycles, then
+        // 0..10 kN for 8e6.
+        let blocks = [[12_000.0, 0.0, 2.0e6], [10_000.0, 0.0, 8.0e6]];
+        let mut ratios = [0.0f64; 2];
+        let mut peak_all = 0.0f64;
+        let mut out = 0.0f64;
+
+        for (i, block) in blocks.iter().enumerate() {
+            let pm = (block[0] + block[1]) / 2.0; // mean load
+            let pa = (block[0] - block[1]) / 2.0; // alternating load
+            let mm = pm * l;
+            let ma = pa * l; // root bending moments
+
+            let sm = checked(
+                material_mechanics_beam_bending_stress(mm, c, inertia, &mut out),
+                out,
+            );
+            let sa = checked(
+                material_mechanics_beam_bending_stress(ma, c, inertia, &mut out),
+                out,
+            );
+            let peak = sm + sa;
+            peak_all = peak_all.max(peak);
+
+            let vm = checked(
+                material_mechanics_von_mises_stress(peak, 0.0, 0.0, 0.0, 0.0, 0.0, &mut out),
+                out,
+            );
+            let ur = checked(
+                material_mechanics_von_mises_yield_check(vm, sy, &mut out),
+                out,
+            );
+            let sa_eq = checked(
+                material_mechanics_goodman_correction(sa, sm, su, &mut out),
+                out,
+            );
+            let nf = checked(
+                material_mechanics_basquin_cycles_to_failure(sa_eq, sf, b, &mut out),
+                out,
+            );
+            ratios[i] = block[2] / nf;
+
+            println!(
+                "block {}: sm {:.1} sa {:.1} peak {:.1} MPa, safety {:.3}, saEq {:.1} MPa, Nf {:.3e}, n/Nf {:.4}",
+                i,
+                sm / 1e6,
+                sa / 1e6,
+                peak / 1e6,
+                1.0 / ur,
+                sa_eq / 1e6,
+                nf,
+                block[2] / nf,
+            );
+        }
+
+        let damage = checked(
+            material_mechanics_miners_damage(ratios.as_ptr(), ratios.len() as u32, &mut out),
+            out,
+        );
+        let ki = checked(
+            material_mechanics_ki_edge_crack(peak_all, 2.0e-3, &mut out),
+            out,
+        );
+        let kr = checked(
+            material_mechanics_fracture_check(ki, kic, &mut out),
+            out,
+        );
+        let ac = checked(
+            material_mechanics_critical_crack_length(peak_all, kic, &mut out),
+            out,
+        );
+
+        println!(
+            "damage {:.3}, K_I {:.2} MPa m^0.5 ({:.2} of K_IC), a_c {:.2} mm",
+            damage,
+            ki / 1e6,
+            kr,
+            ac * 1e3,
+        );
+    }
+}
+// build: cargo build --release -p mps-jni
+//        rustc bracket.rs --edition 2024 -L target/release -lmps"##;
+
 const MM_OUTPUT: &str = r##"block 0: sm 200.0 sa 200.0 peak 400.0 MPa, safety 1.500, saEq 266.7 MPa, Nf 9.055e+06, n/Nf 0.2209
 block 1: sm 166.7 sa 166.7 peak 333.3 MPa, safety 1.800, saEq 210.5 MPa, Nf 1.252e+08, n/Nf 0.0639
 damage 0.285, K_I 35.51 MPa m^0.5 (0.71 of K_IC), a_c 4.97 mm"##;
@@ -454,6 +613,7 @@ pub fn MaterialTutorial() -> Element {
                     pre { "data-lang": "c", code { { MM_BRACKET_C } } }
                     pre { "data-lang": "jni", code { { MM_BRACKET_JAVA } } }
                     pre { "data-lang": "ffm", code { { MM_BRACKET_FFM } } }
+                    pre { "data-lang": "rust", code { { MM_BRACKET_RUST } } }
                 }
                 p { class: "p-muted", { t!("mm-s6-p3") } }
                 div { class: "code-block",

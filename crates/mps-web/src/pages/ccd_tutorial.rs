@@ -316,6 +316,237 @@ public final class CcdFfm {
     }
 }"##;
 
+const CCD_S6_MAIN_RUST: &str = r##"// The same shot from a Rust host. `enable_ccd` answers a struct Bool, so the
+// one-byte return value is read through its field, never as a bool.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Bool {
+    _0: u8,
+}
+
+const BOOL_TRUE: Bool = Bool { _0: 1 };
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Vec3 {
+    x: f64,
+    y: f64,
+    z: f64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Quat {
+    i: f64,
+    j: f64,
+    k: f64,
+    w: f64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Obb {
+    center: Vec3,
+    half_extents: Vec3,
+    rotation: Quat,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Sphere {
+    center: Vec3,
+    radius: f64,
+}
+
+struct WorldHandle {
+    _private: [u8; 0],
+}
+struct RigidBodyBuilderHandle {
+    _private: [u8; 0],
+}
+struct RigidBodyMemHandle {
+    _private: [u8; 0],
+}
+struct ColliderBuilderHandle {
+    _private: [u8; 0],
+}
+struct ColliderMemHandle {
+    _private: [u8; 0],
+}
+
+const DYNAMIC: u32 = 0;
+
+unsafe extern "C" {
+    fn world_create(gravity: Vec3) -> *mut WorldHandle;
+    fn world_destroy(world: *mut WorldHandle);
+    fn world_step(world: *mut WorldHandle, delta_seconds: f64);
+
+    fn rigid_body_builder_create(status: u32) -> *mut RigidBodyBuilderHandle;
+    fn rigid_body_builder_set_translation(
+        builder: *mut RigidBodyBuilderHandle,
+        translation: Vec3,
+    );
+    fn rigid_body_builder_set_linvel(builder: *mut RigidBodyBuilderHandle, linvel: Vec3);
+    fn rigid_body_builder_build(builder: *mut RigidBodyBuilderHandle) -> *mut RigidBodyMemHandle;
+    fn world_insert_rigid_body(world: *mut WorldHandle, built: *mut RigidBodyMemHandle) -> u64;
+
+    fn collider_builder_create_sphere(sphere: Sphere) -> *mut ColliderBuilderHandle;
+    fn collider_builder_create_obb(obb: Obb) -> *mut ColliderBuilderHandle;
+    fn collider_builder_build(builder: *mut ColliderBuilderHandle) -> *mut ColliderMemHandle;
+    fn world_insert_collider_with_parent(
+        world: *mut WorldHandle,
+        memory_handle: *mut ColliderMemHandle,
+        parent: u64,
+    ) -> u64;
+    fn world_insert_collider(
+        world: *mut WorldHandle,
+        memory_handle: *mut ColliderMemHandle,
+    ) -> u64;
+
+    fn world_set_integration_parameters(
+        world: *mut WorldHandle,
+        dt: f64,
+        solver_iterations: u32,
+        ccd_substeps: u32,
+    ) -> Bool;
+    fn rigid_body_enable_ccd(world: *mut WorldHandle, handle: u64, enabled: Bool) -> Bool;
+    fn rigid_body_set_translation(
+        world: *mut WorldHandle,
+        handle: u64,
+        translation: Vec3,
+        wake_up: Bool,
+    ) -> Bool;
+    fn rigid_body_set_linvel(
+        world: *mut WorldHandle,
+        handle: u64,
+        linvel: Vec3,
+        wake_up: Bool,
+    ) -> Bool;
+    fn rigid_body_get_translation_out(
+        world: *const WorldHandle,
+        handle: u64,
+        out_translation: *mut Vec3,
+    );
+}
+
+fn main() {
+    unsafe {
+        let world = world_create(Vec3 {
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+        });
+        if world.is_null() {
+            return;
+        }
+
+        // 1. The bullet: dynamic, 10 mm diameter.
+        let builder = rigid_body_builder_create(DYNAMIC);
+        rigid_body_builder_set_translation(
+            builder,
+            Vec3 {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            },
+        );
+        rigid_body_builder_set_linvel(
+            builder,
+            Vec3 {
+                x: 900.0,
+                y: 0.0,
+                z: 0.0,
+            },
+        );
+        let bullet = world_insert_rigid_body(world, rigid_body_builder_build(builder));
+        if bullet == 0 {
+            return;
+        }
+        let bullet_hull = collider_builder_create_sphere(Sphere {
+            center: Vec3 {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            },
+            radius: 0.005,
+        });
+        if world_insert_collider_with_parent(world, collider_builder_build(bullet_hull), bullet) == 0
+        {
+            return;
+        }
+
+        // 2. The wall: 20 mm thick, parentless, so it never moves.
+        let wall = collider_builder_create_obb(Obb {
+            center: Vec3 {
+                x: 4.0,
+                y: 0.0,
+                z: 0.0,
+            },
+            half_extents: Vec3 {
+                x: 0.01,
+                y: 1.0,
+                z: 1.0,
+            },
+            rotation: Quat {
+                i: 0.0,
+                j: 0.0,
+                k: 0.0,
+                w: 1.0,
+            },
+        });
+        if world_insert_collider(world, collider_builder_build(wall)) == 0 {
+            return;
+        }
+
+        // 3. CCD: four substeps and the bullet flag.
+        if world_set_integration_parameters(world, 1.0 / 60.0, 4, 4)._0 == 0 {
+            return;
+        }
+        if rigid_body_enable_ccd(world, bullet, BOOL_TRUE)._0 == 0 {
+            return;
+        }
+
+        // 4. One shot with CCD, then the same shot with the budget at zero.
+        let mut x = Vec3 {
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+        };
+        world_step(world, 1.0 / 60.0);
+        rigid_body_get_translation_out(world, bullet, &mut x);
+        println!("ccd on : x = {:.4} m", x.x);
+
+        rigid_body_set_translation(
+            world,
+            bullet,
+            Vec3 {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            },
+            BOOL_TRUE,
+        );
+        rigid_body_set_linvel(
+            world,
+            bullet,
+            Vec3 {
+                x: 900.0,
+                y: 0.0,
+                z: 0.0,
+            },
+            BOOL_TRUE,
+        );
+        world_set_integration_parameters(world, 1.0 / 60.0, 4, 0);
+        world_step(world, 1.0 / 60.0);
+        rigid_body_get_translation_out(world, bullet, &mut x);
+        println!("ccd off: x = {:.4} m", x.x);
+
+        world_destroy(world);
+    }
+}
+// build: cargo build --release -p mps-jni
+//        rustc ccd.rs --edition 2024 -L target/release -lmps"##;
+
 /// CCD and fast projectiles — the arithmetic of tunnelling, the two switches,
 /// the measured cost, and one complete bullet-versus-thin-wall scene.
 ///
@@ -436,6 +667,7 @@ pub fn CcdTutorial() -> Element {
                 pre { "data-lang": "c", code { { CCD_S6_MAIN_C } } }
                 pre { "data-lang": "jni", code { { CCD_S6_C1 } } }
                 pre { "data-lang": "ffm", code { { CCD_S6_MAIN_FFM } } }
+                pre { "data-lang": "rust", code { { CCD_S6_MAIN_RUST } } }
             }
         }
 

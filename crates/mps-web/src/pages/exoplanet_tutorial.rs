@@ -308,6 +308,115 @@ int main(void) {
     return 0;
 }"##;
 
+const EP_MAIN_RUST: &str = r##"// exoplanet_year.rs - the same scene against the C ABI, declared by hand.
+// cosmos.h only: rigid_body.h defines a second struct Bool, so one C
+// translation unit cannot include both. Rust includes neither header; it
+// declares the nine entries it calls and the two structs they exchange.
+//
+// Build: cargo build --release -p mps-jni
+//        rustc exoplanet_year.rs --edition 2024 -L target/release -lmps
+
+#[derive(Clone, Copy)]
+#[repr(C)]
+struct Vec3 {
+    x: f64,
+    y: f64,
+    z: f64,
+}
+
+// The ABI never publishes these layouts, so an empty field keeps the pointers
+// typed without inventing a body.
+#[repr(C)]
+struct CosmosWorld {
+    _opaque: [u8; 0],
+}
+
+#[repr(C)]
+struct CosmosRigidBodyBuilder {
+    _opaque: [u8; 0],
+}
+
+unsafe extern "C" {
+    // dt, solver iterations, ccd substeps, 2 = Yoshida4, verlet substeps, softening
+    fn cosmos_world_create(dt: f64, solver_iterations: u32, ccd_substeps: u32,
+                           orbit_integration: u32, verlet_substeps: u32,
+                           n_body_softening_sq: f64) -> *mut CosmosWorld;
+    fn cosmos_fixed_body_builder(px: f64, py: f64, pz: f64) -> *mut CosmosRigidBodyBuilder;
+    fn cosmos_satellite_builder(mass: f64, px: f64, py: f64, pz: f64,
+                                vx: f64, vy: f64, vz: f64,
+                                radius: f64) -> *mut CosmosRigidBodyBuilder;
+    fn cosmos_world_insert_body_as_gravity_source(
+        world: *mut CosmosWorld,
+        builder: *mut CosmosRigidBodyBuilder,
+        mass: f64,
+    ) -> u64;
+    fn cosmos_world_insert_body(
+        world: *mut CosmosWorld,
+        builder: *mut CosmosRigidBodyBuilder,
+    ) -> u64;
+    fn cosmos_world_step(world: *mut CosmosWorld, dt: f64) -> i32;
+    fn cosmos_body_translation_out(world: *const CosmosWorld, body: u64, out: *mut Vec3) -> i32;
+    fn cosmos_body_linvel_out(world: *const CosmosWorld, body: u64, out: *mut Vec3) -> i32;
+    fn cosmos_world_destroy(world: *mut CosmosWorld);
+}
+
+const G: f64 = 6.674_30e-11;
+const AU: f64 = 1.495_978_707e11;
+const SUN_KG: f64 = 1.988_47e30;
+const EARTH_KG: f64 = 5.972_2e24;
+const EARTH_M: f64 = 6.378_1e6;
+
+fn main() {
+    // TRAPPIST-1 and TRAPPIST-1 e.
+    let m_star = 0.0898 * SUN_KG;
+    let m_planet = 0.692 * EARTH_KG;
+    let a = 0.029_282_85 * AU;
+    let r_planet = 0.920 * EARTH_M;
+    let v_circ = (G * m_star / a).sqrt();          // 52.2 km/s
+    let period = 6.101_013 * 86_400.0;
+    let dt = 10.0;                                 // s; the step cap is 10
+
+    unsafe {
+        let world = cosmos_world_create(dt, 8, 0, 2, 1, 0.0);
+        if world.is_null() {
+            panic!("world failed");
+        }
+
+        // A fixed body plus its mass is a gravity source: it never moves.
+        let star = cosmos_fixed_body_builder(0.0, 0.0, 0.0);
+        if cosmos_world_insert_body_as_gravity_source(world, star, m_star) == 0 {
+            panic!("star failed");
+        }
+
+        let planet = cosmos_world_insert_body(world, cosmos_satellite_builder(
+            m_planet, a, 0.0, 0.0, 0.0, v_circ, 0.0, r_planet));
+        if planet == 0 {
+            panic!("planet failed");
+        }
+
+        let steps = (period / dt + 0.5) as i64;
+        let sample = (steps / 4).max(1);
+        for step in 1..=steps {
+            // -1 is Substepped, not a refusal: only -2, -3, -4 and the panic
+            // sentinel mean nothing was advanced.
+            if cosmos_world_step(world, dt) < -1 {
+                panic!("step rejected");
+            }
+            if step % sample == 0 {
+                let mut p = Vec3 { x: 0.0, y: 0.0, z: 0.0 };
+                let mut v = Vec3 { x: 0.0, y: 0.0, z: 0.0 };
+                cosmos_body_translation_out(world, planet, &mut p);
+                cosmos_body_linvel_out(world, planet, &mut v);
+                println!("step {step}: r {:.0} km, v {:.0} m/s",
+                         (p.x * p.x + p.y * p.y + p.z * p.z).sqrt() / 1e3,
+                         (v.x * v.x + v.y * v.y + v.z * v.z).sqrt());
+            }
+        }
+
+        cosmos_world_destroy(world);
+    }
+}"##;
+
 /// Detecting an exoplanet — a tutorial chapter.
 ///
 /// The prose is in `i18n/locales/*.ftl` (`ep-*`); the code lives in the
@@ -384,6 +493,7 @@ pub fn ExoplanetTutorial() -> Element {
                 pre { "data-lang": "c", code { { EP_MAIN_C } } }
                 pre { "data-lang": "jni", code { { EP_MAIN_JNI } } }
                 pre { "data-lang": "ffm", code { { EP_MAIN_FFM } } }
+                pre { "data-lang": "rust", code { { EP_MAIN_RUST } } }
             }
 
             p { class: "p-muted", { t!("ep-s5-p2") } }

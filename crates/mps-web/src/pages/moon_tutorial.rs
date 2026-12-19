@@ -596,6 +596,348 @@ public final class MoonTransferFfm {
     }
 }"##;
 
+// The complete transfer from a Rust host: cosmos.h is the only contract, so the
+// opaque handles, the by-value Vec3 and every entry are declared here.
+const MO_RUN_RUST: &str = r##"// moon_transfer.rs -- the complete Earth-Moon transfer through the C ABI.
+
+use std::f64::consts::PI;
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct Vec3 {
+    x: f64,
+    y: f64,
+    z: f64,
+}
+
+// struct Bool is one byte in the header; this program passes none, but the
+// layout is declared so the mirror stays complete.
+#[repr(C)]
+struct Bool {
+    _0: u8,
+}
+
+#[repr(C)]
+struct CosmosWorld {
+    _private: [u8; 0],
+}
+
+#[repr(C)]
+struct CosmosRigidBodyBuilder {
+    _private: [u8; 0],
+}
+
+unsafe extern "C" {
+    fn cosmos_hohmann_departure_velocity(
+        mu: f64,
+        radius1: f64,
+        radius2: f64,
+        velocity: Vec3,
+        out: *mut Vec3,
+    ) -> u32;
+    fn cosmos_mean_motion(gm: f64, semi_major_axis: f64, out: *mut f64) -> u32;
+    fn cosmos_world_create(
+        dt: f64,
+        solver_iterations: u32,
+        ccd_substeps: u32,
+        orbit_integration: u32,
+        verlet_substeps: u32,
+        n_body_softening_sq: f64,
+    ) -> *mut CosmosWorld;
+    fn cosmos_world_destroy(world: *mut CosmosWorld);
+    fn cosmos_world_set_central_body(world: *mut CosmosWorld, id: i32) -> u8;
+    fn cosmos_world_add_celestial(
+        world: *mut CosmosWorld,
+        celestial_id: i32,
+        max_sh_degree: u32,
+    ) -> i32;
+    fn cosmos_satellite_builder(
+        mass: f64,
+        px: f64,
+        py: f64,
+        pz: f64,
+        vx: f64,
+        vy: f64,
+        vz: f64,
+        radius: f64,
+    ) -> *mut CosmosRigidBodyBuilder;
+    fn cosmos_world_insert_body(
+        world: *mut CosmosWorld,
+        builder: *mut CosmosRigidBodyBuilder,
+    ) -> u64;
+    fn cosmos_world_insert_body_as_gravity_source(
+        world: *mut CosmosWorld,
+        builder: *mut CosmosRigidBodyBuilder,
+        mass: f64,
+    ) -> u64;
+    fn cosmos_hill_radius_for(
+        world: *const CosmosWorld,
+        body: u64,
+        semi_major_axis: f64,
+        eccentricity: f64,
+    ) -> f64;
+    fn cosmos_world_create_shared_arena(
+        world: *mut CosmosWorld,
+        max_bodies: u32,
+        max_commands: u32,
+        out_address: *mut u64,
+        out_size: *mut u64,
+    ) -> i32;
+    fn cosmos_world_get_shared_arena_rejected_commands(world: *const CosmosWorld) -> u32;
+    fn cosmos_world_step(world: *mut CosmosWorld, dt: f64) -> i32;
+    fn cosmos_body_translation_out(world: *const CosmosWorld, body: u64, out: *mut Vec3) -> i32;
+    fn cosmos_body_linvel_out(world: *const CosmosWorld, body: u64, out: *mut Vec3) -> i32;
+    fn cosmos_world_dynamic_body_snapshot(
+        world: *const CosmosWorld,
+        out_handles: *mut u64,
+        out_values: *mut f64,
+        capacity: u32,
+    ) -> u32;
+}
+
+const MU_EARTH: f64 = 3.986004415e14; // m^3/s^2, EARTH_GM
+const MU_MOON: f64 = 4.9028e12; // m^3/s^2, MOONS[0].gm
+const G_SI: f64 = 6.6743e-11; // m^3/(kg s^2)
+const R_LEO: f64 = 7.0e6; // m, 622 km above the equator
+const R_MOON: f64 = 3.844e8; // m, the Moon's semi-major axis
+const E_MOON: f64 = 0.0549; // eccentricity of the lunar orbit
+const R_SELENE: f64 = 1.7374e6; // m, the Moon's mean radius
+const AIM: f64 = 1.0e7; // m, aimed miss distance from the Moon's centre
+const DT: f64 = 10.0; // s, one world step (the ABI cap)
+const PROBE_KG: f64 = 1000.0;
+
+fn main() {
+    unsafe {
+        // ---- 1. the analytic budget ----------------------------------------
+        // cosmos_hohmann_departure_velocity runs hohmann_transfer and applies
+        // delta_v1 along the velocity it is given, so it returns the TLI vector.
+        let v_leo = (MU_EARTH / R_LEO).sqrt();
+        let mut v_tli = Vec3::default();
+        assert_eq!(
+            cosmos_hohmann_departure_velocity(
+                MU_EARTH,
+                R_LEO,
+                R_MOON - AIM,
+                Vec3 {
+                    x: 0.0,
+                    y: v_leo,
+                    z: 0.0,
+                },
+                &mut v_tli,
+            ),
+            0,
+            "departure velocity"
+        );
+        let dv1 = (v_tli.x * v_tli.x + v_tli.y * v_tli.y + v_tli.z * v_tli.z).sqrt() - v_leo;
+
+        // Mean motion twice: the transfer's half period is pi / n, and the
+        // Moon's n says how far it travels in that time.
+        let mut n_tli = 0.0;
+        let mut n_moon = 0.0;
+        assert_eq!(
+            cosmos_mean_motion(MU_EARTH, 0.5 * (R_LEO + R_MOON - AIM), &mut n_tli),
+            0,
+            "mean motion"
+        );
+        assert_eq!(cosmos_mean_motion(MU_EARTH, R_MOON, &mut n_moon), 0);
+        let tof = PI / n_tli;
+        let phase = PI - n_moon * tof;
+        println!(
+            "v_leo {:.2}  dv1 {:.2}  v_tli {:.2} m/s",
+            v_leo, dv1, v_tli.y
+        );
+        println!("tof {:.1} s  phase {:.3} deg", tof, phase * 180.0 / PI);
+
+        // ---- 2. the world: Earth's field, the Moon as a moving source -------
+        // dt 10 s, 8 solver iterations, no CCD, 2 = Yoshida4, 1 Verlet substep,
+        // no n-body softening.
+        let world = cosmos_world_create(DT, 8, 0, 2, 1, 0.0);
+        assert!(!world.is_null(), "world create failed");
+        assert_ne!(cosmos_world_set_central_body(world, 3), 0, "central body");
+        assert!(cosmos_world_add_celestial(world, 3, 0) >= 0, "celestial");
+
+        // The probe goes in first: the command ring addresses bodies by arena
+        // index, which is insertion order, so the probe is index 0.
+        let probe = cosmos_world_insert_body(
+            world,
+            cosmos_satellite_builder(PROBE_KG, R_LEO, 0.0, 0.0, 0.0, v_leo, 0.0, 10.0),
+        );
+        assert_ne!(probe, 0, "probe insert failed");
+
+        // A body inserted as a gravity source is where the Moon is; add_moon
+        // would anchor MOONS[0] at the world origin instead.
+        let v_moon = (MU_EARTH / R_MOON).sqrt();
+        let m_moon = MU_MOON / G_SI; // the mass whose GM the world feels
+        let moon = cosmos_world_insert_body_as_gravity_source(
+            world,
+            cosmos_satellite_builder(
+                m_moon,
+                R_MOON * phase.cos(),
+                R_MOON * phase.sin(),
+                0.0,
+                -v_moon * phase.sin(),
+                v_moon * phase.cos(),
+                0.0,
+                R_SELENE,
+            ),
+            m_moon,
+        );
+        assert_ne!(moon, 0, "moon insert failed");
+
+        let hill = cosmos_hill_radius_for(world, moon, R_MOON, E_MOON);
+        println!("hill {:.4e} m  v_moon {:.2} m/s", hill, v_moon);
+
+        // ---- 3. trans-lunar injection through the command ring --------------
+        let mut base: u64 = 0;
+        let mut size: u64 = 0;
+        assert_eq!(
+            cosmos_world_create_shared_arena(world, 4, 8, &mut base, &mut size),
+            1,
+            "arena create failed"
+        );
+        let a = base as *mut u8;
+
+        // Mandatory handshake: flags bits 16..32 declare command protocol 3, and
+        // the drain rejects every command until that word is written.
+        let flags = (a.add(12) as *const u32).read_unaligned();
+        (a.add(12) as *mut u32).write_unaligned((flags & 0xFFFF) | (3 << 16));
+
+        // CommandType 2 = SetVelocity: a0..a2 is the absolute velocity in m/s.
+        let ring = (a.add(96) as *const u64).read_unaligned(); // cmd_ring_offset
+        let stride = (a.add(56) as *const u32).read_unaligned(); // cmd_slot_stride
+        let cap = (a.add(28) as *const u32).read_unaligned(); // max_commands
+        let n = (a.add(44) as *const u32).read_unaligned(); // cmd_write
+        let slot = a.add(ring as usize + (n % cap) as usize * stride as usize);
+        (slot as *mut u32).write_unaligned(2); // SetVelocity
+        (slot.add(4) as *mut u32).write_unaligned(0); // arena index of the probe
+        (slot.add(8) as *mut f64).write_unaligned(v_tli.x);
+        (slot.add(16) as *mut f64).write_unaligned(v_tli.y);
+        (slot.add(24) as *mut f64).write_unaligned(v_tli.z);
+        (a.add(44) as *mut u32).write_unaligned(n + 1); // commit
+
+        assert!(cosmos_world_step(world, DT) >= 0, "step");
+        assert_eq!(
+            cosmos_world_get_shared_arena_rejected_commands(world),
+            0,
+            "the injection command was rejected"
+        );
+
+        // ---- 4. the coast to the lunar periapsis ----------------------------
+        let mut p = Vec3::default();
+        let mut v = Vec3::default();
+        let mut mp = Vec3::default();
+        let mut mv = Vec3::default();
+        let mut inside = false;
+        let mut reached = false;
+        let mut prev = 0.0;
+        let mut dist = 0.0;
+        let mut v_rel = 0.0;
+        let mut steps = 0usize;
+        loop {
+            if steps >= 60_000 {
+                break;
+            }
+            assert!(cosmos_world_step(world, DT) >= 0, "step");
+            assert_eq!(
+                cosmos_body_translation_out(world, probe, &mut p),
+                1,
+                "probe position"
+            );
+            assert_eq!(
+                cosmos_body_linvel_out(world, probe, &mut v),
+                1,
+                "probe velocity"
+            );
+            assert_eq!(
+                cosmos_body_translation_out(world, moon, &mut mp),
+                1,
+                "moon position"
+            );
+            assert_eq!(
+                cosmos_body_linvel_out(world, moon, &mut mv),
+                1,
+                "moon velocity"
+            );
+
+            let (dx, dy, dz) = (p.x - mp.x, p.y - mp.y, p.z - mp.z);
+            let (wx, wy, wz) = (v.x - mv.x, v.y - mv.y, v.z - mv.z);
+            dist = (dx * dx + dy * dy + dz * dz).sqrt();
+            v_rel = (wx * wx + wy * wy + wz * wz).sqrt();
+            let rdot = dx * wx + dy * wy + dz * wz;
+
+            if !inside {
+                // Wait for the Hill sphere.
+                if dist < hill {
+                    inside = true;
+                    prev = rdot;
+                }
+                steps += 1;
+                continue;
+            }
+            if prev <= 0.0 && rdot > 0.0 {
+                // The range rate turns: the periapsis.
+                reached = true;
+                break;
+            }
+            prev = rdot;
+            steps += 1;
+        }
+        assert!(reached, "no lunar periapsis in {steps} steps");
+        println!("steps {steps}  r_min {dist:.4e} m  v_rel {v_rel:.2} m/s");
+
+        // ---- 5. read-back: state entries, batch snapshot, capture budget ----
+        assert_eq!(
+            cosmos_body_translation_out(world, probe, &mut p),
+            1,
+            "state position"
+        );
+        assert_eq!(
+            cosmos_body_linvel_out(world, probe, &mut v),
+            1,
+            "state velocity"
+        );
+
+        // 7 f64 per dynamic body: position x y z, then the quaternion i j k w.
+        let mut handles = [0u64; 4];
+        let mut values = [0.0f64; 4 * 7];
+        let written =
+            cosmos_world_dynamic_body_snapshot(world, handles.as_mut_ptr(), values.as_mut_ptr(), 4);
+        assert_ne!(written, 0, "snapshot");
+
+        // Match the handle, never the order.
+        let mut row = 0usize;
+        for i in 0..written as usize {
+            if handles[i] == probe {
+                row = i;
+            }
+        }
+
+        let r_geo = (p.x * p.x + p.y * p.y + p.z * p.z).sqrt();
+        let speed = (v.x * v.x + v.y * v.y + v.z * v.z).sqrt();
+        println!("state r {:.6e} m  speed {:.2} m/s", r_geo, speed);
+        println!(
+            "slot {row} ({:.6e}, {:.6e}, {:.6e}) m",
+            values[row * 7],
+            values[row * 7 + 1],
+            values[row * 7 + 2]
+        );
+
+        // Capture at the measured periapsis: circularise where the probe is.
+        let v_circ = (MU_MOON / dist).sqrt();
+        let a_lun = 1.0 / (2.0 / dist - v_rel * v_rel / MU_MOON);
+        println!(
+            "lunar alt {:.0} km  v_circ {:.2}  burn {:.2} m/s  a {:.4e} m {}",
+            (dist - R_SELENE) / 1e3,
+            v_circ,
+            v_rel - v_circ,
+            a_lun,
+            if a_lun > 0.0 { "bound" } else { "hyperbolic" }
+        );
+
+        cosmos_world_destroy(world);
+    }
+}"##;
+
 /// Earth-Moon transfer — a patched-conic walkthrough on `mps-cosmos`.
 ///
 /// Prose lives in `i18n/locales/*.ftl`; the code lives in the constants above so
@@ -691,6 +1033,7 @@ pub fn MoonTutorial() -> Element {
                 div { class: "code-lang-group",
                     pre { "data-lang": "c", code { { MO_RUN_C } } }
                     pre { "data-lang": "ffm", code { { MO_RUN_FFM } } }
+                    pre { "data-lang": "rust", code { { MO_RUN_RUST } } }
                 }
                 p { class: "p-muted", { t!("mo-s6-p2") } }
             }

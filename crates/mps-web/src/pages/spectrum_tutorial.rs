@@ -222,6 +222,176 @@ public final class SpectrumFrameFfm {
     }
 }"##;
 
+// The frame loop from a Rust host: rigid_body.h is the only contract, so the
+// by-value Bool / Vec3 and every entry are declared here.
+const SPC_S5_C1_RUST: &str = r##"// spectrum_frame.rs -- the frame loop through the C ABI from a Rust host.
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Bool {
+    _0: u8,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct Vec3 {
+    x: f64,
+    y: f64,
+    z: f64,
+}
+
+#[repr(C)]
+struct WorldHandle {
+    _private: [u8; 0],
+}
+
+unsafe extern "C" {
+    fn world_create(gravity: Vec3) -> *mut WorldHandle;
+    fn world_destroy(world: *mut WorldHandle);
+    fn world_step(world: *mut WorldHandle, delta_seconds: f64);
+    fn fluid_create(
+        world: *mut WorldHandle,
+        gravity_x: f64,
+        gravity_y: f64,
+        gravity_z: f64,
+        smoothing_radius: f64,
+        gas_constant: f64,
+        rest_density: f64,
+        viscosity: f64,
+        surface_tension: f64,
+    ) -> u32;
+    fn fluid_add_particle(
+        world: *mut WorldHandle,
+        id: u32,
+        x: f64,
+        y: f64,
+        z: f64,
+        vx: f64,
+        vy: f64,
+        vz: f64,
+        mass: f64,
+    ) -> u32;
+    fn fluid_step(world: *mut WorldHandle, id: u32, dt: f64) -> Bool;
+    fn tyndall_spectral_full_from_world(
+        world: *const WorldHandle,
+        source: u32,
+        id: u32,
+        origin: Vec3,
+        direction: Vec3,
+        length: f64,
+        smoothing_radius: f64,
+        sigma_sca_r: f64,
+        sigma_sca_g: f64,
+        sigma_sca_b: f64,
+        sigma_ext_r: f64,
+        sigma_ext_g: f64,
+        sigma_ext_b: f64,
+        phase: f64,
+        light_r: f64,
+        light_g: f64,
+        light_b: f64,
+        steps: u32,
+        orders: u32,
+        geometric_factor: f64,
+        out_r: *mut f64,
+        out_g: *mut f64,
+        out_b: *mut f64,
+    ) -> Bool;
+}
+
+const DT: f64 = 1.0 / 60.0;
+
+fn main() {
+    unsafe {
+        let world = world_create(Vec3 {
+            x: 0.0,
+            y: -9.81,
+            z: 0.0,
+        });
+        assert!(!world.is_null(), "world_create refused");
+
+        let fluid = fluid_create(world, 0.0, -9.81, 0.0, 0.25, 2000.0, 1000.0, 0.01, 0.02);
+        assert_ne!(fluid, u32::MAX, "fluid_create");
+
+        // A 16^3 block, 1 g each; the page's 80 x 80 x 16 pool is the same call
+        // at 100k particles, kept smaller here so a CPU-only run finishes.
+        for i in 0..16 {
+            for j in 0..16 {
+                for k in 0..16 {
+                    fluid_add_particle(
+                        world,
+                        fluid,
+                        i as f64 * 0.1,
+                        5.0 + k as f64 * 0.1,
+                        j as f64 * 0.1,
+                        0.0,
+                        0.0,
+                        0.0,
+                        1.0e-3,
+                    );
+                }
+            }
+        }
+
+        // The force-queue half is host memory laid out in step 2; this frame
+        // keeps the order: rigid bodies, then the fluid, then the spectrum.
+        let origin = Vec3 {
+            x: 0.0,
+            y: 8.0,
+            z: -6.0,
+        };
+        let direction = Vec3 {
+            x: 0.0,
+            y: -0.35,
+            z: 1.0,
+        };
+        let mut r = 0.0;
+        let mut g = 0.0;
+        let mut b = 0.0;
+
+        for frame in 0..600 {
+            world_step(world, DT);
+            if fluid_step(world, fluid, DT)._0 == 0 {
+                panic!("fluid_step refused");
+            }
+            if frame % 20 != 0 {
+                continue;
+            }
+
+            let ok = tyndall_spectral_full_from_world(
+                world,
+                0, /* TYNDALL_SOURCE_FLUID */
+                fluid,
+                origin,
+                direction,
+                12.0, // ray length
+                0.25, // smoothing radius, match the SPH h
+                0.9,
+                2.2,
+                5.4, // sigma_sca r/g/b
+                1.0,
+                2.5,
+                6.0, // sigma_ext r/g/b
+                0.6, // Henyey-Greenstein g
+                1.0,
+                1.0,
+                1.0, // light rgb
+                32,  // samples per segment
+                3,   // multiple-scattering orders
+                0.5, // geometric factor
+                &mut r,
+                &mut g,
+                &mut b,
+            );
+            if ok._0 != 0 {
+                println!("frame {frame:3}  rgb {r:.4} {g:.4} {b:.4}");
+            }
+        }
+
+        world_destroy(world);
+    }
+}"##;
+
 const SPC_S6_C2: &str = r##"use mps_formula::tyndall_spectral::{mie_spectral_samples, spectral_samples_to_rgb};
 
 // 120 nm dust, refractive index 1.33 + 0.001i, 81 samples across 380-780 nm
@@ -359,6 +529,7 @@ pub fn SpectrumTutorial() -> Element {
                 div { class: "code-lang-group",
                     pre { "data-lang": "jni", code { { SPC_S5_C1 } } }
                     pre { "data-lang": "ffm", code { { SPC_S5_C1_FFM } } }
+                    pre { "data-lang": "rust", code { { SPC_S5_C1_RUST } } }
                 }
                 p { class: "p-muted", { t!("spc-s5-p2") } }
             }

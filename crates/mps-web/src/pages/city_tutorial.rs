@@ -368,6 +368,135 @@ public static void main(String[] args) {
     }
 }"##;
 
+const CT_ALL_C: &str = r##"/* city.c -- six fracture-mesh buildings, a granular pile and three sources.
+   Build: cc city.c -I crates/mps-core/include -L target/release -lmps -lm */
+#include <stdint.h>
+#include <stdio.h>
+
+#include "rigid_body.h"
+
+#define DT (1.0 / 60.0)
+
+int main(void) {
+    struct WorldHandle *world = world_create((struct Vec3){ 0.0, -9.81, 0.0 });
+    uint32_t pile = 0, typhoon = 0, tornado = 0, hail = 0;
+    uint32_t buildings[6];
+    uint32_t out_bodies = 0, out_impacts = 0;
+    struct Vec3 wind;
+    int collapsed = 0;
+
+    if (world == NULL) goto fail;
+
+    /* 1. Ground, pile, material and the six buildings. */
+    RigidBodyHandleRaw ground =
+        world_insert_rigid_body(world, rigid_body_builder_build(rigid_body_builder_create(1)));
+    struct Obb slab = { { 0.0, -0.5, 0.0 }, { 200.0, 0.5, 200.0 }, { 0.0, 0.0, 0.0, 1.0 } };
+    world_insert_collider_with_parent(
+        world, collider_builder_build(collider_builder_create_obb(slab)), ground);
+
+    pile = granular_create(world, (struct Vec3){ 0.0, -9.81, 0.0 },
+                           0.6, 2.0e5, 40.0, 0.6, 0.2);
+    if (pile == UINT32_MAX) goto fail;
+
+    struct FractureMaterial material = { 30e9, 0.2, 1.0e6, 100.0, 400.0 };
+
+    struct Vec3 seeds[24];
+    for (int ix = 0; ix < 2; ix++)
+        for (int iy = 0; iy < 4; iy++)
+            for (int iz = 0; iz < 3; iz++) {
+                int s = (ix * 4 + iy) * 3 + iz;
+                seeds[s].x = -1.0 + ix * 2.0;
+                seeds[s].y = -2.4 + iy * 1.6;
+                seeds[s].z = -1.2 + iz * 1.2;
+            }
+
+    struct ShapeDesc shape = { 1 /* ShapeType_Cuboid */, 2.0, 4.0, 2.0, 0.0 };
+    for (int b = 0; b < 6; b++) {
+        double bx = -12.0 + (b % 3) * 12.0;
+        double bz = -6.0 + (b / 3) * 12.0;
+
+        buildings[b] = fracture_mesh_body_create_with_voronoi(
+            world, shape, (struct Vec3){ bx, 4.0, bz },
+            (struct Vec3){ -2.0, -4.0, -2.0 }, (struct Vec3){ 2.0, 4.0, 2.0 },
+            seeds, 24, material, Bool_FALSE, 0.05);
+        if (buildings[b] == UINT32_MAX) goto fail;
+
+        if (!fracture_mesh_body_set_trigger(world, buildings[b], 1, 2000.0)._0) goto fail;
+        if (!fracture_mesh_body_link_granular_debris(world, buildings[b], pile,
+                                                     2.0, 2000.0, 0.6)._0)
+            goto fail;
+    }
+
+    /* 2. The three sources. */
+    if (disaster_add_typhoon(world, (struct Vec3){ 30000.0, 0.0, 0.0 }, 45.0, 30000.0,
+                             (struct Vec3){ -8.0, 0.0, -3.0 }, 1.0,
+                             0.0, 0.0, 0.0, &typhoon) != ERR_OK)
+        goto fail;
+    if (disaster_add_tornado(world, (struct Vec3){ 0.0, 0.0, 0.0 }, 80.0, 12.0, 600.0,
+                             (struct Vec3){ 4.0, 0.0, 0.0 }, 1.0, 0.35, &tornado) != ERR_OK)
+        goto fail;
+    if (disaster_add_hail(world, (struct Vec3){ 0.0, 0.0, 0.0 },
+                          40.0, 400.0, 0.01, &hail) != ERR_OK)
+        goto fail;
+
+    /* 3. The frame loop: the wind at each standing building sets its stress. */
+    for (int f = 0; f < 600; f++) {
+        if (disaster_advance(world, DT) != ERR_OK) goto fail;
+
+        for (int b = 0; b < 6; b++) {
+            if (fracture_mesh_body_is_fractured(world, buildings[b])._0) continue;
+
+            if (disaster_sample_wind(world,
+                                     (struct Vec3){ -12.0 + (b % 3) * 12.0, 8.0,
+                                                    -6.0 + (b / 3) * 12.0 },
+                                     &wind) != ERR_OK)
+                goto fail;
+
+            double q = 0.5 * 1.225 * (wind.x * wind.x + wind.y * wind.y + wind.z * wind.z);
+            if (!fracture_mesh_body_set_stress(world, buildings[b], q)._0) goto fail;
+        }
+
+        if (disaster_apply_forces(world, 1.225, 1.0, 4.0, DT, Bool_TRUE,
+                                  &out_bodies, &out_impacts) != ERR_OK)
+            goto fail;
+        world_step(world, DT);
+
+        int down = 0;
+        for (int b = 0; b < 6; b++)
+            if (fracture_mesh_body_is_fractured(world, buildings[b])._0) down++;
+        if (down != collapsed) {
+            collapsed = down;
+            if (!granular_enable_collision(world, pile, 0.6, Bool_TRUE)._0) goto fail;
+        }
+
+        if (f % 120 == 0)
+            printf("t=%5.1f s collapsed=%d grains=%3u windy=%3u hail=%4u\n",
+                   f * DT, collapsed, granular_particle_count(world, pile),
+                   out_bodies, out_impacts);
+    }
+
+    /* 4. The summary. */
+    int down = 0;
+    for (int b = 0; b < 6; b++)
+        if (fracture_mesh_body_is_fractured(world, buildings[b])._0) down++;
+    printf("collapsed %d of 6, %u grains\n", down, granular_particle_count(world, pile));
+
+    /* 5. Teardown in dependency order: meshes, sources, world. */
+    for (int b = 0; b < 6; b++)
+        fracture_mesh_body_remove(world, buildings[b]);   /* a no-op after a break */
+    if (disaster_remove(world, hail) != ERR_OK) goto fail;
+    if (disaster_remove(world, tornado) != ERR_OK) goto fail;
+    if (disaster_remove(world, typhoon) != ERR_OK) goto fail;
+
+    world_destroy(world);
+    return 0;
+
+fail:
+    fprintf(stderr, "city: %s\n", last_error_message());
+    if (world != NULL) world_destroy(world);
+    return 1;
+}"##;
+
 const CT_ALL_FFM: &str = r##"// CityFfm.java -- the same simulation through java.lang.foreign: six fracture
 // meshes, three sources, 600 frames, and every entry by its C symbol name.
 package org.polaris2023.mps;
@@ -659,6 +788,404 @@ public final class CityFfm {
     }
 }"##;
 
+const CT_ALL_RUST: &str = r##"// city.rs -- the same simulation on the public C ABI: `#[repr(C)]` mirrors of
+// the header's value types and `unsafe extern "C"` declarations of its exports.
+use std::ffi::{c_char, c_void, CStr};
+
+const DT: f64 = 1.0 / 60.0;
+
+/// struct Vec3 { double x, y, z; }
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Vec3 { x: f64, y: f64, z: f64 }
+
+/// struct Quat { double i, j, k, w; }
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Quat { i: f64, j: f64, k: f64, w: f64 }
+
+/// struct Obb { Vec3 center; Vec3 half_extents; Quat rotation; }
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Obb { center: Vec3, half_extents: Vec3, rotation: Quat }
+
+/// struct Bool { uint8_t _0; } -- one byte, passed and returned by value.
+#[repr(C)]
+struct Bool { _0: u8 }
+
+/// struct ShapeDesc { uint32_t shape_type; double a, b, c, d; }
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct ShapeDesc { shape_type: u32, a: f64, b: f64, c: f64, d: f64 }
+
+/// struct FractureMaterial { double youngs_modulus, poisson_ratio, ...; }
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct FractureMaterial {
+    youngs_modulus: f64,
+    poisson_ratio: f64,
+    fracture_toughness: f64,
+    surface_energy: f64,
+    density: f64,
+}
+
+const BOOL_TRUE: Bool = Bool { _0: 1 };
+const BOOL_FALSE: Bool = Bool { _0: 0 };
+
+unsafe extern "C" {
+    fn world_create(gravity: Vec3) -> *mut c_void;
+    fn world_destroy(world: *mut c_void);
+    fn world_step(world: *mut c_void, delta_seconds: f64);
+
+    fn rigid_body_builder_create(status: u32) -> *mut c_void;
+    fn rigid_body_builder_set_translation(builder: *mut c_void, translation: Vec3);
+    fn rigid_body_builder_build(builder: *mut c_void) -> *mut c_void;
+    fn world_insert_rigid_body(world: *mut c_void, body: *mut c_void) -> u64;
+    fn collider_builder_create_obb(obb: Obb) -> *mut c_void;
+    fn collider_builder_build(builder: *mut c_void) -> *mut c_void;
+    fn world_insert_collider_with_parent(
+        world: *mut c_void,
+        collider: *mut c_void,
+        parent: u64,
+    ) -> u64;
+
+    fn granular_create(
+        world: *mut c_void,
+        gravity: Vec3,
+        particle_radius: f64,
+        normal_stiffness: f64,
+        normal_damping: f64,
+        friction: f64,
+        tangential_damping: f64,
+    ) -> u32;
+    fn granular_enable_collision(
+        world: *mut c_void,
+        id: u32,
+        particle_radius: f64,
+        enabled: Bool,
+    ) -> Bool;
+    fn granular_particle_count(world: *const c_void, id: u32) -> u32;
+
+    fn fracture_mesh_body_create_with_voronoi(
+        world: *mut c_void,
+        shape: ShapeDesc,
+        translation: Vec3,
+        aabb_min: Vec3,
+        aabb_max: Vec3,
+        seeds: *const Vec3,
+        seed_count: u32,
+        material: FractureMaterial,
+        connect_fragments: Bool,
+        edge_shrink: f64,
+    ) -> u32;
+    fn fracture_mesh_body_set_trigger(world: *mut c_void, id: u32, mode: u32, threshold: f64)
+        -> Bool;
+    fn fracture_mesh_body_link_granular_debris(
+        world: *mut c_void,
+        id: u32,
+        granular_id: u32,
+        size_threshold: f64,
+        grain_mass: f64,
+        grain_radius: f64,
+    ) -> Bool;
+    fn fracture_mesh_body_is_fractured(world: *mut c_void, id: u32) -> Bool;
+    fn fracture_mesh_body_set_stress(world: *mut c_void, id: u32, stress: f64) -> Bool;
+    fn fracture_mesh_body_remove(world: *mut c_void, id: u32) -> Bool;
+
+    fn disaster_add_typhoon(
+        world: *mut c_void,
+        center: Vec3,
+        max_wind: f64,
+        radius_max_wind: f64,
+        translation: Vec3,
+        spin: f64,
+        inflow_fraction: f64,
+        height_exponent: f64,
+        reference_height: f64,
+        out_id: *mut u32,
+    ) -> u8;
+    fn disaster_add_tornado(
+        world: *mut c_void,
+        base: Vec3,
+        max_wind: f64,
+        core_radius: f64,
+        top_height: f64,
+        translation: Vec3,
+        spin: f64,
+        updraft_fraction: f64,
+        out_id: *mut u32,
+    ) -> u8;
+    fn disaster_add_hail(
+        world: *mut c_void,
+        center: Vec3,
+        radius: f64,
+        intensity: f64,
+        hail_radius: f64,
+        out_id: *mut u32,
+    ) -> u8;
+    fn disaster_sample_wind(world: *mut c_void, point: Vec3, out_wind: *mut Vec3) -> u8;
+    fn disaster_advance(world: *mut c_void, dt: f64) -> u8;
+    fn disaster_apply_forces(
+        world: *mut c_void,
+        air_density: f64,
+        drag_coefficient: f64,
+        reference_area: f64,
+        dt: f64,
+        wake_up: Bool,
+        out_body_count: *mut u32,
+        out_impact_count: *mut u32,
+    ) -> u8;
+    fn disaster_remove(world: *mut c_void, id: u32) -> u8;
+
+    fn last_error_code() -> u32;
+    fn last_error_message() -> *const c_char;
+}
+
+/// The C ABI reports failure through the thread-local error slot, never a panic.
+fn fail(context: &str) -> ! {
+    let code = unsafe { last_error_code() };
+    let message = unsafe { CStr::from_ptr(last_error_message()) };
+    panic!("{context}: {} (code {code})", message.to_string_lossy());
+}
+
+fn main() {
+    unsafe {
+        let world = world_create(Vec3 { x: 0.0, y: -9.81, z: 0.0 });
+        if world.is_null() {
+            fail("world_create");
+        }
+
+        // 1. Ground, pile, material and the six buildings.
+        let ground = world_insert_rigid_body(
+            world,
+            rigid_body_builder_build(rigid_body_builder_create(1)), // BodyStatus_Fixed
+        );
+        let slab = Obb {
+            center: Vec3 { x: 0.0, y: -0.5, z: 0.0 },
+            half_extents: Vec3 { x: 200.0, y: 0.5, z: 200.0 },
+            rotation: Quat { i: 0.0, j: 0.0, k: 0.0, w: 1.0 },
+        };
+        world_insert_collider_with_parent(
+            world,
+            collider_builder_build(collider_builder_create_obb(slab)),
+            ground,
+        );
+
+        let pile = granular_create(
+            world,
+            Vec3 { x: 0.0, y: -9.81, z: 0.0 },
+            0.6,
+            2.0e5,
+            40.0,
+            0.6,
+            0.2,
+        );
+        if pile == u32::MAX {
+            fail("pile");
+        }
+
+        let material = FractureMaterial {
+            youngs_modulus: 30e9,
+            poisson_ratio: 0.2,
+            fracture_toughness: 1.0e6,
+            surface_energy: 100.0,
+            density: 400.0,
+        };
+
+        let mut seeds = [Vec3 { x: 0.0, y: 0.0, z: 0.0 }; 24];
+        for ix in 0..2 {
+            for iy in 0..4 {
+                for iz in 0..3 {
+                    seeds[(ix * 4 + iy) * 3 + iz] = Vec3 {
+                        x: -1.0 + ix as f64 * 2.0,
+                        y: -2.4 + iy as f64 * 1.6,
+                        z: -1.2 + iz as f64 * 1.2,
+                    };
+                }
+            }
+        }
+
+        let shape = ShapeDesc { shape_type: 1 /* Cuboid */, a: 2.0, b: 4.0, c: 2.0, d: 0.0 };
+        let mut buildings = [0u32; 6];
+        for b in 0..6 {
+            let bx = -12.0 + (b % 3) as f64 * 12.0;
+            let bz = -6.0 + (b / 3) as f64 * 12.0;
+
+            buildings[b] = fracture_mesh_body_create_with_voronoi(
+                world,
+                shape,
+                Vec3 { x: bx, y: 4.0, z: bz },
+                Vec3 { x: -2.0, y: -4.0, z: -2.0 },
+                Vec3 { x: 2.0, y: 4.0, z: 2.0 },
+                seeds.as_ptr(),
+                24,
+                material,
+                BOOL_FALSE, // connect_fragments
+                0.05,       // edge_shrink
+            );
+            if buildings[b] == u32::MAX {
+                fail("building");
+            }
+
+            if fracture_mesh_body_set_trigger(world, buildings[b], 1, 2_000.0)._0 == 0 {
+                fail("trigger");
+            }
+            if fracture_mesh_body_link_granular_debris(
+                world, buildings[b], pile, 2.0, 2_000.0, 0.6,
+            )._0 == 0
+            {
+                fail("debris link");
+            }
+        }
+
+        // 2. The three sources.
+        let mut typhoon = 0u32;
+        let mut tornado = 0u32;
+        let mut hail = 0u32;
+        if disaster_add_typhoon(
+            world,
+            Vec3 { x: 30_000.0, y: 0.0, z: 0.0 },
+            45.0,
+            30_000.0,
+            Vec3 { x: -8.0, y: 0.0, z: -3.0 },
+            1.0,
+            0.0,
+            0.0,
+            0.0,
+            &mut typhoon,
+        ) != 0
+        {
+            fail("typhoon");
+        }
+        if disaster_add_tornado(
+            world,
+            Vec3 { x: 0.0, y: 0.0, z: 0.0 },
+            80.0,
+            12.0,
+            600.0,
+            Vec3 { x: 4.0, y: 0.0, z: 0.0 },
+            1.0,
+            0.35,
+            &mut tornado,
+        ) != 0
+        {
+            fail("tornado");
+        }
+        if disaster_add_hail(
+            world,
+            Vec3 { x: 0.0, y: 0.0, z: 0.0 },
+            40.0,
+            400.0,
+            0.01,
+            &mut hail,
+        ) != 0
+        {
+            fail("hail");
+        }
+
+        // 3. The frame loop: the wind at each standing building sets its stress.
+        let mut out_bodies = 0u32;
+        let mut out_impacts = 0u32;
+        let mut collapsed = 0usize;
+
+        for f in 0..600 {
+            if disaster_advance(world, DT) != 0 {
+                fail("advance");
+            }
+
+            for b in 0..6 {
+                if fracture_mesh_body_is_fractured(world, buildings[b])._0 != 0 {
+                    continue; // false also answers for a stale id
+                }
+
+                let mut wind = Vec3 { x: 0.0, y: 0.0, z: 0.0 };
+                if disaster_sample_wind(
+                    world,
+                    Vec3 {
+                        x: -12.0 + (b % 3) as f64 * 12.0,
+                        y: 8.0,
+                        z: -6.0 + (b / 3) as f64 * 12.0,
+                    },
+                    &mut wind,
+                ) != 0
+                {
+                    fail("wind");
+                }
+
+                let q = 0.5 * 1.225 * (wind.x * wind.x + wind.y * wind.y + wind.z * wind.z);
+                if fracture_mesh_body_set_stress(world, buildings[b], q)._0 == 0 {
+                    fail("stress");
+                }
+            }
+
+            if disaster_apply_forces(
+                world,
+                1.225,
+                1.0,
+                4.0,
+                DT,
+                BOOL_TRUE,
+                &mut out_bodies,
+                &mut out_impacts,
+            ) != 0
+            {
+                fail("apply");
+            }
+            world_step(world, DT);
+
+            let mut down = 0usize;
+            for b in 0..6 {
+                if fracture_mesh_body_is_fractured(world, buildings[b])._0 != 0 {
+                    down += 1;
+                }
+            }
+            if down != collapsed {
+                collapsed = down;
+                if granular_enable_collision(world, pile, 0.6, BOOL_TRUE)._0 == 0 {
+                    fail("coupling");
+                }
+            }
+
+            if f % 120 == 0 {
+                println!(
+                    "t={:5.1} s collapsed={collapsed} grains={:3} windy={out_bodies:3} \
+                     hail={out_impacts:4}",
+                    f as f64 * DT,
+                    granular_particle_count(world, pile)
+                );
+            }
+        }
+
+        // 4. The summary.
+        let mut down = 0usize;
+        for b in 0..6 {
+            if fracture_mesh_body_is_fractured(world, buildings[b])._0 != 0 {
+                down += 1;
+            }
+        }
+        println!(
+            "collapsed {down} of 6, {} grains",
+            granular_particle_count(world, pile)
+        );
+
+        // 5. Teardown in dependency order: meshes, sources, world.
+        for b in 0..6 {
+            fracture_mesh_body_remove(world, buildings[b]); // a no-op after a break
+        }
+        if disaster_remove(world, hail) != 0 {
+            fail("hail id");
+        }
+        if disaster_remove(world, tornado) != 0 {
+            fail("tornado id");
+        }
+        if disaster_remove(world, typhoon) != 0 {
+            fail("typhoon id");
+        }
+
+        world_destroy(world);
+    }
+}"##;
+
 /// City tutorial — a block of fracture meshes hit by a typhoon, a tornado and a
 /// hailstorm, with the debris routed into a granular body.
 ///
@@ -792,11 +1319,13 @@ pub fn CityTutorial() -> Element {
         div { class: "section-divider",
             h2 { class: "section-heading", { t!("ct-s6-title") } }
             p { class: "p-lead", { t!("ct-s6-p1") } }
-            // No C frame: this program is already the JNI host, so the original
-            // stays in the jni frame and only the FFM variant is added.
+            // Four frames: the C ABI is the reference, the JNI and FFM hosts
+            // reach the same exports, and the Rust host links them directly.
             div { class: "code-lang-group",
+                pre { "data-lang": "c", code { { CT_ALL_C } } }
                 pre { "data-lang": "jni", code { { CT_ALL } } }
                 pre { "data-lang": "ffm", code { { CT_ALL_FFM } } }
+                pre { "data-lang": "rust", code { { CT_ALL_RUST } } }
             }
             p { class: "p-muted", { t!("ct-s6-p2") } }
         }

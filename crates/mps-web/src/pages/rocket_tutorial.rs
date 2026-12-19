@@ -83,6 +83,168 @@ int r = (int) cosmosWorldStep.invokeExact(world, DT);  // drain -> integrate -> 
 if (r < 0) throw new IllegalStateException(
         "step " + r + ", err " + (int) lastErrorCode.invokeExact());"##;
 
+// The burn loop from a Rust host: the stage table, the mass arithmetic and the
+// arena header stay host code, so only the step call and the error slot are
+// declared. The full three-stage ascent (separations, pose seqlock, closed-loop
+// stage-3 cutoff) is crates/mps-test/src/cosmos/rocket.rs.
+const RKT_S4_C1_RUST: &str = r##"// rocket_burn.rs -- one burn stage through the C ABI from a Rust host.
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct Vec3 {
+    x: f64,
+    y: f64,
+    z: f64,
+}
+
+// struct Bool is one byte in the header; this program passes none, but the
+// layout is declared so the mirror stays complete.
+#[repr(C)]
+struct Bool {
+    _0: u8,
+}
+
+#[repr(C)]
+struct CosmosWorld {
+    _private: [u8; 0],
+}
+
+#[repr(C)]
+struct CosmosRigidBodyBuilder {
+    _private: [u8; 0],
+}
+
+unsafe extern "C" {
+    fn cosmos_world_create(
+        dt: f64,
+        solver_iterations: u32,
+        ccd_substeps: u32,
+        orbit_integration: u32,
+        verlet_substeps: u32,
+        n_body_softening_sq: f64,
+    ) -> *mut CosmosWorld;
+    fn cosmos_world_destroy(world: *mut CosmosWorld);
+    fn cosmos_world_set_central_body(world: *mut CosmosWorld, id: i32) -> u8;
+    fn cosmos_world_add_celestial(
+        world: *mut CosmosWorld,
+        celestial_id: i32,
+        max_sh_degree: u32,
+    ) -> i32;
+    fn cosmos_satellite_builder(
+        mass: f64,
+        px: f64,
+        py: f64,
+        pz: f64,
+        vx: f64,
+        vy: f64,
+        vz: f64,
+        radius: f64,
+    ) -> *mut CosmosRigidBodyBuilder;
+    fn cosmos_world_insert_body(
+        world: *mut CosmosWorld,
+        builder: *mut CosmosRigidBodyBuilder,
+    ) -> u64;
+    fn cosmos_world_create_shared_arena(
+        world: *mut CosmosWorld,
+        max_bodies: u32,
+        max_commands: u32,
+        out_address: *mut u64,
+        out_size: *mut u64,
+    ) -> i32;
+    fn cosmos_world_step(world: *mut CosmosWorld, dt: f64) -> i32;
+    fn cosmos_body_linvel_out(world: *const CosmosWorld, body: u64, out: *mut Vec3) -> i32;
+    fn last_error_code() -> u32;
+}
+
+const MU_EARTH: f64 = 3.986004415e14; // m^3/s^2
+const R_LEO: f64 = 7.0e6; // m, 622 km altitude
+const G0: f64 = 9.80665;
+const DT: f64 = 0.5; // s, one burn step
+const BURN_S: f64 = 60.0;
+
+// Stage 3 of the table: dry mass, propellant, thrust, Isp.
+const DRY: f64 = 12_000.0;
+const PROPELLANT: f64 = 105_000.0;
+const THRUST: f64 = 1_000_000.0;
+const ISP: f64 = 421.0;
+
+// CommandType 0 = AddForce; the slot offsets are the shared arena protocol v3.
+unsafe fn write_command(a: *mut u8, cmd: u32, body_index: u32, fx: f64, fy: f64, fz: f64) {
+    unsafe {
+        let ring = (a.add(96) as *const u64).read_unaligned(); // cmd_ring_offset
+        let stride = (a.add(56) as *const u32).read_unaligned(); // cmd_slot_stride
+        let cap = (a.add(28) as *const u32).read_unaligned(); // max_commands
+        let n = (a.add(44) as *const u32).read_unaligned(); // cmd_write = pending commands
+        let slot = a.add(ring as usize + (n % cap) as usize * stride as usize);
+        (slot as *mut u32).write_unaligned(cmd);
+        (slot.add(4) as *mut u32).write_unaligned(body_index); // arena index, not the handle
+        (slot.add(8) as *mut f64).write_unaligned(fx);
+        (slot.add(16) as *mut f64).write_unaligned(fy);
+        (slot.add(24) as *mut f64).write_unaligned(fz);
+        (a.add(44) as *mut u32).write_unaligned(n + 1); // commit: the next step drains it
+    }
+}
+
+fn main() {
+    unsafe {
+        // A fresh world for the stage: Earth with the point-mass field.
+        let world = cosmos_world_create(DT, 8, 0, 2, 1, 0.0);
+        assert!(!world.is_null(), "world creation failed");
+        assert_ne!(cosmos_world_set_central_body(world, 3), 0, "central body");
+        assert!(cosmos_world_add_celestial(world, 3, 0) >= 0, "celestial");
+
+        let m0 = DRY + PROPELLANT; // mass at this stage's ignition
+        let mdot = THRUST / (ISP * G0);
+        let v_leo = (MU_EARTH / R_LEO).sqrt();
+        let body = cosmos_world_insert_body(
+            world,
+            cosmos_satellite_builder(m0, R_LEO, 0.0, 0.0, 0.0, v_leo, 0.0, 10.0),
+        );
+        assert_ne!(body, 0, "insert failed");
+
+        let mut base: u64 = 0;
+        let mut size: u64 = 0;
+        assert_eq!(
+            cosmos_world_create_shared_arena(world, 4, 64, &mut base, &mut size),
+            1,
+            "arena"
+        );
+        let a = base as *mut u8;
+
+        // Mandatory handshake: flags bits 16..32 declare command protocol 3.
+        let flags = (a.add(12) as *const u32).read_unaligned();
+        (a.add(12) as *mut u32).write_unaligned((flags & 0xFFFF) | (3 << 16));
+
+        let mut t = 0.0;
+        let mut v = Vec3::default();
+        while t < BURN_S {
+            let m = m0 - mdot * t; // what the mass WOULD be
+            let thrust = THRUST * m0 / m; // so a = F/m0 = T/m (fact 1)
+            // Prograde at the insertion point; the page's PITCH table splits the
+            // same thrust between along-track and local vertical.
+            write_command(
+                a, 0, /* AddForce */
+                0, /* body index */
+                0.0, thrust, 0.0,
+            );
+            let r = cosmos_world_step(world, DT); // drain -> integrate -> publish
+            if r < 0 {
+                panic!("step {r}, err {}", last_error_code());
+            }
+            assert_eq!(cosmos_body_linvel_out(world, body, &mut v), 1);
+            t += DT;
+        }
+
+        let speed = (v.x * v.x + v.y * v.y + v.z * v.z).sqrt();
+        println!(
+            "after {BURN_S:.0} s: v {speed:.2} m/s, propellant {:.0} kg",
+            mdot * t
+        );
+
+        cosmos_world_destroy(world);
+    }
+}"##;
+
 /// A three-stage rocket reaches orbit — migrated from the README.
 ///
 /// Prose lives in `i18n/locales/*.ftl`; code lives in the constants above so a
@@ -180,6 +342,7 @@ pub fn RocketTutorial() -> Element {
                 div { class: "code-lang-group",
                     pre { "data-lang": "jni", code { { RKT_S4_C1 } } }
                     pre { "data-lang": "ffm", code { { RKT_S4_C1_FFM } } }
+                    pre { "data-lang": "rust", code { { RKT_S4_C1_RUST } } }
                 }
                 p { class: "p-muted", { t!("rkt-s4-p2") } }
             }

@@ -410,6 +410,235 @@ body2 linvel.y = 2.000000 (expected 2)
 rejected commands: 0
 command ring ok"##;
 
+const CQ_MAIN_RUST: &str = r##"// command_ring.rs - the same frame against the C ABI from Rust.
+// rigid_body.h publishes the command slot offsets (MPS_CORE_CMD_*); the arena
+// header offsets are the protocol's (mps_arena::header), named here once.
+//
+// Build: cargo build --release -p mps-jni
+//        rustc command_ring.rs --edition 2024 -L target/release -lmps
+
+use std::sync::atomic::{AtomicU32, Ordering};
+
+#[derive(Clone, Copy)]
+#[repr(C)]
+struct Vec3 {
+    x: f64,
+    y: f64,
+    z: f64,
+}
+
+#[derive(Clone, Copy)]
+#[repr(C)]
+struct Bool(u8);
+
+#[repr(C)]
+struct WorldHandle {
+    _opaque: [u8; 0],
+}
+
+#[repr(C)]
+struct RigidBodyBuilderHandle {
+    _opaque: [u8; 0],
+}
+
+#[repr(C)]
+struct RigidBodyMemHandle {
+    _opaque: [u8; 0],
+}
+
+unsafe extern "C" {
+    fn world_create(gravity: Vec3) -> *mut WorldHandle;
+    fn world_destroy(world: *mut WorldHandle);
+    fn world_step(world: *mut WorldHandle, dt: f64);
+    fn last_error_code() -> u32;
+
+    fn rigid_body_builder_create(status: u32) -> *mut RigidBodyBuilderHandle;
+    fn rigid_body_builder_set_translation(builder: *mut RigidBodyBuilderHandle,
+                                          translation: Vec3);
+    fn rigid_body_builder_set_additional_mass(builder: *mut RigidBodyBuilderHandle, mass: f64);
+    fn rigid_body_builder_build(builder: *mut RigidBodyBuilderHandle)
+        -> *mut RigidBodyMemHandle;
+    fn world_insert_rigid_body(world: *mut WorldHandle,
+                               memory_handle: *mut RigidBodyMemHandle) -> u64;
+    fn rigid_body_get_linvel_out(world: *const WorldHandle, handle: u64, out: *mut Vec3);
+
+    fn world_create_shared_arena(world: *mut WorldHandle, max_bodies: u32,
+                                 max_colliders: u32, max_events: u32, max_commands: u32,
+                                 out_address: *mut u64, out_size: *mut u64) -> Bool;
+    fn world_shared_arena_descriptor(world: *const WorldHandle, out: *mut u64,
+                                     capacity: u32) -> u32;
+    fn world_get_shared_arena_rejected_commands(world: *const WorldHandle) -> u32;
+    fn world_destroy_shared_arena(world: *mut WorldHandle);
+}
+
+// Arena header words: u32 unless the comment says u64.
+const OFF_FLAGS: usize = 12;             // bits 0..16 arena flags, 16..32 host protocol
+const OFF_CMD_WRITE: usize = 44;         // command write index / pending count
+const OFF_BODY_SLOT_STRIDE: usize = 48;  // bytes per body hot slot
+const OFF_CMD_SLOT_STRIDE: usize = 56;   // bytes per command slot (64 in v3)
+const OFF_HANDLE_MAP: usize = 64;        // u64: offset of the index -> handle map
+const OFF_CMD_RING: usize = 96;          // u64: offset of the command ring
+const OFF_CMD_REJECTED: usize = 124;     // cumulative rejected-command counter
+const OFF_BODY_SLOTS: usize = 152;       // u64: published base of the body slots
+
+// Body hot slot: pos 8..32, linvel 32..56, angvel 56..80.
+const OFF_SLOT_LINVEL_Y: usize = 40;
+
+// rigid_body.h: CommandType_AddForce = 0, SetVelocity = 2, ApplyImpulse = 4.
+const ADD_FORCE: u32 = 0;
+const SET_VELOCITY: u32 = 2;
+const APPLY_IMPULSE: u32 = 4;
+const MPS_CORE_ARENA_FLAG_SEGMENTED: u32 = 1;
+const MPS_CMD_PROTOCOL_VERSION: u32 = 3;
+const MPS_CMD_HOST_PROTOCOL_SHIFT: u32 = 16;
+
+// rigid_body.h: cmd_type at 0, body_index at 4, arguments from 8, 8 bytes each.
+const OFF_CMD_TYPE: usize = 0;
+const OFF_CMD_BODY: usize = 4;
+const OFF_CMD_ARG0: usize = 8;
+const CMD_ARG_STRIDE: usize = 8;
+
+unsafe fn hdr_u32(base: *const u8, offset: usize) -> u32 {
+    unsafe { (base.add(offset) as *const u32).read_unaligned() }
+}
+
+unsafe fn hdr_u64(base: *const u8, offset: usize) -> u64 {
+    unsafe { (base.add(offset) as *const u64).read_unaligned() }
+}
+
+unsafe fn put_u32(base: *mut u8, offset: usize, value: u32) {
+    unsafe { (base.add(offset) as *mut u32).write_unaligned(value) }
+}
+
+// Complete one command slot, then publish it with the index bump. The bump is
+// the release, so every slot byte above must be written before it.
+unsafe fn ring_push(base: *mut u8, command_type: u32, body: u32,
+                    a0: f64, a1: f64, a2: f64) {
+    unsafe {
+        let index = hdr_u32(base, OFF_CMD_WRITE);
+        let stride = hdr_u32(base, OFF_CMD_SLOT_STRIDE) as usize;
+        let slot = base.add(hdr_u64(base, OFF_CMD_RING) as usize + index as usize * stride);
+
+        put_u32(slot, OFF_CMD_TYPE, command_type);
+        put_u32(slot, OFF_CMD_BODY, body);
+        for (axis, value) in [a0, a1, a2].into_iter().enumerate() {
+            (slot.add(OFF_CMD_ARG0 + axis * CMD_ARG_STRIDE) as *mut f64)
+                .write_unaligned(value);
+        }
+
+        AtomicU32::from_ptr(base.add(OFF_CMD_WRITE) as *mut u32)
+            .store(index + 1, Ordering::Release);
+    }
+}
+
+unsafe fn make_body(world: *mut WorldHandle, x: f64) -> u64 {
+    unsafe {
+        let builder = rigid_body_builder_create(0);              // BodyStatus_Dynamic
+        if builder.is_null() {
+            panic!("rigid_body_builder_create: {}", last_error_code());
+        }
+        rigid_body_builder_set_translation(builder, Vec3 { x, y: 0.0, z: 0.0 });
+        rigid_body_builder_set_additional_mass(builder, 1.0);    // 1 kg, no collider
+        let handle = world_insert_rigid_body(world, rigid_body_builder_build(builder));
+        if handle == 0 {
+            panic!("world_insert_rigid_body: {}", last_error_code());
+        }
+        handle
+    }
+}
+
+fn main() {
+    unsafe {
+        let world = world_create(Vec3 { x: 0.0, y: 0.0, z: 0.0 });
+        if world.is_null() {
+            panic!("world_create: {}", last_error_code());
+        }
+        let handles = [
+            make_body(world, 0.0),
+            make_body(world, 2.0),
+            make_body(world, 4.0),
+        ];
+
+        // Every capacity has to be above zero. The two out-parameters are
+        // optional: the descriptor is the one call a host maps with.
+        let created = world_create_shared_arena(
+            world, 8, 8, 8, 64, std::ptr::null_mut(), std::ptr::null_mut());
+        if created.0 == 0 {
+            panic!("world_create_shared_arena: {}", last_error_code());
+        }
+
+        let mut descriptor = [0_u64; 3];
+        if world_shared_arena_descriptor(world, descriptor.as_mut_ptr(), 3) != 3 {
+            panic!("descriptor: {}", last_error_code());
+        }
+        let base = descriptor[0] as *mut u8;
+        if hdr_u32(base, OFF_FLAGS) & MPS_CORE_ARENA_FLAG_SEGMENTED != 0 {
+            panic!("segmented arena: map the segments instead");
+        }
+
+        // Handshake, once, before the first command.
+        let flags = hdr_u32(base, OFF_FLAGS);
+        let host_bits = MPS_CMD_PROTOCOL_VERSION << MPS_CMD_HOST_PROTOCOL_SHIFT;
+        put_u32(base, OFF_FLAGS,
+                (flags & ((1 << MPS_CMD_HOST_PROTOCOL_SHIFT) - 1)) | host_bits);
+
+        // One 60 Hz command frame: three commands, three command types.
+        ring_push(base, SET_VELOCITY, 0, 0.0, 5.0, 0.0);
+        ring_push(base, APPLY_IMPULSE, 1, 0.0, 2.0, 0.0);
+        ring_push(base, ADD_FORCE, 2, 0.0, 480.0, 0.0);
+
+        for _ in 0..4 {
+            world_step(world, 1.0 / 240.0);        // four 240 Hz steps = one 1/60 s frame
+        }
+
+        // An arena index is a position, not a handle: prove the map still names
+        // the bodies this scene inserted before trusting indices 0, 1 and 2.
+        let map = hdr_u64(base, OFF_HANDLE_MAP);
+        if map == 0 {
+            panic!("no body handle map");
+        }
+        for (index, &handle) in handles.iter().enumerate() {
+            if hdr_u64(base, map as usize + index * 8) != handle {
+                panic!("arena index no longer matches insert order");
+            }
+        }
+
+        let body_slots = hdr_u64(base, OFF_BODY_SLOTS) as usize;
+        let body_stride = hdr_u32(base, OFF_BODY_SLOT_STRIDE) as usize;
+        let expected = [5.0, 2.0, 2.0];
+        let mut from_abi = Vec3 { x: 0.0, y: 0.0, z: 0.0 };
+        for (index, &handle) in handles.iter().enumerate() {
+            let from_slot = (base.add(body_slots + index * body_stride + OFF_SLOT_LINVEL_Y)
+                as *const f64)
+                .read_unaligned();
+
+            rigid_body_get_linvel_out(world, handle, &mut from_abi);   // second path
+            if from_slot != from_abi.y {
+                panic!("hot slot and rigid_body_get_linvel_out disagree");
+            }
+
+            println!("body{index} linvel.y = {from_slot:.6} (expected {:.0})", expected[index]);
+            if (from_slot - expected[index]).abs() > 1e-9 {
+                panic!("velocity mismatch");
+            }
+        }
+
+        let rejected = hdr_u32(base, OFF_CMD_REJECTED);
+        if rejected != world_get_shared_arena_rejected_commands(world) {
+            panic!("rejected counter reads differently through the ABI");
+        }
+        println!("rejected commands: {rejected}");
+        if rejected != 0 {
+            panic!("a command was rejected; read last_error_message");
+        }
+
+        // Stop touching `base` before this: the mapping dies with the arena.
+        world_destroy_shared_arena(world);
+        world_destroy(world);
+        println!("command ring ok");
+    }
+}"##;
+
 /// Command ring — the fixed-step host loop and the ten CommandType values.
 ///
 /// The prose is in `i18n/locales/*.ftl` (`cq-*`); the code lives in the
@@ -602,6 +831,7 @@ pub fn CommandRingTutorial() -> Element {
                 pre { "data-lang": "c", code { { CQ_MAIN_C } } }
                 pre { "data-lang": "jni", code { { CQ_MAIN_JNI } } }
                 pre { "data-lang": "ffm", code { { CQ_MAIN_FFM } } }
+                pre { "data-lang": "rust", code { { CQ_MAIN_RUST } } }
             }
 
             p { class: "p-muted", { t!("cq-s6-p2") } }

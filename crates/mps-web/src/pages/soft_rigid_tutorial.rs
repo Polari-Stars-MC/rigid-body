@@ -632,6 +632,255 @@ public final class SoftRigidFfm {
 }
 "##;
 
+const SR_MAIN_RUST: &str = r##"// soft_rigid.rs - three rigid boxes, a soft ball and a draped sheet on one
+// floor, through the C ABI.  Build: rustc soft_rigid.rs -L target/release
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct Vec3 { x: f64, y: f64, z: f64 }
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct Quat { i: f64, j: f64, k: f64, w: f64 }
+
+// struct Bool is one byte: a non-zero field is true.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Bool { _0: u8 }
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct Sphere { center: Vec3, radius: f64 }
+
+// Obb carries a local centre, half extents and a rotation.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct Obb { center: Vec3, half_extents: Vec3, rotation: Quat }
+
+// Handles stay opaque: only the pointer value crosses this boundary.
+#[repr(C)]
+struct WorldHandle { _private: [u8; 0] }
+#[repr(C)]
+struct RigidBodyBuilderHandle { _private: [u8; 0] }
+#[repr(C)]
+struct RigidBodyMemHandle { _private: [u8; 0] }
+#[repr(C)]
+struct ColliderBuilderHandle { _private: [u8; 0] }
+#[repr(C)]
+struct ColliderMemHandle { _private: [u8; 0] }
+
+#[link(name = "mps")]
+unsafe extern "C" {
+    fn world_create(gravity: Vec3) -> *mut WorldHandle;
+    fn world_destroy(world: *mut WorldHandle);
+    fn world_step(world: *mut WorldHandle, delta_seconds: f64);
+    fn world_set_integration_parameters(world: *mut WorldHandle, dt: f64,
+                                        solver_iterations: u32, ccd_substeps: u32) -> Bool;
+    fn world_insert_collider(world: *mut WorldHandle,
+                             memory_handle: *mut ColliderMemHandle) -> u64;
+    fn world_insert_collider_with_parent(world: *mut WorldHandle,
+                                         memory_handle: *mut ColliderMemHandle,
+                                         parent: u64) -> u64;
+    fn rigid_body_builder_create(status: u32) -> *mut RigidBodyBuilderHandle;
+    fn rigid_body_builder_build(builder: *mut RigidBodyBuilderHandle) -> *mut RigidBodyMemHandle;
+    fn rigid_body_builder_set_translation(builder: *mut RigidBodyBuilderHandle,
+                                          translation: Vec3);
+    fn rigid_body_builder_set_additional_mass(builder: *mut RigidBodyBuilderHandle, mass: f64);
+    fn world_insert_rigid_body(world: *mut WorldHandle,
+                               memory_handle: *mut RigidBodyMemHandle) -> u64;
+    fn rigid_body_get_translation_out(world: *const WorldHandle, handle: u64,
+                                      out_translation: *mut Vec3);
+    fn collider_builder_create(shape_type: u32, shape_data: Vec3) -> *mut ColliderBuilderHandle;
+    fn collider_builder_create_obb(obb: Obb) -> *mut ColliderBuilderHandle;
+    fn collider_builder_create_sphere(sphere: Sphere) -> *mut ColliderBuilderHandle;
+    fn collider_builder_create_halfspace(normal: Vec3) -> *mut ColliderBuilderHandle;
+    fn collider_builder_build(builder: *mut ColliderBuilderHandle) -> *mut ColliderMemHandle;
+    fn collider_builder_set_friction(builder: *mut ColliderBuilderHandle, friction: f64);
+    fn soft_body_create(world: *mut WorldHandle, gravity: Vec3) -> u32;
+    fn soft_body_configure_solver(world: *mut WorldHandle, id: u32, solver_mode: u32,
+                                  iterations: u32, compliance: f64) -> Bool;
+    fn soft_body_set_damping(world: *mut WorldHandle, id: u32, d: f64) -> Bool;
+    fn soft_body_add_particle(world: *mut WorldHandle, id: u32, x: f64, y: f64, z: f64,
+                              mass: f64, pinned: Bool) -> u32;
+    fn soft_body_add_distance_constraint(world: *mut WorldHandle, id: u32, a: u32, b: u32,
+                                         compliance: f64) -> Bool;
+    fn soft_body_add_bending(world: *mut WorldHandle, id: u32, p: u32, q: u32) -> Bool;
+    fn soft_body_build_tetra_mesh(world: *mut WorldHandle, gravity: Vec3,
+                                  particles: *const Vec3, particles_len: u32,
+                                  tets: *const u32, tets_len: u32, particle_mass: f64,
+                                  compliance: f64, iterations: u32) -> u32;
+    fn soft_body_enable_collision(world: *mut WorldHandle, id: u32,
+                                  particle_radius: f64, enabled: Bool) -> Bool;
+    fn soft_body_read_particles(world: *const WorldHandle, id: u32, out_pos: *mut Vec3,
+                                out_inv_mass: *mut f64, capacity: u32) -> u32;
+    fn soft_body_read_contact_force(world: *const WorldHandle, id: u32, out_fx: *mut f64,
+                                    out_fy: *mut f64, out_fz: *mut f64,
+                                    capacity: u32) -> u32;
+    fn last_error_code() -> u32;
+}
+
+const TRUE: Bool = Bool { _0: 1 };
+
+fn v3(x: f64, y: f64, z: f64) -> Vec3 { Vec3 { x, y, z } }
+
+// box is a dynamic body plus a local OBB collider.
+unsafe fn add_box(world: *mut WorldHandle, y: f64, mass: f64) -> u64 {
+    // SAFETY: world is live for the whole scene.
+    unsafe {
+        let rb = rigid_body_builder_create(0);              // BodyStatus_Dynamic
+        rigid_body_builder_set_translation(rb, v3(0.0, y, 0.0));
+        rigid_body_builder_set_additional_mass(rb, mass);
+        let body = world_insert_rigid_body(world, rigid_body_builder_build(rb));
+
+        // The collider is local to the body: centre 0, half extents 0.4 x 0.2 x 0.4.
+        let shape = Obb { center: v3(0.0, 0.0, 0.0), half_extents: v3(0.4, 0.2, 0.4),
+                          rotation: Quat { i: 0.0, j: 0.0, k: 0.0, w: 1.0 } };
+        let cb = collider_builder_create_obb(shape);
+        collider_builder_set_friction(cb, 0.8);
+        world_insert_collider_with_parent(world, collider_builder_build(cb), body);
+        body
+    }
+}
+
+// A seven-particle octahedron: centre, six axis points, eight tetrahedra.
+unsafe fn add_ball(world: *mut WorldHandle) -> u32 {
+    // SAFETY: world is live for the whole scene.
+    unsafe {
+        let p = [
+            v3(0.0, 2.2, 0.0), v3(0.35, 2.2, 0.0), v3(-0.35, 2.2, 0.0),
+            v3(0.0, 2.55, 0.0), v3(0.0, 1.85, 0.0), v3(0.0, 2.2, 0.35),
+            v3(0.0, 2.2, -0.35),
+        ];
+        let tets: [u32; 32] = [
+            0, 1, 3, 5, 0, 3, 2, 5, 0, 2, 4, 5, 0, 4, 1, 5,
+            0, 1, 3, 6, 0, 3, 2, 6, 0, 2, 4, 6, 0, 4, 1, 6,
+        ];
+        let id = soft_body_build_tetra_mesh(world, v3(0.0, -9.81, 0.0),
+                                            p.as_ptr(), 7, tets.as_ptr(), 8,
+                                            0.02, 1.0e-4, 8);
+        if id == u32::MAX { return id; }
+        if soft_body_set_damping(world, id, 0.02)._0 == 0 { return u32::MAX; }
+        id
+    }
+}
+
+// An 8 x 8 sheet of distance constraints with the four corners pinned.
+unsafe fn add_sheet(world: *mut WorldHandle) -> u32 {
+    // SAFETY: world is live for the whole scene.
+    unsafe {
+        let id = soft_body_create(world, v3(0.0, -9.81, 0.0));
+        if id == u32::MAX { return id; }
+        if soft_body_configure_solver(world, id, 1, 8, 1.0e-4)._0 == 0 { return u32::MAX; }
+
+        let n = 8usize;
+        let (spacing, y0) = (0.18, 1.5);
+        let (x0, z0) = (1.6 - 3.5 * spacing, -3.5 * spacing);
+        for row in 0..n {
+            for col in 0..n {
+                // Pin the four corners above the sphere so the sheet drapes.
+                let pinned = (row == 0 || row == n - 1) && (col == 0 || col == n - 1);
+                let pin = Bool { _0: if pinned { 1 } else { 0 } };
+                let added = soft_body_add_particle(
+                    world, id, x0 + col as f64 * spacing, y0,
+                    z0 + row as f64 * spacing, 0.01, pin);
+                if added == u32::MAX { return u32::MAX; }
+            }
+        }
+
+        for row in 0..n {
+            for col in 0..n {
+                let i = (row * n + col) as u32;
+                if col + 1 < n
+                    && soft_body_add_distance_constraint(world, id, i, i + 1, 0.0)._0 == 0 {
+                    return u32::MAX;
+                }
+                if row + 1 < n
+                    && soft_body_add_distance_constraint(world, id, i, i + n as u32, 0.0)._0 == 0 {
+                    return u32::MAX;
+                }
+                if row + 1 < n && col + 1 < n
+                    && soft_body_add_bending(world, id, i, i + n as u32 + 1)._0 == 0 {
+                    return u32::MAX;
+                }
+            }
+        }
+        if soft_body_set_damping(world, id, 0.02)._0 == 0 { return u32::MAX; }
+        id
+    }
+}
+
+fn main() {
+    // SAFETY: the world cdylib is loaded for the process lifetime, and every
+    // handle below comes from a create call on this world in this function.
+    unsafe {
+        let world = world_create(v3(0.0, -9.81, 0.0));
+        if world.is_null() { return; }
+        if world_set_integration_parameters(world, 1.0 / 60.0, 8, 0)._0 == 0 {
+            world_destroy(world);
+            return;
+        }
+
+        // Floor: a fixed half-space with its normal up.
+        world_insert_collider(world,
+            collider_builder_build(collider_builder_create_halfspace(v3(0.0, 1.0, 0.0))));
+
+        add_box(world, 0.2, 0.5);
+        add_box(world, 0.6, 0.5);
+        let upper = add_box(world, 1.0, 0.5);
+
+        // Fixed sphere, then the soft ball above the stack and the sheet above it.
+        let sphere = Sphere { center: v3(1.6, 0.6, 0.0), radius: 0.5 };
+        world_insert_collider(world,
+            collider_builder_build(collider_builder_create_sphere(sphere)));
+
+        let ball = add_ball(world);
+        let sheet = add_sheet(world);
+        if ball == u32::MAX || sheet == u32::MAX {
+            println!("soft body build failed: {}", last_error_code());
+            world_destroy(world);
+            return;
+        }
+
+        // Enable collision after every particle exists; adding particles later
+        // does not rebuild the proxies.
+        if soft_body_enable_collision(world, ball, 0.06, TRUE)._0 == 0
+            || soft_body_enable_collision(world, sheet, 0.05, TRUE)._0 == 0 {
+            println!("enable collision: {}", last_error_code());
+            world_destroy(world);
+            return;
+        }
+
+        for frame in 0..300 {
+            world_step(world, 1.0 / 60.0);
+            if last_error_code() != 0 {
+                println!("step {}: {}", frame, last_error_code());
+                break;
+            }
+        }
+
+        let mut top = Vec3::default();
+        rigid_body_get_translation_out(world, upper, &mut top);
+
+        let (mut fx, mut fy, mut fz) = ([0.0f64; 7], [0.0f64; 7], [0.0f64; 7]);
+        let contacts = soft_body_read_contact_force(world, ball, fx.as_mut_ptr(),
+                                                    fy.as_mut_ptr(), fz.as_mut_ptr(), 7);
+
+        let mut sheet_pos = [Vec3::default(); 64];
+        let n = soft_body_read_particles(world, sheet, sheet_pos.as_mut_ptr(),
+                                         std::ptr::null_mut(), 64);
+        let mut low = 1.0e9;
+        for i in 0..n as usize {
+            if sheet_pos[i].y < low { low = sheet_pos[i].y; }
+        }
+
+        println!("top box y = {:.3} m", top.y);
+        println!("ball contact particles = {}, fy sum = {:.3}",
+                 contacts, fy.iter().sum::<f64>());
+        println!("lowest sheet particle y = {:.3} m (sphere top 1.100 m)", low);
+
+        world_destroy(world);
+    }
+}"##;
+
 /// Soft bodies against rigid bodies — proxy collision, mass ratio, stiffness.
 ///
 /// Prose lives in `i18n/locales/*.ftl` (`sr-*`); the code lives in the
@@ -736,7 +985,7 @@ pub fn SoftRigidTutorial() -> Element {
             }
         }
 
-        // ── 5. The complete scene, three hosts ──────────────────────────
+        // ── 5. The complete scene, four hosts ───────────────────────────
         div { class: "section-divider",
             h2 { class: "section-heading", { t!("sr-s5-title") } }
             p { class: "p-lead", { t!("sr-s5-p1") } }
@@ -744,6 +993,7 @@ pub fn SoftRigidTutorial() -> Element {
                 pre { "data-lang": "c", code { { SR_MAIN_C } } }
                 pre { "data-lang": "jni", code { { SR_MAIN_JNI } } }
                 pre { "data-lang": "ffm", code { { SR_MAIN_FFM } } }
+                pre { "data-lang": "rust", code { { SR_MAIN_RUST } } }
             }
             p { class: "p-muted", { t!("sr-s5-p2") } }
             p { class: "p-muted", { t!("sr-s5-p3") } }

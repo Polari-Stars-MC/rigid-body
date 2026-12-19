@@ -346,6 +346,105 @@ public final class BinaryFfm {
     }
 }"##;
 
+const BM_MAIN_RUST: &str = r##"// binary_merger.rs - two black holes as n-body sources, four orbits at 20 Hz,
+// through the cosmos C ABI.  Build: rustc binary_merger.rs -L target/release
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct Vec3 { x: f64, y: f64, z: f64 }
+
+// cosmos.h publishes struct Bool beside Vec3; no entry below takes a flag.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Bool { _0: u8 }
+
+// Handles stay opaque: only the pointer value crosses this boundary.
+#[repr(C)]
+struct CosmosWorld { _private: [u8; 0] }
+#[repr(C)]
+struct CosmosRigidBodyBuilder { _private: [u8; 0] }
+
+#[link(name = "mps")]
+unsafe extern "C" {
+    fn cosmos_world_create(dt: f64, solver_iterations: u32, ccd_substeps: u32,
+                           orbit_integration: u32, verlet_substeps: u32,
+                           n_body_softening_sq: f64) -> *mut CosmosWorld;
+    fn cosmos_world_destroy(world: *mut CosmosWorld);
+    fn cosmos_satellite_builder(mass: f64, px: f64, py: f64, pz: f64,
+                                vx: f64, vy: f64, vz: f64,
+                                radius: f64) -> *mut CosmosRigidBodyBuilder;
+    fn cosmos_world_insert_body_as_gravity_source(world: *mut CosmosWorld,
+                                                  builder: *mut CosmosRigidBodyBuilder,
+                                                  mass: f64) -> u64;
+    fn cosmos_world_step(world: *mut CosmosWorld, dt: f64) -> i32;
+    fn cosmos_body_translation_out(world: *const CosmosWorld, body: u64, out: *mut Vec3) -> i32;
+    fn cosmos_body_linvel_out(world: *const CosmosWorld, body: u64, out: *mut Vec3) -> i32;
+}
+
+const G_C: f64 = 6.67430e-11;
+const C_C: f64 = 299792458.0;
+const MSUN: f64 = 1.98847e30;
+const M1: f64 = 36.0 * MSUN;
+const M2: f64 = 29.0 * MSUN;
+const M_TOT: f64 = M1 + M2;
+const F_GW: f64 = 20.0;
+const DT: f64 = 1.0e-3;
+
+fn main() {
+    // SAFETY: the world cdylib is loaded for the process lifetime, and every
+    // handle below comes from a create call on this world in this function.
+    unsafe {
+        // No formula entry turns f_gw into a separation, so Kepler's third law
+        // does it here: f_gw = 2 f_orb = (1 / pi) sqrt(G M / a^3).
+        let pi_f = std::f64::consts::PI * F_GW;
+        let a = (G_C * M_TOT / (pi_f * pi_f)).cbrt();
+        let v = (G_C * M_TOT / a).sqrt();
+        let rs1 = 2.0 * G_C * M1 / (C_C * C_C);
+        let rs2 = 2.0 * G_C * M2 / (C_C * C_C);
+        let r1 = a * M2 / M_TOT;            // barycentre split, inverse mass ratio
+        let r2 = a * M1 / M_TOT;
+        let v1 = v * M2 / M_TOT;
+        let v2 = v * M1 / M_TOT;
+        println!("a {:.3} km = {:.4} horizon radii, v_rel {:.3} km/s = {:.5} c",
+                 a / 1e3, a / (rs1 + rs2), v / 1e3, v / C_C);
+
+        // dt, solver iterations, ccd substeps, 2 = Yoshida4, verlet substeps, softening
+        let world = cosmos_world_create(DT, 8, 0, 2, 1, 0.0);
+        if world.is_null() { println!("world failed"); return; }
+
+        // The radius only sets the inertia (2/5 m r^2): no collider is created.
+        let bh1 = cosmos_world_insert_body_as_gravity_source(
+            world, cosmos_satellite_builder(M1, r1, 0.0, 0.0, 0.0, v1, 0.0, rs1), M1);
+        let bh2 = cosmos_world_insert_body_as_gravity_source(
+            world, cosmos_satellite_builder(M2, -r2, 0.0, 0.0, 0.0, -v2, 0.0, rs2), M2);
+        if bh1 == 0 || bh2 == 0 {
+            println!("insert failed");
+            cosmos_world_destroy(world);
+            return;
+        }
+
+        let (mut p1, mut p2) = (Vec3::default(), Vec3::default());
+        let (mut u1, mut u2) = (Vec3::default(), Vec3::default());
+
+        // 400 steps of 1 ms: 100 steps per 0.1 s orbit, four orbits.
+        for step in 1..=400 {
+            if cosmos_world_step(world, DT) < 0 { println!("step failed"); break; }
+            if step % 100 != 0 { continue; }
+            cosmos_body_translation_out(world, bh1, &mut p1);
+            cosmos_body_translation_out(world, bh2, &mut p2);
+            cosmos_body_linvel_out(world, bh1, &mut u1);
+            cosmos_body_linvel_out(world, bh2, &mut u2);
+            let (dx, dy, dz) = (p1.x - p2.x, p1.y - p2.y, p1.z - p2.z);
+            let (wx, wy, wz) = (u1.x - u2.x, u1.y - u2.y, u1.z - u2.z);
+            let bx = (M1 * p1.x + M2 * p2.x) / M_TOT;
+            println!("step {}: sep {:.3} km, v_rel {:.3} km/s, bx {:.1e} m",
+                     step, (dx * dx + dy * dy + dz * dz).sqrt() / 1e3,
+                     (wx * wx + wy * wy + wz * wz).sqrt() / 1e3, bx);
+        }
+
+        cosmos_world_destroy(world);
+    }
+}"##;
+
 /// A binary black hole merger — the inspiral the formula layer predicts and the
 /// orbit the engine actually integrates.
 ///
@@ -568,7 +667,7 @@ pub fn BlackHoleMergerTutorial() -> Element {
             aside { class: "callout callout-warn", { t!("bm-s5-note") } }
         }
 
-        // ── 6. The complete program, three hosts ────────────────────────────
+        // ── 6. The complete program, four hosts ─────────────────────────────
         div { class: "section-divider",
             h2 { class: "section-heading", { t!("bm-s6-title") } }
             p { class: "p-lead", { t!("bm-s6-p1") } }
@@ -576,6 +675,7 @@ pub fn BlackHoleMergerTutorial() -> Element {
                 pre { "data-lang": "c", code { { BM_MAIN_C } } }
                 pre { "data-lang": "jni", code { { BM_MAIN_JNI } } }
                 pre { "data-lang": "ffm", code { { BM_MAIN_FFM } } }
+                pre { "data-lang": "rust", code { { BM_MAIN_RUST } } }
             }
             p { class: "p-muted", { t!("bm-s6-p2") } }
             p { class: "p-muted", { t!("bm-s6-p3") } }

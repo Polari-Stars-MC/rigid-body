@@ -372,6 +372,246 @@ static MemorySegment vec(Arena arena, double x, double y, double z) {
     return v;
 }"##;
 
+const JT_S5_C3_RUST: &str = r##"// The door scene from a Rust host: the header's C names are declared here, so
+// every struct the ABI passes by value is #[repr(C)] in this file.
+use core::ffi::c_char;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Bool {
+    _0: u8,
+}
+
+const BOOL_TRUE: Bool = Bool { _0: 1 };
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Vec3 {
+    x: f64,
+    y: f64,
+    z: f64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Quat {
+    i: f64,
+    j: f64,
+    k: f64,
+    w: f64,
+}
+
+// Opaque handles: their layout belongs to the library, only the pointer crosses.
+struct WorldHandle {
+    _private: [u8; 0],
+}
+struct RigidBodyBuilderHandle {
+    _private: [u8; 0],
+}
+struct RigidBodyMemHandle {
+    _private: [u8; 0],
+}
+struct ColliderBuilderHandle {
+    _private: [u8; 0],
+}
+struct ColliderMemHandle {
+    _private: [u8; 0],
+}
+struct JointBuilderHandle {
+    _private: [u8; 0],
+}
+
+const DYNAMIC: u32 = 0;
+const FIXED: u32 = 1;
+const CUBOID: u32 = 1;
+const REVOLUTE: u32 = 1;
+const ANGX: u32 = 3;
+
+unsafe extern "C" {
+    fn world_create(gravity: Vec3) -> *mut WorldHandle;
+    fn world_destroy(world: *mut WorldHandle);
+    fn world_step(world: *mut WorldHandle, delta_seconds: f64);
+    fn last_error_code() -> u32;
+    fn last_error_message() -> *const c_char;
+
+    fn rigid_body_builder_create(status: u32) -> *mut RigidBodyBuilderHandle;
+    fn rigid_body_builder_set_translation(
+        builder: *mut RigidBodyBuilderHandle,
+        translation: Vec3,
+    );
+    fn rigid_body_builder_build(builder: *mut RigidBodyBuilderHandle) -> *mut RigidBodyMemHandle;
+    fn world_insert_rigid_body(world: *mut WorldHandle, built: *mut RigidBodyMemHandle) -> u64;
+
+    fn collider_builder_create(
+        shape_type: u32,
+        shape_data: Vec3,
+    ) -> *mut ColliderBuilderHandle;
+    fn collider_builder_build(builder: *mut ColliderBuilderHandle) -> *mut ColliderMemHandle;
+    fn world_insert_collider_with_parent(
+        world: *mut WorldHandle,
+        memory_handle: *mut ColliderMemHandle,
+        parent: u64,
+    ) -> u64;
+
+    fn joint_builder_create(
+        joint_type: u32,
+        axis_or_primary: Vec3,
+        b: f64,
+        c: f64,
+    ) -> *mut JointBuilderHandle;
+    fn joint_builder_set_local_anchor1(builder: *mut JointBuilderHandle, anchor: Vec3);
+    fn joint_builder_set_local_anchor2(builder: *mut JointBuilderHandle, anchor: Vec3);
+    fn joint_builder_set_limits(
+        builder: *mut JointBuilderHandle,
+        axis: u32,
+        min: f64,
+        max: f64,
+    );
+    fn joint_builder_set_motor_velocity(
+        builder: *mut JointBuilderHandle,
+        axis: u32,
+        target_vel: f64,
+        factor: f64,
+    );
+    fn world_insert_impulse_joint(
+        world: *mut WorldHandle,
+        body1: u64,
+        body2: u64,
+        builder: *mut JointBuilderHandle,
+        wake_up: Bool,
+    ) -> u64;
+    fn world_remove_impulse_joint(world: *mut WorldHandle, handle: u64, wake_up: Bool) -> Bool;
+
+    fn rigid_body_get_rotation_out(
+        world: *const WorldHandle,
+        handle: u64,
+        out_rotation: *mut Quat,
+    );
+    fn world_joint_limits_out(world: *const WorldHandle, joint: u64, out: *mut f64) -> u32;
+}
+
+fn main() {
+    unsafe {
+        let world = world_create(Vec3 {
+            x: 0.0,
+            y: -9.81,
+            z: 0.0,
+        });
+        if world.is_null() {
+            let why = core::ffi::CStr::from_ptr(last_error_message());
+            eprintln!("world: {}", why.to_string_lossy());
+            return;
+        }
+
+        // The jamb: a fixed body whose origin is the hinge line. No collider is needed.
+        let jamb_builder = rigid_body_builder_create(FIXED);
+        rigid_body_builder_set_translation(
+            jamb_builder,
+            Vec3 {
+                x: 0.0,
+                y: 1.0,
+                z: 0.0,
+            },
+        );
+        let jamb = world_insert_rigid_body(world, rigid_body_builder_build(jamb_builder));
+
+        // The panel: 1 m wide, 2 m tall, 5 cm thick, centred half a metre from the hinge.
+        let door_builder = rigid_body_builder_create(DYNAMIC);
+        rigid_body_builder_set_translation(
+            door_builder,
+            Vec3 {
+                x: 0.5,
+                y: 1.0,
+                z: 0.0,
+            },
+        );
+        let door = world_insert_rigid_body(world, rigid_body_builder_build(door_builder));
+        world_insert_collider_with_parent(
+            world,
+            collider_builder_build(collider_builder_create(
+                CUBOID,
+                Vec3 {
+                    x: 0.5,
+                    y: 1.0,
+                    z: 0.025,
+                },
+            )),
+            door,
+        );
+
+        // Revolute about +y: the panel can turn about the hinge and do nothing else.
+        let hinge = joint_builder_create(
+            REVOLUTE,
+            Vec3 {
+                x: 0.0,
+                y: 1.0,
+                z: 0.0,
+            },
+            0.0,
+            0.0,
+        );
+        joint_builder_set_local_anchor1(
+            hinge,
+            Vec3 {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            },
+        ); // the jamb origin
+        joint_builder_set_local_anchor2(
+            hinge,
+            Vec3 {
+                x: -0.5,
+                y: 0.0,
+                z: 0.0,
+            },
+        ); // the panel's left edge
+        joint_builder_set_limits(hinge, ANGX, 0.0, core::f64::consts::FRAC_PI_2);
+        joint_builder_set_motor_velocity(hinge, ANGX, 0.6, 4.0); // open at 34 deg/s
+        let joint = world_insert_impulse_joint(world, jamb, door, hinge, BOOL_TRUE);
+        if joint == 0 {
+            // a C handle reports 0, never -1
+            eprintln!("joint: {}", last_error_code());
+        }
+
+        let mut q = Quat {
+            i: 0.0,
+            j: 0.0,
+            k: 0.0,
+            w: 1.0,
+        };
+        for s in 1..=180 {
+            // 3 s at 60 Hz
+            world_step(world, 1.0 / 60.0);
+            if last_error_code() != 0 {
+                break;
+            }
+            if s % 60 != 0 {
+                continue;
+            }
+            rigid_body_get_rotation_out(world, door, &mut q); // Quat: i, j, k, w
+            let yaw = 2.0 * q.j.atan2(q.w) * (180.0 / core::f64::consts::PI);
+            println!("t={:.2} s  door {:5.1} deg", s as f64 / 60.0, yaw);
+        }
+
+        // JOINT_LIMITS_OUT_LEN is 13: the mask, then min/max per axis.
+        let mut limits = [0.0f64; 13];
+        if world_joint_limits_out(world, joint, limits.as_mut_ptr()) == 13 {
+            println!(
+                "limited 0x{:x}  AngX [{:.2}, {:.2}] rad",
+                limits[0] as u32,
+                limits[1 + 2 * 3], // AngX min
+                limits[2 + 2 * 3], // AngX max
+            );
+        }
+
+        world_remove_impulse_joint(world, joint, BOOL_TRUE);
+        world_destroy(world);
+    }
+}
+// build: cargo build --release -p mps-jni
+//        rustc door.rs --edition 2024 -L target/release -lmps"##;
+
 const JT_S5_OUT: &str = r##"t=1.00 s  door  33.9 deg
 t=2.00 s  door  68.7 deg
 t=3.00 s  door  90.0 deg
@@ -576,6 +816,7 @@ pub fn JointTutorial() -> Element {
                     pre { "data-lang": "c", code { { JT_S5_C3_C } } }
                     pre { "data-lang": "jni", code { { JT_S5_C3 } } }
                     pre { "data-lang": "ffm", code { { JT_S5_C3_FFM } } }
+                    pre { "data-lang": "rust", code { { JT_S5_C3_RUST } } }
                 }
                 p { class: "p-muted", { t!("jt-s5-p4") } }
                 div { class: "code-block",

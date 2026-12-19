@@ -270,6 +270,73 @@ public final class BalloonScene {
     }
 }"##;
 
+const BL_S1_RUST: &str = r##"// balloon.rs - the one create call through the C ABI; the world is the recipe
+// chapter's, created here so the frame runs on its own.
+// Build: rustc balloon.rs -L target/release
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct Vec3 { x: f64, y: f64, z: f64 }
+
+// The header publishes struct Bool too; this create call takes no flag.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Bool { _0: u8 }
+
+#[repr(C)]
+struct WorldHandle { _private: [u8; 0] }
+
+// BalloonDesc is 72 bytes: two u32, a Vec3, four f64, one u32, tail padding.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct BalloonDesc {
+    rings: u32,
+    segments: u32,
+    center: Vec3,
+    radius: f64,
+    particle_mass: f64,
+    edge_compliance: f64,
+    pressure: f64,
+    iterations: u32,
+}
+
+#[link(name = "mps")]
+unsafe extern "C" {
+    fn world_create(gravity: Vec3) -> *mut WorldHandle;
+    fn world_destroy(world: *mut WorldHandle);
+    fn soft_balloon_create(world: *mut WorldHandle, desc: BalloonDesc) -> u32;
+    fn last_error_code() -> u32;
+}
+
+fn v3(x: f64, y: f64, z: f64) -> Vec3 { Vec3 { x, y, z } }
+
+fn main() {
+    // SAFETY: the world cdylib is loaded for the process lifetime, and the
+    // handle below comes from a create call on this world in this function.
+    unsafe {
+        let world = world_create(v3(0.0, -9.81, 0.0));
+        if world.is_null() { return; }
+
+        let desc = BalloonDesc {
+            rings: 12,                 // latitude rings between the poles (>= 2)
+            segments: 16,              // longitude segments per ring (>= 3)
+            center: v3(0.0, 1.5, 0.0), // world position of the shell centre
+            radius: 1.0,               // metres
+            particle_mass: 0.02,       // 12 * 16 + 2 = 194 particles -> 3.88 kg shell
+            edge_compliance: 1.0e-4,   // XPBD compliance on every shell edge
+            pressure: 900.0,           // initial internal pressure, force / area
+            iterations: 8,             // Gauss-Seidel passes per XPBD substep
+        };
+        let balloon = soft_balloon_create(world, desc);
+        if balloon == u32::MAX {       // last_error_code() names the refused argument
+            println!("balloon: {}", last_error_code());
+            world_destroy(world);
+            return;
+        }
+        println!("balloon id {}", balloon);
+        world_destroy(world);
+    }
+}"##;
+
 /// A balloon that floats — one call, its pressure, its buoyancy, wind, a tether,
 /// and the vent that lands it.
 ///
@@ -305,6 +372,7 @@ pub fn BalloonTutorial() -> Element {
                 pre { "data-lang": "c", code { { BL_S1_C } } }
                 pre { "data-lang": "jni", code { { BL_S1_JNI } } }
                 pre { "data-lang": "ffm", code { { BL_S1_FFM } } }
+                pre { "data-lang": "rust", code { { BL_S1_RUST } } }
             }
 
             div { class: "callout-note",

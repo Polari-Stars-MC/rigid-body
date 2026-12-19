@@ -1,3 +1,4 @@
+:root {} /* guard: absorbs the SSR hydration comment so the real :root block is not glued to it */
 /* ============================================================
    MPS Motion Physics System — deep-space documentation theme
    Three columns on wide screens: fixed sidebar, content column,
@@ -597,7 +598,7 @@ code { font-family: var(--mono); font-size: 13px; }
 .code-lang-pick select:hover { color: var(--ink); border-color: var(--accent); }
 .code-lang-group { margin: 16px 0; }
 .code-lang-group pre[data-lang] { margin: 0; }
-.code-lang-group:has(pre[data-lang="c"]) pre[data-lang]:not([data-lang="c"]) { display: none; }
+.code-lang-group:not(.is-ready):has(pre[data-lang="c"]) pre[data-lang]:not([data-lang="c"]) { display: none; }
 .code-lang-group .code-frame { display: none; }
 .code-lang-group .code-frame.is-active { display: block; }
 .code-lang-group .code-frame.is-active pre { display: block; }

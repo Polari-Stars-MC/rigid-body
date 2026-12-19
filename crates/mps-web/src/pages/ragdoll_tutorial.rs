@@ -749,6 +749,455 @@ public final class RagdollFfm {
     }
 }"##;
 
+const RD_S6_MAIN_RUST: &str = r##"// The ragdoll from a Rust host. The articulation id is u32 and a C link handle
+// is u64; both sentinels are the C ones (u32::MAX and 0).
+use core::ffi::c_char;
+
+const DYNAMIC: u32 = 0;
+const FIXED: u32 = 1;
+const CUBOID: u32 = 1;
+const REVOLUTE: u32 = 1;
+const ANGX: u32 = 3;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Bool {
+    _0: u8,
+}
+
+const BOOL_TRUE: Bool = Bool { _0: 1 };
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Vec3 {
+    x: f64,
+    y: f64,
+    z: f64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Capsule {
+    a: Vec3,
+    b: Vec3,
+    radius: f64,
+}
+
+struct WorldHandle {
+    _private: [u8; 0],
+}
+struct RigidBodyBuilderHandle {
+    _private: [u8; 0],
+}
+struct RigidBodyMemHandle {
+    _private: [u8; 0],
+}
+struct ColliderBuilderHandle {
+    _private: [u8; 0],
+}
+struct ColliderMemHandle {
+    _private: [u8; 0],
+}
+struct JointBuilderHandle {
+    _private: [u8; 0],
+}
+
+unsafe extern "C" {
+    fn world_create(gravity: Vec3) -> *mut WorldHandle;
+    fn world_destroy(world: *mut WorldHandle);
+    fn world_step(world: *mut WorldHandle, delta_seconds: f64);
+    fn last_error_code() -> u32;
+    fn last_error_message() -> *const c_char;
+
+    fn rigid_body_builder_create(status: u32) -> *mut RigidBodyBuilderHandle;
+    fn rigid_body_builder_set_translation(
+        builder: *mut RigidBodyBuilderHandle,
+        translation: Vec3,
+    );
+    fn rigid_body_builder_build(builder: *mut RigidBodyBuilderHandle) -> *mut RigidBodyMemHandle;
+    fn world_insert_rigid_body(world: *mut WorldHandle, built: *mut RigidBodyMemHandle) -> u64;
+    fn rigid_body_set_status(
+        world: *mut WorldHandle,
+        handle: u64,
+        status: u32,
+        wake_up: Bool,
+    ) -> Bool;
+    fn rigid_body_apply_impulse(
+        world: *mut WorldHandle,
+        handle: u64,
+        impulse: Vec3,
+        wake_up: Bool,
+    ) -> Bool;
+    fn rigid_body_get_translation_out(
+        world: *const WorldHandle,
+        handle: u64,
+        out_translation: *mut Vec3,
+    );
+
+    fn collider_builder_create(
+        shape_type: u32,
+        shape_data: Vec3,
+    ) -> *mut ColliderBuilderHandle;
+    fn collider_builder_create_capsule(capsule: Capsule) -> *mut ColliderBuilderHandle;
+    fn collider_builder_set_density(builder: *mut ColliderBuilderHandle, density: f64);
+    fn collider_builder_build(builder: *mut ColliderBuilderHandle) -> *mut ColliderMemHandle;
+    fn world_insert_collider_with_parent(
+        world: *mut WorldHandle,
+        memory_handle: *mut ColliderMemHandle,
+        parent: u64,
+    ) -> u64;
+
+    fn articulation_body_create(
+        world: *mut WorldHandle,
+        base: Vec3,
+        dir: Vec3,
+        joint_axis: Vec3,
+        link_count: u32,
+        link_radius: f64,
+        link_mass: f64,
+        target_angles: *const f64,
+        targets_len: u32,
+        stiffness: f64,
+        damping: f64,
+    ) -> u32;
+    fn articulation_body_link_handle(world: *const WorldHandle, id: u32, link_index: u32) -> u64;
+    fn articulation_body_link_count(world: *const WorldHandle, id: u32) -> u32;
+
+    fn joint_builder_create(
+        joint_type: u32,
+        axis_or_primary: Vec3,
+        b: f64,
+        c: f64,
+    ) -> *mut JointBuilderHandle;
+    fn joint_builder_set_contacts_enabled(builder: *mut JointBuilderHandle, enabled: Bool);
+    fn joint_builder_set_local_anchor1(builder: *mut JointBuilderHandle, anchor: Vec3);
+    fn joint_builder_set_local_anchor2(builder: *mut JointBuilderHandle, anchor: Vec3);
+    fn world_insert_multibody_joint(
+        world: *mut WorldHandle,
+        body1: u64,
+        body2: u64,
+        builder: *mut JointBuilderHandle,
+        wake_up: Bool,
+    ) -> u64;
+    fn world_multibody_joint_set_max_force(
+        world: *mut WorldHandle,
+        handle: u64,
+        axis: u32,
+        max_force: f64,
+    ) -> Bool;
+}
+
+unsafe fn link(world: *const WorldHandle, id: u32, index: u32) -> u64 {
+    let body = articulation_body_link_handle(world, id, index);
+    if body == 0 {
+        panic!("link {}", index);
+    }
+    body
+}
+
+unsafe fn chain(
+    world: *mut WorldHandle,
+    bx: f64,
+    by: f64,
+    bz: f64,
+    dx: f64,
+    dy: f64,
+    dz: f64,
+    ax: f64,
+    ay: f64,
+    az: f64,
+    links: u32,
+    radius: f64,
+    mass: f64,
+    pose: &[f64],
+) -> u32 {
+    let id = articulation_body_create(
+        world,
+        Vec3 { x: bx, y: by, z: bz },
+        Vec3 { x: dx, y: dy, z: dz },
+        Vec3 { x: ax, y: ay, z: az },
+        links,
+        radius,
+        mass,
+        pose.as_ptr(),
+        pose.len() as u32,
+        2500.0, // the one gain every joint shares
+        0.0,    // damping: checked by the C call, not forwarded by JNI
+    );
+    if id == u32::MAX {
+        panic!("articulation");
+    }
+    id
+}
+
+unsafe fn stitch(
+    world: *mut WorldHandle,
+    parent: u64,
+    root: u64,
+    axis: Vec3,
+    anchor: Vec3,
+) -> u64 {
+    let jb = joint_builder_create(REVOLUTE, axis, 0.0, 0.0);
+    joint_builder_set_contacts_enabled(jb, Bool { _0: 0 });
+    joint_builder_set_local_anchor1(jb, anchor);
+    joint_builder_set_local_anchor2(
+        jb,
+        Vec3 {
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+        },
+    );
+    let joint = world_insert_multibody_joint(world, parent, root, jb, BOOL_TRUE);
+    if joint == 0 {
+        panic!("stitch");
+    }
+    joint
+}
+
+unsafe fn cuboid(world: *mut WorldHandle, body: u64, hx: f64, hy: f64, hz: f64) {
+    let cb = collider_builder_create(CUBOID, Vec3 { x: hx, y: hy, z: hz });
+    world_insert_collider_with_parent(world, collider_builder_build(cb), body);
+}
+
+unsafe fn boxed(world: *mut WorldHandle, body: u64, hx: f64, hy: f64, hz: f64) {
+    let cb = collider_builder_create(CUBOID, Vec3 { x: hx, y: hy, z: hz });
+    collider_builder_set_density(cb, 0.0); // the link's mass stays where it is
+    world_insert_collider_with_parent(world, collider_builder_build(cb), body);
+}
+
+unsafe fn bone(world: *mut WorldHandle, body: u64, bx: f64, by: f64, bz: f64, radius: f64) {
+    let cb = collider_builder_create_capsule(Capsule {
+        a: Vec3 {
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+        },
+        b: Vec3 { x: bx, y: by, z: bz },
+        radius,
+    });
+    collider_builder_set_density(cb, 0.0);
+    world_insert_collider_with_parent(world, collider_builder_build(cb), body);
+}
+
+fn main() {
+    unsafe {
+        let world = world_create(Vec3 {
+            x: 0.0,
+            y: -9.81,
+            z: 0.0,
+        });
+        if world.is_null() {
+            let why = core::ffi::CStr::from_ptr(last_error_message());
+            eprintln!("world: {}", why.to_string_lossy());
+            return;
+        }
+
+        // The flight: a landing at y 0 and five slabs, each 30 cm lower.
+        let lb = rigid_body_builder_create(FIXED);
+        rigid_body_builder_set_translation(
+            lb,
+            Vec3 {
+                x: 0.0,
+                y: -0.15,
+                z: 0.0,
+            },
+        );
+        let landing = world_insert_rigid_body(world, rigid_body_builder_build(lb));
+        cuboid(world, landing, 1.0, 0.15, 0.6);
+        for i in 0..5 {
+            let sb = rigid_body_builder_create(FIXED);
+            rigid_body_builder_set_translation(
+                sb,
+                Vec3 {
+                    x: 0.0,
+                    y: -0.45 - 0.3 * i as f64,
+                    z: 0.85 + 0.5 * i as f64,
+                },
+            );
+            let slab = world_insert_rigid_body(world, rigid_body_builder_build(sb));
+            cuboid(world, slab, 1.0, 0.15, 0.25);
+        }
+
+        // The doll: torso plus two arms and two legs, pinned at their roots.
+        let torso_pose = [0.0, 0.0];
+        let arm_r_pose = [-0.30, -0.20];
+        let arm_l_pose = [0.30, 0.20];
+        let leg_r_pose = [0.10, -0.05];
+        let leg_l_pose = [-0.10, 0.05];
+
+        let torso = chain(
+            world, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 3, 0.18, 8.0, &torso_pose,
+        );
+        let arm_r = chain(
+            world, 0.18, 1.36, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 3, 0.12, 3.0, &arm_r_pose,
+        );
+        let arm_l = chain(
+            world, -0.18, 1.36, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 3, 0.12, 3.0, &arm_l_pose,
+        );
+        let leg_r = chain(
+            world, 0.16, 0.82, 0.0, 0.0, -1.0, 0.0, 1.0, 0.0, 0.0, 3, 0.13, 3.0, &leg_r_pose,
+        );
+        let leg_l = chain(
+            world, -0.16, 0.82, 0.0, 0.0, -1.0, 0.0, 1.0, 0.0, 0.0, 3, 0.13, 3.0, &leg_l_pose,
+        );
+
+        let pelvis = link(world, torso, 0);
+        let chest = link(world, torso, 1);
+
+        // Arms hinge about +z at the chest, legs about +x under the pelvis.
+        let stitch_joints = [
+            stitch(
+                world,
+                chest,
+                link(world, arm_r, 0),
+                Vec3 {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 1.0,
+                },
+                Vec3 {
+                    x: 0.18,
+                    y: 0.0,
+                    z: 0.0,
+                },
+            ),
+            stitch(
+                world,
+                chest,
+                link(world, arm_l, 0),
+                Vec3 {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 1.0,
+                },
+                Vec3 {
+                    x: -0.18,
+                    y: 0.0,
+                    z: 0.0,
+                },
+            ),
+            stitch(
+                world,
+                pelvis,
+                link(world, leg_r, 0),
+                Vec3 {
+                    x: 1.0,
+                    y: 0.0,
+                    z: 0.0,
+                },
+                Vec3 {
+                    x: 0.16,
+                    y: -0.18,
+                    z: 0.0,
+                },
+            ),
+            stitch(
+                world,
+                pelvis,
+                link(world, leg_l, 0),
+                Vec3 {
+                    x: 1.0,
+                    y: 0.0,
+                    z: 0.0,
+                },
+                Vec3 {
+                    x: -0.16,
+                    y: -0.18,
+                    z: 0.0,
+                },
+            ),
+        ];
+
+        // Every articulation fixed its root; a stitched root must be dynamic.
+        let roots = [
+            link(world, arm_r, 0),
+            link(world, arm_l, 0),
+            link(world, leg_r, 0),
+            link(world, leg_l, 0),
+        ];
+        for root in roots {
+            if rigid_body_set_status(world, root, DYNAMIC, BOOL_TRUE)._0 == 0 {
+                panic!("root");
+            }
+        }
+
+        // Shapes: a box on the pelvis, one bone per limb link, one up the spine.
+        boxed(world, pelvis, 0.20, 0.14, 0.14);
+        bone(world, chest, 0.0, 0.36, 0.0, 0.18);
+        for i in 0..3 {
+            bone(world, link(world, arm_r, i), 0.24, 0.0, 0.0, 0.12);
+            bone(world, link(world, arm_l, i), -0.24, 0.0, 0.0, 0.12);
+            bone(world, link(world, leg_r, i), 0.0, -0.26, 0.0, 0.13);
+            bone(world, link(world, leg_l, i), 0.0, -0.26, 0.0, 0.13);
+        }
+
+        // Three seconds of standing pose so the servos settle.
+        for _ in 0..180 {
+            world_step(world, 1.0 / 60.0);
+        }
+
+        // Go limp: cap every servo at zero force on the angular axis it lives on.
+        for id in [torso, arm_r, arm_l, leg_r, leg_l] {
+            let count = articulation_body_link_count(world, id);
+            for i in 1..count {
+                if world_multibody_joint_set_max_force(world, link(world, id, i), ANGX, 0.0)._0 == 0
+                {
+                    panic!("cut");
+                }
+            }
+        }
+        for joint in stitch_joints {
+            if world_multibody_joint_set_max_force(world, joint, ANGX, 0.0)._0 == 0 {
+                panic!("cut stitch");
+            }
+        }
+
+        // Unpin the pelvis: the multibody root turns into a free joint next step.
+        if rigid_body_set_status(world, pelvis, DYNAMIC, BOOL_TRUE)._0 == 0 {
+            panic!("release");
+        }
+        rigid_body_apply_impulse(
+            world,
+            chest,
+            Vec3 {
+                x: 0.0,
+                y: 0.0,
+                z: 30.0,
+            },
+            BOOL_TRUE,
+        );
+
+        // Ten seconds down the flight, the pelvis printed every two.
+        let mut p = Vec3 {
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+        };
+        for s in 1..=600 {
+            world_step(world, 1.0 / 60.0);
+            if last_error_code() != 0 {
+                panic!("step {}", s);
+            }
+            if s % 120 != 0 {
+                continue;
+            }
+            rigid_body_get_translation_out(world, pelvis, &mut p);
+            println!(
+                "t {:4.1} s  pelvis x {:6.2}  y {:6.2}  z {:6.2}",
+                s as f64 / 60.0,
+                p.x,
+                p.y,
+                p.z
+            );
+        }
+
+        world_destroy(world);
+    }
+}
+// build: cargo build --release -p mps-jni
+//        rustc ragdoll.rs --edition 2024 -L target/release -lmps"##;
+
 /// Ragdoll tutorial — one articulation call per chain, joints stitched into a
 /// tree, a balance pose driven by targets, then limp joints and a released root.
 ///
@@ -909,6 +1358,7 @@ pub fn RagdollTutorial() -> Element {
                     pre { "data-lang": "c", code { { RD_S6_MAIN_C } } }
                     pre { "data-lang": "jni", code { { RD_S6_C1 } } }
                     pre { "data-lang": "ffm", code { { RD_S6_MAIN_FFM } } }
+                    pre { "data-lang": "rust", code { { RD_S6_MAIN_RUST } } }
                 }
                 p { class: "p-muted", { t!("rd-s6-p3") } }
                 p { class: "p-muted", { t!("rd-s6-p4") } }

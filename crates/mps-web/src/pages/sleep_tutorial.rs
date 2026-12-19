@@ -100,7 +100,7 @@ static int body_count;
 
 static void add_cube(struct WorldHandle *world, double x, double y, double z) {
     struct RigidBodyBuilderHandle *builder = rigid_body_builder_create(BodyStatus_Dynamic);
-    rigid_body_builder_set_translation(builder, x, y, z);
+    rigid_body_builder_set_translation(builder, (struct Vec3){ x, y, z });
     rigid_body_builder_set_can_sleep(builder, Bool_TRUE);   /* the default, written out */
     RigidBodyHandleRaw body = world_insert_rigid_body(world, rigid_body_builder_build(builder));
     struct Vec3 he = { HALF, HALF, HALF };
@@ -423,6 +423,201 @@ public final class SleepSceneFfm {
     }
 }"##;
 
+const SL_MAIN_RUST: &str = r##"// sleep_scene.rs - the same ten seconds against the C ABI from Rust.
+// Build: cargo build --release -p mps-jni
+//        rustc sleep_scene.rs --edition 2024 -L target/release -lmps
+
+#[derive(Clone, Copy)]
+#[repr(C)]
+struct Vec3 {
+    x: f64,
+    y: f64,
+    z: f64,
+}
+
+// rigid_body.h: struct Bool is one uint8_t.
+#[derive(Clone, Copy)]
+#[repr(C)]
+struct Bool(u8);
+
+// Opaque handles: the ABI never publishes a layout, so empty markers keep the
+// pointers typed.
+#[repr(C)]
+struct WorldHandle {
+    _opaque: [u8; 0],
+}
+
+#[repr(C)]
+struct RigidBodyBuilderHandle {
+    _opaque: [u8; 0],
+}
+
+#[repr(C)]
+struct RigidBodyMemHandle {
+    _opaque: [u8; 0],
+}
+
+#[repr(C)]
+struct ColliderBuilderHandle {
+    _opaque: [u8; 0],
+}
+
+#[repr(C)]
+struct ColliderMemHandle {
+    _opaque: [u8; 0],
+}
+
+unsafe extern "C" {
+    fn world_create(gravity: Vec3) -> *mut WorldHandle;
+    fn world_destroy(world: *mut WorldHandle);
+    fn world_step(world: *mut WorldHandle, dt: f64);
+    fn last_error_code() -> u32;
+
+    fn rigid_body_builder_create(status: u32) -> *mut RigidBodyBuilderHandle;
+    fn rigid_body_builder_set_translation(builder: *mut RigidBodyBuilderHandle,
+                                          translation: Vec3);
+    fn rigid_body_builder_set_can_sleep(builder: *mut RigidBodyBuilderHandle,
+                                        can_sleep: Bool);
+    fn rigid_body_builder_build(builder: *mut RigidBodyBuilderHandle)
+        -> *mut RigidBodyMemHandle;
+    fn world_insert_rigid_body(world: *mut WorldHandle,
+                               memory_handle: *mut RigidBodyMemHandle) -> u64;
+
+    fn collider_builder_create(shape_type: u32, shape_data: Vec3)
+        -> *mut ColliderBuilderHandle;
+    fn collider_builder_create_halfspace(normal: Vec3) -> *mut ColliderBuilderHandle;
+    fn collider_builder_build(builder: *mut ColliderBuilderHandle) -> *mut ColliderMemHandle;
+    fn world_insert_collider(world: *mut WorldHandle,
+                             memory_handle: *mut ColliderMemHandle) -> u64;
+    fn world_insert_collider_with_parent(world: *mut WorldHandle,
+                                         memory_handle: *mut ColliderMemHandle,
+                                         parent: u64) -> u64;
+
+    fn world_apply_runtime_settings(world: *mut WorldHandle, solver_iterations: u32,
+                                    ccd_substeps: u32, collision_events: u32,
+                                    contact_force_events: u32, enable_ccd: u32,
+                                    enable_sleeping: u32) -> Bool;
+    fn rigid_body_apply_impulse(world: *mut WorldHandle, handle: u64,
+                                impulse: Vec3, wake_up: Bool) -> Bool;
+    fn rigid_body_is_sleeping_flag(world: *const WorldHandle, handle: u64) -> u8;
+    fn world_wake_region(world: *mut WorldHandle, center: Vec3, radius: f64) -> u32;
+    fn world_set_region_active(world: *mut WorldHandle, center: Vec3, radius: f64,
+                               active: Bool) -> u32;
+    fn world_get_region_body_count(world: *const WorldHandle, center: Vec3,
+                                   radius: f64) -> u32;
+    fn world_get_pipeline_timings(world: *const WorldHandle, out_values: *mut f64,
+                                  capacity: u32) -> u32;
+}
+
+const STACKS: usize = 50;
+const PER_STACK: usize = 4;
+const HALF: f64 = 0.4;                // 0.8 m cube edge
+const DROP: f64 = 0.6;                // gap between the bottom cube and the ground
+
+fn add_cube(world: *mut WorldHandle, bodies: &mut Vec<u64>, x: f64, y: f64, z: f64) {
+    unsafe {
+        let builder = rigid_body_builder_create(0);              // BodyStatus_Dynamic
+        rigid_body_builder_set_translation(builder, Vec3 { x, y, z });
+        rigid_body_builder_set_can_sleep(builder, Bool(1));      // the default, written out
+        let body = world_insert_rigid_body(world, rigid_body_builder_build(builder));
+
+        // 1 = Cuboid; the three doubles are the half extents.
+        let half_extents = Vec3 { x: HALF, y: HALF, z: HALF };
+        world_insert_collider_with_parent(
+            world,
+            collider_builder_build(collider_builder_create(1, half_extents)),
+            body,
+        );
+        bodies.push(body);
+    }
+}
+
+fn awake_now(world: *const WorldHandle, bodies: &[u64]) -> usize {
+    bodies
+        .iter()
+        .filter(|&&body| unsafe { rigid_body_is_sleeping_flag(world, body) == 0 })
+        .count()
+}
+
+fn main() {
+    unsafe {
+        let world = world_create(Vec3 { x: 0.0, y: -9.81, z: 0.0 });
+        if world.is_null() {
+            panic!("world_create");
+        }
+
+        // A parentless halfspace: infinite ground at y = 0.
+        world_insert_collider(
+            world,
+            collider_builder_build(collider_builder_create_halfspace(
+                Vec3 { x: 0.0, y: 1.0, z: 0.0 },
+            )),
+        );
+
+        let mut bodies = Vec::with_capacity(STACKS * STACKS * PER_STACK);
+        for i in 0..STACKS {
+            for j in 0..STACKS {
+                // Odd coordinates: -49 .. 49.
+                let x = 2.0 * i as f64 - (STACKS - 1) as f64;
+                let z = 2.0 * j as f64 - (STACKS - 1) as f64;
+                for k in 0..PER_STACK {
+                    add_cube(world, &mut bodies, x, HALF + DROP + 2.0 * HALF * k as f64, z);
+                }
+            }
+        }
+        if last_error_code() != 0 {
+            panic!("insert: {}", last_error_code());
+        }
+
+        // enable_sleeping = 1; a 0 pins both thresholds to -1 and wakes every body.
+        if world_apply_runtime_settings(world, 4, 1, 0, 0, 0, 1).0 != 1 {
+            panic!("settings: {}", last_error_code());
+        }
+
+        let center = Vec3 { x: 0.0, y: 1.6, z: 0.0 };
+        let mut timings = [0.0_f64; 7];
+        for step in 0..600 {
+            world_step(world, 1.0 / 60.0);
+            if last_error_code() != 0 {
+                panic!("step {step}: {}", last_error_code());
+            }
+
+            if step == 180 {
+                // t = 3 s: one impulse wakes one 4-cube island.
+                let impulse = Vec3 { x: 1.2, y: 0.0, z: 0.0 };
+                let target = bodies[(25 * STACKS + 25) * PER_STACK];
+                if rigid_body_apply_impulse(world, target, impulse, Bool(1)).0 != 1 {
+                    panic!("impulse: {}", last_error_code());
+                }
+            }
+            if step == 420 {
+                // t = 7 s: the 16 stacks inside 5 m wake and stay awake.
+                println!("region wake {}", world_wake_region(world, center, 5.0));
+            }
+            if step == 540 {
+                // t = 9 s: an inactive region pins them asleep again.
+                println!("region sleep {}",
+                         world_set_region_active(world, center, 5.0, Bool(0)));
+            }
+
+            if step % 30 == 29 {
+                let written = world_get_pipeline_timings(world, timings.as_mut_ptr(), 7);
+                let total = if written == 7 { timings[6] } else { 0.0 };
+                println!(
+                    "t={:4.1} s awake={:5} in-region={} timings={} total={:.3} ms",
+                    (step + 1) as f64 / 60.0,
+                    awake_now(world, &bodies),
+                    world_get_region_body_count(world, center, 5.0),
+                    written,
+                    total,
+                );
+            }
+        }
+
+        world_destroy(world);
+    }
+}"##;
+
 /// Sleeping bodies and a large world — `can_sleep` on the builder, the
 /// sleep/wake entries of the C ABI, the `Sleep`/`WakeUp` command types, and a
 /// 10 000-body scene whose awake count is the budget.
@@ -527,6 +722,7 @@ pub fn SleepTutorial() -> Element {
                 pre { "data-lang": "c", code { { SL_MAIN_C } } }
                 pre { "data-lang": "jni", code { { SL_MAIN_JNI } } }
                 pre { "data-lang": "ffm", code { { SL_MAIN_FFM } } }
+                pre { "data-lang": "rust", code { { SL_MAIN_RUST } } }
             }
             p { class: "p-note", { t!("sl-s6-omitted") } }
         }

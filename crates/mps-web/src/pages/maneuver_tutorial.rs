@@ -222,6 +222,156 @@ public final class ManeuverSetupFfm {
     }
 }"##;
 
+// The same orbit setup from a Rust host: cosmos.h is the only contract, so the
+// opaque handles, the by-value Vec3 and every entry are declared here.
+const MN_SETUP_RUST: &str = r##"// maneuver_setup.rs -- the same orbit setup through the C ABI from a Rust host.
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct Vec3 {
+    x: f64,
+    y: f64,
+    z: f64,
+}
+
+// struct Bool is one byte in the header; this program passes none, but the
+// layout is declared so the mirror stays complete.
+#[repr(C)]
+struct Bool {
+    _0: u8,
+}
+
+#[repr(C)]
+struct CosmosWorld {
+    _private: [u8; 0],
+}
+
+#[repr(C)]
+struct CosmosRigidBodyBuilder {
+    _private: [u8; 0],
+}
+
+unsafe extern "C" {
+    fn cosmos_world_create(
+        dt: f64,
+        solver_iterations: u32,
+        ccd_substeps: u32,
+        orbit_integration: u32,
+        verlet_substeps: u32,
+        n_body_softening_sq: f64,
+    ) -> *mut CosmosWorld;
+    fn cosmos_world_destroy(world: *mut CosmosWorld);
+    fn cosmos_world_set_central_body(world: *mut CosmosWorld, id: i32) -> u8;
+    fn cosmos_world_add_celestial(
+        world: *mut CosmosWorld,
+        celestial_id: i32,
+        max_sh_degree: u32,
+    ) -> i32;
+    fn cosmos_satellite_builder(
+        mass: f64,
+        px: f64,
+        py: f64,
+        pz: f64,
+        vx: f64,
+        vy: f64,
+        vz: f64,
+        radius: f64,
+    ) -> *mut CosmosRigidBodyBuilder;
+    fn cosmos_world_insert_body(
+        world: *mut CosmosWorld,
+        builder: *mut CosmosRigidBodyBuilder,
+    ) -> u64;
+    fn cosmos_world_create_shared_arena(
+        world: *mut CosmosWorld,
+        max_bodies: u32,
+        max_commands: u32,
+        out_address: *mut u64,
+        out_size: *mut u64,
+    ) -> i32;
+    fn cosmos_world_get_shared_arena_rejected_commands(world: *const CosmosWorld) -> u32;
+    fn cosmos_world_step(world: *mut CosmosWorld, dt: f64) -> i32;
+    fn cosmos_body_linvel_out(world: *const CosmosWorld, body: u64, out: *mut Vec3) -> i32;
+}
+
+const MU: f64 = 3.986004415e14; // EARTH_GM, m^3/s^2
+const R_LEO: f64 = 7.0e6; // 7 000 km radius, 622 km altitude
+const MASS: f64 = 5000.0; // kg at departure
+const DT: f64 = 1.0; // s, one world step and one burn step
+const DV1: f64 = 3029.82; // m/s, printed by the budget program for these radii
+
+// CommandType 4 = ApplyImpulse: a0..a2 are N s at the centre of mass.
+// The slot offsets are the shared arena protocol v3, not this page's choice.
+unsafe fn write_impulse(a: *mut u8, body_index: u32, jx: f64, jy: f64, jz: f64) {
+    unsafe {
+        let ring = (a.add(96) as *const u64).read_unaligned(); // cmd_ring_offset
+        let stride = (a.add(56) as *const u32).read_unaligned(); // cmd_slot_stride
+        let cap = (a.add(28) as *const u32).read_unaligned(); // max_commands
+        let n = (a.add(44) as *const u32).read_unaligned(); // cmd_write = pending commands
+        let slot = a.add(ring as usize + (n % cap) as usize * stride as usize);
+        (slot as *mut u32).write_unaligned(4); // ApplyImpulse
+        (slot.add(4) as *mut u32).write_unaligned(body_index); // arena index, not the handle
+        (slot.add(8) as *mut f64).write_unaligned(jx);
+        (slot.add(16) as *mut f64).write_unaligned(jy);
+        (slot.add(24) as *mut f64).write_unaligned(jz);
+        (a.add(44) as *mut u32).write_unaligned(n + 1); // commit: the next step drains it
+    }
+}
+
+fn main() {
+    unsafe {
+        // dt, solver iterations, ccd substeps, 2 = Yoshida4, verlet substeps, softening
+        let world = cosmos_world_create(DT, 8, 0, 2, 1, 0.0);
+        assert!(!world.is_null(), "world creation failed");
+
+        // Earth, diagnostics only; degree 0 = point mass.
+        assert_ne!(cosmos_world_set_central_body(world, 3), 0, "central body");
+        assert!(cosmos_world_add_celestial(world, 3, 0) >= 0, "celestial");
+
+        let v_leo = (MU / R_LEO).sqrt(); // 7 546.05 m/s
+        let sat = cosmos_world_insert_body(
+            world,
+            cosmos_satellite_builder(MASS, R_LEO, 0.0, 0.0, 0.0, v_leo, 0.0, 10.0),
+        );
+        assert_ne!(sat, 0, "insert failed");
+
+        let mut base: u64 = 0;
+        let mut size: u64 = 0;
+        assert_eq!(
+            cosmos_world_create_shared_arena(world, 4, 64, &mut base, &mut size),
+            1,
+            "arena"
+        );
+        let a = base as *mut u8;
+
+        // Mandatory handshake: flags bits 16..32 must declare command protocol 3.
+        let flags = (a.add(12) as *const u32).read_unaligned();
+        (a.add(12) as *mut u32).write_unaligned((flags & 0xFFFF) | (3 << 16));
+
+        // The departure impulse: mass * DV1 along the current velocity, then the
+        // one step that drains the command ring.
+        let mut v = Vec3::default();
+        assert_eq!(cosmos_body_linvel_out(world, sat, &mut v), 1, "velocity");
+        let speed = (v.x * v.x + v.y * v.y + v.z * v.z).sqrt();
+        write_impulse(
+            a,
+            0,
+            MASS * DV1 * v.x / speed,
+            MASS * DV1 * v.y / speed,
+            MASS * DV1 * v.z / speed,
+        );
+        assert!(cosmos_world_step(world, DT) >= 0, "step");
+        assert_eq!(
+            cosmos_world_get_shared_arena_rejected_commands(world),
+            0,
+            "the departure command was rejected"
+        );
+
+        println!("probe at {:.3} km, arena {size} bytes", R_LEO / 1e3);
+
+        cosmos_world_destroy(world);
+    }
+}"##;
+
 const MN_BUDGET_C: &str = r##"// budget.c -- its own translation unit, rigid_body.h only: the formula exits
 // live there, and this header cannot be mixed with cosmos.h.
 #include "rigid_body.h"
@@ -379,6 +529,7 @@ pub fn ManeuverTutorial() -> Element {
                     pre { "data-lang": "c", code { { MN_SETUP_C } } }
                     pre { "data-lang": "jni", code { { MN_SETUP_JNI } } }
                     pre { "data-lang": "ffm", code { { MN_SETUP_FFM } } }
+                    pre { "data-lang": "rust", code { { MN_SETUP_RUST } } }
                 }
                 p { class: "p-muted", { t!("mn-s1-p2") } }
                 p { class: "p-muted", { t!("mn-s1-p3") } }

@@ -90,6 +90,99 @@ try (Arena arena = Arena.ofConfined()) {
 static boolean ok(MemorySegment answer) {
     return answer.get(JAVA_BYTE, 0L) != 0;
 }"##;
+
+const EX_S12_C1_RUST: &str = r##"// The same drain loop from a Rust host. The C ABI is declared here, so the
+// record layout is the one in rigid_body.h, not a Rust struct of convenience.
+use core::ffi::c_char;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Bool {
+    _0: u8,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Vec3 {
+    x: f64,
+    y: f64,
+    z: f64,
+}
+
+// 32 bytes: Bool at 0, the two handles at 8 and 16, Bool sensor at 24, Bool
+// removed at 25, then padding to the 8-byte alignment.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct CollisionEventRecord {
+    started: Bool,
+    collider1: u64,
+    collider2: u64,
+    sensor: Bool,
+    removed: Bool,
+}
+
+struct WorldHandle {
+    _private: [u8; 0],
+}
+
+unsafe extern "C" {
+    fn world_create(gravity: Vec3) -> *mut WorldHandle;
+    fn world_destroy(world: *mut WorldHandle);
+    fn world_step(world: *mut WorldHandle, delta_seconds: f64);
+    fn world_init_collision_event_ring(world: *mut WorldHandle, capacity: u32) -> Bool;
+    fn world_init_contact_force_event_ring(world: *mut WorldHandle, capacity: u32) -> Bool;
+    fn world_drain_collision_event_ring(
+        world: *const WorldHandle,
+        out_events: *mut CollisionEventRecord,
+        capacity: u32,
+    ) -> u32;
+    fn last_error_message() -> *const c_char;
+}
+
+fn main() {
+    unsafe {
+        let world = world_create(Vec3 {
+            x: 0.0,
+            y: -9.81,
+            z: 0.0,
+        });
+        if world.is_null() {
+            let why = core::ffi::CStr::from_ptr(last_error_message());
+            eprintln!("world: {}", why.to_string_lossy());
+            return;
+        }
+
+        // Init-time only: both rings must exist before the first world_step.
+        if world_init_collision_event_ring(world, 4096)._0 == 0
+            || world_init_contact_force_event_ring(world, 1024)._0 == 0
+        {
+            eprintln!("ring refused");
+        }
+
+        // each frame
+        world_step(world, 1.0 / 60.0);
+
+        let blank = CollisionEventRecord {
+            started: Bool { _0: 0 },
+            collider1: 0,
+            collider2: 0,
+            sensor: Bool { _0: 0 },
+            removed: Bool { _0: 0 },
+        };
+        let mut events = [blank; 256];
+        let n = world_drain_collision_event_ring(world, events.as_mut_ptr(), 256);
+        for ev in &events[..n as usize] {
+            let _started = ev.started._0 != 0; // started / stopped
+            let _pair = (ev.collider1, ev.collider2);
+            let _sensor = ev.sensor._0 != 0;
+        }
+
+        world_destroy(world);
+    }
+}
+// build: cargo build --release -p mps-jni
+//        rustc replay.rs --edition 2024 -L target/release -lmps"##;
+
 const EX_S13_C1: &str = r##"debugRecordingStart(world, 600);       // ring buffer; the oldest frame is dropped when full
 // after each step:
 debugRecordingCapture(world);          // no-op when not recording, so call it unconditionally
@@ -119,6 +212,7 @@ pub fn EventReplayTutorial() -> Element {
                     pre { "data-lang": "c", code { { EX_S12_C1_C } } }
                     pre { "data-lang": "jni", code { { EX_S12_C1 } } }
                     pre { "data-lang": "ffm", code { { EX_S12_C1_FFM } } }
+                    pre { "data-lang": "rust", code { { EX_S12_C1_RUST } } }
                 }
                 p { class: "p-muted", { t!("ex-s12-p2") } }
             }

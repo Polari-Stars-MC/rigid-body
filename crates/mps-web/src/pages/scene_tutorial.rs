@@ -417,6 +417,386 @@ public final class SceneFfm {
     }
 }"##;
 
+const SCENE_FULL_RUST: &str = r##"// The same bake and run from a Rust host. The batch layout is the one in the
+// header, so every field is #[repr(C)] and a zeroed request is a valid value.
+use core::ffi::c_char;
+
+const COLS: usize = 20;
+const ROWS: usize = 20;
+const STATIC_COUNT: usize = COLS * ROWS + 2;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Bool {
+    _0: u8,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Vec3 {
+    x: f64,
+    y: f64,
+    z: f64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Quat {
+    i: f64,
+    j: f64,
+    k: f64,
+    w: f64,
+}
+
+// ShapeDesc: u32 then four f64; #[repr(C)] inserts the same four bytes of pad.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct ShapeDesc {
+    shape_type: u32,
+    a: f64,
+    b: f64,
+    c: f64,
+    d: f64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct InteractionGroupsDesc {
+    memberships: u32,
+    filter: u32,
+}
+
+// 168 bytes, in header field order.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct ColliderRequest {
+    shape: ShapeDesc,
+    translation: Vec3,
+    rotation: Quat,
+    friction: f64,
+    restitution: f64,
+    density: f64,
+    collision_groups: InteractionGroupsDesc,
+    solver_groups: InteractionGroupsDesc,
+    body_parent: u64,
+    is_sensor: Bool,
+    active_events: u32,
+    active_hooks: u32,
+    erosion_margin: f64,
+}
+
+// Six f64, then the two u32 counters: 56 bytes.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Box3DPreset {
+    default_friction: f64,
+    default_restitution: f64,
+    default_density: f64,
+    default_erosion_margin: f64,
+    linear_damping: f64,
+    angular_damping: f64,
+    ccd_substeps: u32,
+    solver_iterations: u32,
+}
+
+// u64, f64, Vec3, u32: 48 bytes with the tail pad.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct RayHit {
+    collider: u64,
+    time_of_impact: f64,
+    normal: Vec3,
+    feature: u32,
+}
+
+// All zero in this scene; the fields are in header order.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct QueryFilterDesc {
+    flags: u32,
+    groups: InteractionGroupsDesc,
+    use_groups: Bool,
+    exclude_collider: u64,
+    use_exclude_collider: Bool,
+    exclude_rigid_body: u64,
+    use_exclude_rigid_body: Bool,
+}
+
+struct WorldHandle {
+    _private: [u8; 0],
+}
+struct RigidBodyBuilderHandle {
+    _private: [u8; 0],
+}
+struct RigidBodyMemHandle {
+    _private: [u8; 0],
+}
+
+unsafe extern "C" {
+    fn world_create(gravity: Vec3) -> *mut WorldHandle;
+    fn world_destroy(world: *mut WorldHandle);
+    fn world_step(world: *mut WorldHandle, delta_seconds: f64);
+    fn last_error_code() -> u32;
+    fn last_error_message() -> *const c_char;
+
+    fn rigid_body_builder_create(status: u32) -> *mut RigidBodyBuilderHandle;
+    fn rigid_body_builder_set_translation(
+        builder: *mut RigidBodyBuilderHandle,
+        translation: Vec3,
+    );
+    fn rigid_body_builder_build(builder: *mut RigidBodyBuilderHandle) -> *mut RigidBodyMemHandle;
+    fn world_insert_rigid_body(world: *mut WorldHandle, built: *mut RigidBodyMemHandle) -> u64;
+
+    fn box3d_preset_sticky() -> Box3DPreset;
+    fn world_merge_static_shapes(
+        world: *mut WorldHandle,
+        requests: *const ColliderRequest,
+        count: u32,
+        preset: Box3DPreset,
+        out_handles: *mut u64,
+        out_capacity: u32,
+    ) -> u32;
+    fn world_batch_add_colliders(
+        world: *mut WorldHandle,
+        requests: *const ColliderRequest,
+        count: u32,
+        preset: Box3DPreset,
+        out_handles: *mut u64,
+        out_capacity: u32,
+    ) -> u32;
+
+    fn query_cast_ray(
+        world: *const WorldHandle,
+        origin: Vec3,
+        direction: Vec3,
+        max_toi: f64,
+        solid: Bool,
+        filter: QueryFilterDesc,
+    ) -> RayHit;
+    fn collider_get_shape_count(world: *const WorldHandle, handle: u64) -> usize;
+    fn collider_set_contact_force_event_threshold(
+        world: *mut WorldHandle,
+        handle: u64,
+        threshold: f64,
+    ) -> Bool;
+    fn world_apply_runtime_settings(
+        world: *mut WorldHandle,
+        solver_iterations: u32,
+        ccd_substeps: u32,
+        collision_events: u32,
+        contact_force_events: u32,
+        enable_ccd: u32,
+        enable_sleeping: u32,
+    ) -> Bool;
+    fn world_contact_force_event_count(world: *const WorldHandle) -> u32;
+    fn rigid_body_get_translation_out(
+        world: *const WorldHandle,
+        handle: u64,
+        out_translation: *mut Vec3,
+    );
+}
+
+fn groups(memberships: u32, filter: u32) -> InteractionGroupsDesc {
+    InteractionGroupsDesc {
+        memberships,
+        filter,
+    }
+}
+
+// One static cuboid request: 1 = ShapeType_Cuboid, half extents in a/b/c.
+fn cuboid_request(
+    r: &mut ColliderRequest,
+    x: f64,
+    y: f64,
+    z: f64,
+    hx: f64,
+    hy: f64,
+    hz: f64,
+    tilt_x: f64,
+) {
+    r.shape.shape_type = 1;
+    r.shape.a = hx;
+    r.shape.b = hy;
+    r.shape.c = hz;
+    r.translation = Vec3 { x, y, z };
+    r.rotation = Quat {
+        i: (0.5 * tilt_x).sin(),
+        j: 0.0,
+        k: 0.0,
+        w: (0.5 * tilt_x).cos(),
+    };
+    r.friction = 0.9; // one material: one merge group
+    r.density = 1.0;
+    r.collision_groups = groups(0x1, 0x1);
+    r.solver_groups = groups(0x1, 0x1);
+    r.active_events = 0x2; // CONTACT_FORCE_EVENTS
+    r.erosion_margin = 0.0; // take the preset margin
+}
+
+fn main() {
+    unsafe {
+        let world = world_create(Vec3 {
+            x: 0.0,
+            y: -9.81,
+            z: 0.0,
+        });
+        if world.is_null() {
+            let why = core::ffi::CStr::from_ptr(last_error_message());
+            eprintln!("world: {}", why.to_string_lossy());
+            return;
+        }
+
+        // The C `{ 0 }` initialiser: every field zero, so the group masks must be
+        // filled in before the bake.
+        let empty: ColliderRequest = core::mem::zeroed();
+        let mut requests = vec![empty; STATIC_COUNT];
+        for c in 0..COLS {
+            for r in 0..ROWS {
+                cuboid_request(
+                    &mut requests[c * ROWS + r],
+                    (c as f64 - COLS as f64 / 2.0) * 2.0,
+                    0.0,
+                    (r as f64 - ROWS as f64 / 2.0) * 2.0,
+                    1.0,
+                    0.5,
+                    1.0,
+                    0.0,
+                );
+            }
+        }
+        cuboid_request(
+            &mut requests[COLS * ROWS],
+            8.0,
+            0.9,
+            -8.0,
+            2.0,
+            0.1,
+            2.0,
+            0.35,
+        );
+        cuboid_request(
+            &mut requests[COLS * ROWS + 1],
+            -8.0,
+            0.9,
+            8.0,
+            2.0,
+            0.1,
+            2.0,
+            -0.35,
+        );
+
+        let preset = box3d_preset_sticky();
+        let mut handles = [0u64; STATIC_COUNT]; // out_capacity >= count, not >= 1
+        let written = world_merge_static_shapes(
+            world,
+            requests.as_ptr(),
+            STATIC_COUNT as u32,
+            preset,
+            handles.as_mut_ptr(),
+            STATIC_COUNT as u32,
+        );
+        if written != 1 || last_error_code() != 0 {
+            eprintln!("merge: {}", written);
+            world_destroy(world);
+            return;
+        }
+        let scene = handles[0];
+
+        // The query answers with the compound itself, part count included.
+        let hit = query_cast_ray(
+            world,
+            Vec3 {
+                x: 0.0,
+                y: 6.0,
+                z: -18.0,
+            },
+            Vec3 {
+                x: 0.0,
+                y: -1.0,
+                z: 0.0,
+            },
+            20.0,
+            Bool { _0: 1 },
+            core::mem::zeroed(),
+        );
+        if hit.collider == 0 {
+            eprintln!("ray missed");
+            world_destroy(world);
+            return;
+        }
+        let parts = collider_get_shape_count(world, hit.collider);
+        println!(
+            "ray hit the scene at y = {:.3}, {} parts",
+            6.0 - hit.time_of_impact,
+            parts
+        );
+
+        // The mover: one parented request, so the batch never merges it.
+        let builder = rigid_body_builder_create(0); // BodyStatus_Dynamic
+        rigid_body_builder_set_translation(
+            builder,
+            Vec3 {
+                x: 0.0,
+                y: 2.0,
+                z: -18.0,
+            },
+        );
+        let ball = world_insert_rigid_body(world, rigid_body_builder_build(builder));
+
+        let mut ball_req: ColliderRequest = core::mem::zeroed();
+        ball_req.shape.shape_type = 0; // ShapeType_Ball
+        ball_req.shape.a = 0.35;
+        ball_req.rotation = Quat {
+            i: 0.0,
+            j: 0.0,
+            k: 0.0,
+            w: 1.0,
+        };
+        ball_req.friction = 0.4;
+        ball_req.restitution = 0.1;
+        ball_req.density = 1.0;
+        ball_req.collision_groups = groups(0x1, 0x1);
+        ball_req.solver_groups = groups(0x1, 0x1);
+        ball_req.body_parent = ball;
+        let mut ball_collider = 0u64;
+        if world_batch_add_colliders(world, &ball_req, 1, preset, &mut ball_collider, 1) != 1 {
+            eprintln!("ball collider refused");
+            world_destroy(world);
+            return;
+        }
+
+        // The batch carries no threshold and no runtime switches: set both here.
+        collider_set_contact_force_event_threshold(world, scene, 500.0);
+        world_apply_runtime_settings(world, 4, 1, 0, 1, 1, 1);
+
+        for _ in 0..240 {
+            world_step(world, 1.0 / 60.0);
+            if last_error_code() != 0 {
+                eprintln!("step: {}", last_error_code());
+                break;
+            }
+        }
+
+        let mut p = Vec3 {
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+        };
+        rigid_body_get_translation_out(world, ball, &mut p);
+        println!(
+            "ball at ({:.3}, {:.3}, {:.3}), {} contact-force events",
+            p.x,
+            p.y,
+            p.z,
+            world_contact_force_event_count(world)
+        );
+
+        world_destroy(world);
+    }
+}
+// build: cargo build --release -p mps-jni
+//        rustc scene.rs --edition 2024 -L target/release -lmps"##;
+
 /// Baking a static scene — batch requests, merge keys, presets, groups, limits.
 ///
 /// The prose is in `i18n/locales/*.ftl` (`sc-*`); every C symbol below is
@@ -577,10 +957,12 @@ pub fn SceneTutorial() -> Element {
             h2 { class: "section-heading", { t!("sc-s6-title") } }
             p { class: "p-lead", { t!("sc-s6-lead") } }
             p { class: "p-muted", { t!("sc-s6-out") } }
-            // No JNI surface: mps-jni exports no world_merge_static_shapes / batch entry.
+            // jni omitted: mps-jni exports neither world_merge_static_shapes nor
+            // world_batch_add_colliders, the two entries this scene is built on.
             div { class: "code-lang-group",
                 pre { "data-lang": "c", code { { SCENE_FULL_C } } }
                 pre { "data-lang": "ffm", code { { SCENE_FULL_FFM } } }
+                pre { "data-lang": "rust", code { { SCENE_FULL_RUST } } }
             }
         }
 

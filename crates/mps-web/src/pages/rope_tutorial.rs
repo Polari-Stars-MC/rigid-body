@@ -255,6 +255,491 @@ public final class RopeBridge {
     }
 }"##;
 
+const RP_S6_BRIDGE_C: &str = r##"/* Complete scene, C surface: two sagging cables, eight planks, and a read-back
+   that drives the walkable deck.
+   build: cc bridge.c -I crates/mps-core/include -L target/release -lmps -lm */
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+
+#include "rigid_body.h"
+
+#define NODES 17
+#define PLANKS 8
+
+static const double SPAN = 8.0;
+static const double DECK_Y = 3.0;
+static const double SAG = 0.5;             /* laid into the rest shape */
+static const double HALF_WIDTH = 1.0;      /* the deck is 2 m wide */
+static const double LINK_MASS = 0.5;
+static const double DECK_MASS = 2.0;       /* deck weight carried per node */
+static const double STRETCH = 1.0e-5;      /* segment compliance */
+static const double BENDING = 1.0e-4;      /* softer than the segments */
+static const double PLANK_HALF_X = 0.4;    /* 1.0 m between plank centres */
+static const double PLANK_HALF_Y = 0.05;
+
+static int failed(const char *what) {
+    fprintf(stderr, "%s: %s\n", what, last_error_message());
+    return 0;
+}
+
+static int build_rope(struct WorldHandle *world, double z, uint32_t *out) {
+    uint32_t rope = soft_body_create(world, (struct Vec3){ 0.0, -9.81, 0.0 });
+    if (rope == UINT32_MAX) return failed("soft_body_create");
+    if (!soft_body_configure_solver(world, rope, 1, 12, 0.0)._0) return failed("solver");
+
+    /* Lay the sag into the particles first: every edge takes its rest length
+       from the spacing it is added in, so the rest shape is already a curve. */
+    for (uint32_t i = 0; i < NODES; i++) {
+        double t = (double) i / (NODES - 1);
+        double x = SPAN * t;
+        double y = DECK_Y - SAG * 4.0 * t * (1.0 - t);
+        int pin = i == 0 || i == NODES - 1;
+        double mass = pin ? LINK_MASS : DECK_MASS;
+        if (soft_body_add_particle(world, rope, x, y, z, mass,
+                                   pin ? Bool_TRUE : Bool_FALSE) == UINT32_MAX)
+            return failed("add_particle");
+    }
+
+    for (uint32_t i = 0; i + 1 < NODES; i++)
+        if (!soft_body_add_distance_constraint(world, rope, i, i + 1, STRETCH)._0)
+            return failed("segment");
+
+    /* One bend edge every two nodes, each softer than the segments. */
+    for (uint32_t i = 0; i + 2 < NODES; i++) {
+        if (!soft_body_add_bending(world, rope, i, i + 2)._0) return failed("bend");
+        if (!soft_body_set_distance_constraint_compliance(
+                world, rope, (NODES - 1) + i, BENDING)._0)
+            return failed("bend compliance");
+    }
+
+    *out = rope;
+    return 1;
+}
+
+static int build_planks(struct WorldHandle *world, RigidBodyHandleRaw planks[PLANKS]) {
+    for (int k = 0; k < PLANKS; k++) {
+        int i = 1 + 2 * k;                        /* one plank every two nodes */
+        double t = (double) i / (NODES - 1);
+        double x = SPAN * t;
+        double y = DECK_Y - SAG * 4.0 * t * (1.0 - t);
+
+        struct RigidBodyBuilderHandle *builder =
+            rigid_body_builder_create(BodyStatus_KinematicPositionBased);
+        if (builder == NULL) return failed("body builder");
+        rigid_body_builder_set_translation(builder, (struct Vec3){ x, y, 0.0 });
+        RigidBodyHandleRaw body =
+            world_insert_rigid_body(world, rigid_body_builder_build(builder));
+        if (body == 0) return failed("insert body");
+
+        struct ColliderBuilderHandle *collider = collider_builder_create_obb((struct Obb){
+            { 0.0, 0.0, 0.0 },
+            { PLANK_HALF_X, PLANK_HALF_Y, HALF_WIDTH + 0.1 },
+            { 0.0, 0.0, 0.0, 1.0 } });
+        if (collider == NULL) return failed("collider");
+        if (world_insert_collider_with_parent(world,
+                collider_builder_build(collider), body) == 0)
+            return failed("insert collider");
+        planks[k] = body;
+    }
+    return 1;
+}
+
+static int update_planks(struct WorldHandle *world, const RigidBodyHandleRaw planks[PLANKS],
+                         const struct Vec3 *pos_a, const struct Vec3 *pos_b) {
+    for (int k = 0; k < PLANKS; k++) {
+        int i = 1 + 2 * k;
+        double x = 0.5 * (pos_a[i].x + pos_b[i].x);
+        double y = 0.5 * (pos_a[i].y + pos_b[i].y);
+        double z = 0.5 * (pos_a[i].z + pos_b[i].z);
+
+        /* The deck follows the slope of the cable it hangs from. */
+        double pitch = atan2(pos_a[i + 1].y - pos_a[i - 1].y,
+                             pos_a[i + 1].x - pos_a[i - 1].x);
+        double qz = sin(0.5 * pitch);
+        double qw = cos(0.5 * pitch);
+        if (!rigid_body_set_pose(world, planks[k], (struct Vec3){ x, y, z },
+                                 (struct Quat){ 0.0, 0.0, qz, qw }, Bool_TRUE)._0)
+            return failed("plank pose");
+    }
+    return 1;
+}
+
+int main(void) {
+    struct WorldHandle *world = world_create((struct Vec3){ 0.0, -9.81, 0.0 });
+    if (world == NULL) {
+        failed("world");
+        return 1;
+    }
+
+    uint32_t cable_a = 0, cable_b = 0;
+    RigidBodyHandleRaw planks[PLANKS];
+    if (!build_rope(world, -HALF_WIDTH, &cable_a) ||
+        !build_rope(world, HALF_WIDTH, &cable_b) ||
+        !build_planks(world, planks)) {
+        world_destroy(world);
+        return 1;
+    }
+
+    struct Vec3 pos_a[NODES], pos_b[NODES];
+    for (int frame = 0; frame < 300; frame++) {
+        world_step(world, 1.0 / 60.0);
+        if (last_error_code() != ERR_OK) {
+            failed("step");
+            world_destroy(world);
+            return 1;
+        }
+        if (soft_body_read_particles(world, cable_a, pos_a, NULL, NODES) != NODES ||
+            soft_body_read_particles(world, cable_b, pos_b, NULL, NODES) != NODES) {
+            failed("read_particles");
+            world_destroy(world);
+            return 1;
+        }
+        if (!update_planks(world, planks, pos_a, pos_b)) {
+            world_destroy(world);
+            return 1;
+        }
+    }
+
+    /* Sag from the lowest node, then the worst edge strain of the whole cable. */
+    double lowest = pos_a[0].y;
+    for (int i = 1; i < NODES; i++)
+        if (pos_a[i].y < lowest) lowest = pos_a[i].y;
+
+    uint32_t edges = soft_body_read_stress(world, cable_a, NULL, 0);
+    double strain[2 * NODES];
+    if (edges > 2 * NODES) {
+        fprintf(stderr, "stress: %u edges do not fit the buffer\n", edges);
+        world_destroy(world);
+        return 1;
+    }
+    if (soft_body_read_stress(world, cable_a, strain, edges) != edges) {
+        failed("read_stress");
+        world_destroy(world);
+        return 1;
+    }
+    int peak_edge = -1;
+    double peak = 0.0;
+    for (uint32_t e = 0; e < edges; e++)
+        if (strain[e] > peak) {
+            peak = strain[e];
+            peak_edge = (int) e;
+        }
+    printf("sag %.3f m, peak strain %.5f on edge %d\n",
+           DECK_Y - lowest, peak, peak_edge);
+
+    world_destroy(world);
+    return 0;
+}"##;
+
+const RP_S6_BRIDGE_RUST: &str = r##"// The same bridge from a Rust host: the two cables, the kinematic planks that
+// follow them, and the sag/strain report.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Bool {
+    _0: u8,
+}
+
+const BOOL_TRUE: Bool = Bool { _0: 1 };
+const BOOL_FALSE: Bool = Bool { _0: 0 };
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Vec3 {
+    x: f64,
+    y: f64,
+    z: f64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Quat {
+    i: f64,
+    j: f64,
+    k: f64,
+    w: f64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Obb {
+    center: Vec3,
+    half_extents: Vec3,
+    rotation: Quat,
+}
+
+struct WorldHandle {
+    _private: [u8; 0],
+}
+struct RigidBodyBuilderHandle {
+    _private: [u8; 0],
+}
+struct RigidBodyMemHandle {
+    _private: [u8; 0],
+}
+struct ColliderBuilderHandle {
+    _private: [u8; 0],
+}
+struct ColliderMemHandle {
+    _private: [u8; 0],
+}
+
+const NODES: usize = 17;
+const PLANKS: usize = 8;
+const SPAN: f64 = 8.0;
+const DECK_Y: f64 = 3.0;
+const SAG: f64 = 0.5;              // laid into the rest shape
+const HALF_WIDTH: f64 = 1.0;       // the deck is 2 m wide
+const LINK_MASS: f64 = 0.5;
+const DECK_MASS: f64 = 2.0;        // deck weight carried per node
+const STRETCH: f64 = 1.0e-5;       // segment compliance
+const BENDING: f64 = 1.0e-4;       // softer than the segments
+const PLANK_HALF_X: f64 = 0.4;
+const PLANK_HALF_Y: f64 = 0.05;
+const KINEMATIC: u32 = 2;          // BodyStatus_KinematicPositionBased
+
+unsafe extern "C" {
+    fn world_create(gravity: Vec3) -> *mut WorldHandle;
+    fn world_destroy(world: *mut WorldHandle);
+    fn world_step(world: *mut WorldHandle, delta_seconds: f64);
+    fn last_error_code() -> u32;
+    fn last_error_message() -> *const core::ffi::c_char;
+
+    fn soft_body_create(world: *mut WorldHandle, gravity: Vec3) -> u32;
+    fn soft_body_configure_solver(world: *mut WorldHandle, id: u32, solver_mode: u32,
+                                  iterations: u32, compliance: f64) -> Bool;
+    fn soft_body_add_particle(world: *mut WorldHandle, id: u32, x: f64, y: f64, z: f64,
+                              mass: f64, pinned: Bool) -> u32;
+    fn soft_body_add_distance_constraint(world: *mut WorldHandle, id: u32, a: u32, b: u32,
+                                         compliance: f64) -> Bool;
+    fn soft_body_add_bending(world: *mut WorldHandle, id: u32, p: u32, q: u32) -> Bool;
+    fn soft_body_set_distance_constraint_compliance(world: *mut WorldHandle, id: u32,
+                                                    index: u32, compliance: f64) -> Bool;
+    fn soft_body_read_particles(world: *const WorldHandle, id: u32, out_pos: *mut Vec3,
+                                out_inv_mass: *mut f64, capacity: u32) -> u32;
+    fn soft_body_read_stress(world: *const WorldHandle, id: u32,
+                             out_strain: *mut f64, capacity: u32) -> u32;
+
+    fn rigid_body_builder_create(status: u32) -> *mut RigidBodyBuilderHandle;
+    fn rigid_body_builder_set_translation(builder: *mut RigidBodyBuilderHandle,
+                                          translation: Vec3);
+    fn rigid_body_builder_build(builder: *mut RigidBodyBuilderHandle) -> *mut RigidBodyMemHandle;
+    fn world_insert_rigid_body(world: *mut WorldHandle, built: *mut RigidBodyMemHandle) -> u64;
+    fn collider_builder_create_obb(obb: Obb) -> *mut ColliderBuilderHandle;
+    fn collider_builder_build(builder: *mut ColliderBuilderHandle) -> *mut ColliderMemHandle;
+    fn world_insert_collider_with_parent(world: *mut WorldHandle,
+                                         memory_handle: *mut ColliderMemHandle,
+                                         parent: u64) -> u64;
+    fn rigid_body_set_pose(world: *mut WorldHandle, handle: u64, translation: Vec3,
+                           rotation: Quat, wake_up: Bool) -> Bool;
+}
+
+fn last_error() -> String {
+    unsafe {
+        let text = last_error_message();
+        if text.is_null() {
+            return String::from("no message");
+        }
+        core::ffi::CStr::from_ptr(text).to_string_lossy().into_owned()
+    }
+}
+
+unsafe fn build_rope(world: *mut WorldHandle, z: f64) -> Option<u32> {
+    let rope = soft_body_create(world, Vec3 { x: 0.0, y: -9.81, z: 0.0 });
+    if rope == u32::MAX {
+        eprintln!("soft_body_create: {}", last_error());
+        return None;
+    }
+    if soft_body_configure_solver(world, rope, 1, 12, 0.0)._0 == 0 {
+        eprintln!("solver: {}", last_error());
+        return None;
+    }
+
+    // Lay the sag into the particles first: every edge takes its rest length
+    // from the spacing it is added in, so the rest shape is already a curve.
+    for i in 0..NODES {
+        let t = i as f64 / (NODES - 1) as f64;
+        let x = SPAN * t;
+        let y = DECK_Y - SAG * 4.0 * t * (1.0 - t);
+        let pin = i == 0 || i == NODES - 1;
+        let mass = if pin { LINK_MASS } else { DECK_MASS };
+        let particle = soft_body_add_particle(
+            world, rope, x, y, z, mass,
+            if pin { BOOL_TRUE } else { BOOL_FALSE },
+        );
+        if particle == u32::MAX {
+            eprintln!("add_particle: {}", last_error());
+            return None;
+        }
+    }
+
+    for i in 0..NODES - 1 {
+        if soft_body_add_distance_constraint(world, rope, i as u32, i as u32 + 1,
+                                             STRETCH)._0 == 0
+        {
+            eprintln!("segment {}: {}", i, last_error());
+            return None;
+        }
+    }
+
+    // One bend edge every two nodes, each softer than the segments.
+    for i in 0..NODES - 2 {
+        if soft_body_add_bending(world, rope, i as u32, i as u32 + 2)._0 == 0 {
+            eprintln!("bend {}: {}", i, last_error());
+            return None;
+        }
+        if soft_body_set_distance_constraint_compliance(
+            world, rope, (NODES - 1 + i) as u32, BENDING)._0 == 0
+        {
+            eprintln!("bend compliance {}: {}", i, last_error());
+            return None;
+        }
+    }
+
+    Some(rope)
+}
+
+unsafe fn build_planks(world: *mut WorldHandle) -> Option<[u64; PLANKS]> {
+    let mut planks = [0u64; PLANKS];
+    for k in 0..PLANKS {
+        let i = 1 + 2 * k;                        // one plank every two nodes
+        let t = i as f64 / (NODES - 1) as f64;
+        let x = SPAN * t;
+        let y = DECK_Y - SAG * 4.0 * t * (1.0 - t);
+
+        let builder = rigid_body_builder_create(KINEMATIC);
+        if builder.is_null() {
+            eprintln!("body builder: {}", last_error());
+            return None;
+        }
+        rigid_body_builder_set_translation(builder, Vec3 { x, y, z: 0.0 });
+        let body = world_insert_rigid_body(world, rigid_body_builder_build(builder));
+        if body == 0 {
+            eprintln!("insert body: {}", last_error());
+            return None;
+        }
+
+        let collider = collider_builder_create_obb(Obb {
+            center: Vec3 { x: 0.0, y: 0.0, z: 0.0 },
+            half_extents: Vec3 { x: PLANK_HALF_X, y: PLANK_HALF_Y, z: HALF_WIDTH + 0.1 },
+            rotation: Quat { i: 0.0, j: 0.0, k: 0.0, w: 1.0 },
+        });
+        if collider.is_null() {
+            eprintln!("collider: {}", last_error());
+            return None;
+        }
+        if world_insert_collider_with_parent(world, collider_builder_build(collider), body) == 0 {
+            eprintln!("insert collider: {}", last_error());
+            return None;
+        }
+        planks[k] = body;
+    }
+    Some(planks)
+}
+
+unsafe fn update_planks(world: *mut WorldHandle, planks: &[u64; PLANKS],
+                        pos_a: &[Vec3], pos_b: &[Vec3]) -> bool {
+    for k in 0..PLANKS {
+        let i = 1 + 2 * k;
+        let x = 0.5 * (pos_a[i].x + pos_b[i].x);
+        let y = 0.5 * (pos_a[i].y + pos_b[i].y);
+        let z = 0.5 * (pos_a[i].z + pos_b[i].z);
+
+        // The deck follows the slope of the cable it hangs from.
+        let pitch = (pos_a[i + 1].y - pos_a[i - 1].y).atan2(pos_a[i + 1].x - pos_a[i - 1].x);
+        let half = 0.5 * pitch;
+        let pose = rigid_body_set_pose(
+            world,
+            planks[k],
+            Vec3 { x, y, z },
+            Quat { i: 0.0, j: 0.0, k: half.sin(), w: half.cos() },
+            BOOL_TRUE,
+        );
+        if pose._0 == 0 {
+            eprintln!("plank {}: {}", k, last_error());
+            return false;
+        }
+    }
+    true
+}
+
+fn main() {
+    unsafe {
+        let world = world_create(Vec3 { x: 0.0, y: -9.81, z: 0.0 });
+        if world.is_null() {
+            eprintln!("world: {}", last_error());
+            return;
+        }
+
+        let (cable_a, cable_b, planks) = match (
+            build_rope(world, -HALF_WIDTH),
+            build_rope(world, HALF_WIDTH),
+            build_planks(world),
+        ) {
+            (Some(a), Some(b), Some(p)) => (a, b, p),
+            _ => {
+                world_destroy(world);
+                return;
+            }
+        };
+
+        let mut pos_a = vec![Vec3 { x: 0.0, y: 0.0, z: 0.0 }; NODES];
+        let mut pos_b = vec![Vec3 { x: 0.0, y: 0.0, z: 0.0 }; NODES];
+        for frame in 0..300 {
+            world_step(world, 1.0 / 60.0);
+            if last_error_code() != 0 {
+                eprintln!("step {}: {}", frame, last_error());
+                world_destroy(world);
+                return;
+            }
+            let read_a = soft_body_read_particles(world, cable_a, pos_a.as_mut_ptr(),
+                                                  core::ptr::null_mut(), NODES as u32);
+            let read_b = soft_body_read_particles(world, cable_b, pos_b.as_mut_ptr(),
+                                                  core::ptr::null_mut(), NODES as u32);
+            if read_a as usize != NODES || read_b as usize != NODES {
+                eprintln!("read_particles: {}", last_error());
+                world_destroy(world);
+                return;
+            }
+            if !update_planks(world, &planks, &pos_a, &pos_b) {
+                world_destroy(world);
+                return;
+            }
+        }
+
+        // Sag from the lowest node, then the worst edge strain of the whole cable.
+        let mut lowest = pos_a[0].y;
+        for node in &pos_a[1..] {
+            if node.y < lowest {
+                lowest = node.y;
+            }
+        }
+
+        let edges = soft_body_read_stress(world, cable_a, core::ptr::null_mut(), 0);
+        let mut strain = vec![0.0f64; edges as usize];
+        if soft_body_read_stress(world, cable_a, strain.as_mut_ptr(), edges) != edges {
+            eprintln!("read_stress: {}", last_error());
+            world_destroy(world);
+            return;
+        }
+        let mut peak = 0.0f64;
+        let mut peak_edge = -1i32;
+        for (e, value) in strain.iter().enumerate() {
+            if *value > peak {
+                peak = *value;
+                peak_edge = e as i32;
+            }
+        }
+        println!("sag {:.3} m, peak strain {:.5} on edge {}",
+                 DECK_Y - lowest, peak, peak_edge);
+
+        world_destroy(world);
+    }
+}
+// build: cargo build --release -p mps-jni
+//        rustc bridge.rs --edition 2024 -L target/release -lmps                    (Linux, macOS)
+//        rustc bridge.rs --edition 2024 -L target/release -C link-arg=mps.dll.lib  (Windows)"##;
+
 const RP_S6_BRIDGE_FFM: &str = r##"// RopeBridgeFfm.java — the same bridge through C symbols: Linker, SymbolLookup
 // and the hand-written Vec3/Quat/Obb layouts; abi_supports_ffm comes from the probe.
 package org.polaris2023.mps;
@@ -637,10 +1122,12 @@ pub fn RopeTutorial() -> Element {
                 h2 { class: "section-heading", { t!("rp-s6-title") } }
                 p { class: "p-lead", { t!("rp-s6-p1") } }
                 p { class: "p-muted", { t!("rp-s6-p2") } }
-                // No C frame: the complete program is the Java JNI surface itself.
+                // The same scene in four hosts: C, Java/JNI, Java/FFM and Rust.
                 div { class: "code-lang-group",
+                    pre { "data-lang": "c", code { { RP_S6_BRIDGE_C } } }
                     pre { "data-lang": "jni", code { { RP_S6_BRIDGE } } }
                     pre { "data-lang": "ffm", code { { RP_S6_BRIDGE_FFM } } }
+                    pre { "data-lang": "rust", code { { RP_S6_BRIDGE_RUST } } }
                 }
                 p { class: "p-muted", { t!("rp-s6-p3") } }
             }

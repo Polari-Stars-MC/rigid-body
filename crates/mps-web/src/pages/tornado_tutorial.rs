@@ -271,6 +271,110 @@ public static void main(String[] args) {
     }
 }"##;
 
+const TD_ALL_C: &str = r##"/* tornado.c -- forty boxes and an 800-grain bed under one vortex.
+   Build: cc tornado.c -I crates/mps-core/include -L target/release -lmps -lm */
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+
+#include "rigid_body.h"
+
+#define DT (1.0 / 60.0)
+#define PI 3.14159265358979323846
+
+int main(void) {
+    struct WorldHandle *world = world_create((struct Vec3){ 0.0, -9.81, 0.0 });
+    RigidBodyHandleRaw debris[40];
+    uint32_t tornado_id = 0, bed = 0;
+    uint32_t bodies = 0, hail = 0;
+    struct CollisionEventRecord events[1024];
+    struct Vec3 wind, pose, vel;
+    long impacts = 0;
+
+    if (world == NULL) goto fail;
+
+    /* 1. Ground: 300 x 300 m, top face at y = 0. */
+    RigidBodyHandleRaw ground =
+        world_insert_rigid_body(world, rigid_body_builder_build(rigid_body_builder_create(1)));
+    struct Obb slab = { { 0.0, -0.5, 0.0 }, { 150.0, 0.5, 150.0 }, { 0.0, 0.0, 0.0, 1.0 } };
+    world_insert_collider_with_parent(
+        world, collider_builder_build(collider_builder_create_obb(slab)), ground);
+
+    /* 2. Forty boxes on five rings, each collider carrying COLLISION_EVENTS. */
+    const double ring[5] = { 15.0, 30.0, 60.0, 90.0, 150.0 };
+    for (int i = 0; i < 40; i++) {
+        double r = ring[i / 8];
+        double a = (i % 8) * PI / 4.0;
+        struct RigidBodyBuilderHandle *builder = rigid_body_builder_create(0);
+        rigid_body_builder_set_translation(
+            builder, (struct Vec3){ r * cos(a), 0.3, r * sin(a) });
+        debris[i] = world_insert_rigid_body(world, rigid_body_builder_build(builder));
+
+        struct ColliderBuilderHandle *collider = collider_builder_create_obb(
+            (struct Obb){ { 0.0, 0.0, 0.0 }, { 0.3, 0.3, 0.3 }, { 0.0, 0.0, 0.0, 1.0 } });
+        collider_builder_set_active_events(collider, 1);
+        world_insert_collider_with_parent(world, collider_builder_build(collider), debris[i]);
+    }
+
+    /* 3. The granular bed, then its proxy coupling. */
+    bed = granular_create(world, (struct Vec3){ 0.0, -9.81, 0.0 },
+                          0.05, 900.0, 0.6, 0.65, 0.35);
+    if (bed == UINT32_MAX) goto fail;
+    for (int ix = 0; ix < 20; ix++)
+        for (int iz = 0; iz < 20; iz++)
+            for (int iy = 0; iy < 2; iy++)
+                if (granular_add_particle(world, bed,
+                                          40.0 - 1.045 + ix * 0.11, 0.05 + iy * 0.11,
+                                          -1.045 + iz * 0.11,
+                                          0.0, 0.0, 0.0, 0.002, 0.05) == UINT32_MAX)
+                    goto fail;
+    if (!granular_enable_collision(world, bed, 0.05, Bool_TRUE)._0) goto fail;
+
+    /* 4. The tornado, base 750 m down so the debris sits on the updraft peak. */
+    if (disaster_add_tornado(world, (struct Vec3){ 0.0, -750.0, 0.0 }, 80.0, 60.0, 1500.0,
+                             (struct Vec3){ 4.0, 0.0, 0.0 }, 1.0, 0.35,
+                             &tornado_id) != ERR_OK)
+        goto fail;
+
+    /* 5. The frame: advance, apply, step, count the contacts. */
+    if (!world_init_collision_event_ring(world, 4096)._0) goto fail;
+
+    for (int f = 0; f < 900; f++) {
+        if (disaster_advance(world, DT) != ERR_OK) goto fail;
+        if (disaster_apply_forces(world, 1.225, 1.0, 0.36, DT, Bool_TRUE,
+                                  &bodies, &hail) != ERR_OK)
+            goto fail;
+        world_step(world, DT);
+
+        uint32_t n = world_drain_collision_event_ring(world, events, 1024);
+        for (uint32_t i = 0; i < n; i++)
+            if (events[i].started._0 != 0 && events[i].removed._0 == 0)
+                impacts++;
+
+        if (f % 60 == 0) {
+            rigid_body_get_translation_out(world, debris[0], &pose);
+            rigid_body_get_linvel_out(world, debris[0], &vel);
+            disaster_sample_wind(world, (struct Vec3){ 60.0, 0.0, 0.0 }, &wind);
+            printf("t=%5.1f s bodies=%4u hail=%u impacts=%5ld "
+                   "box0 y=%7.2f vy=%6.2f wind=%5.1f m/s grains=%u\n",
+                   f * DT, bodies, hail, impacts, pose.y, vel.y,
+                   hypot(wind.x - 4.0, wind.z), granular_particle_count(world, bed));
+        }
+    }
+
+    /* 6. Tear down: the source by its id, then the world. */
+    if (disaster_remove(world, tornado_id) != ERR_OK) goto fail;
+    printf("total debris impacts: %ld\n", impacts);
+
+    world_destroy(world);
+    return 0;
+
+fail:
+    fprintf(stderr, "tornado: %s\n", last_error_message());
+    if (world != NULL) world_destroy(world);
+    return 1;
+}"##;
+
 const TD_ALL_FFM: &str = r##"// TornadoFfm.java -- the same vortex scene through java.lang.foreign: forty
 // boxes, an 800-grain bed, one source, 900 frames.
 package org.polaris2023.mps;
@@ -513,6 +617,308 @@ public final class TornadoFfm {
     }
 }"##;
 
+const TD_ALL_RUST: &str = r##"// tornado.rs -- the same vortex scene on the public C ABI: `#[repr(C)]`
+// mirrors of the header's value types and `unsafe extern "C"` exports.
+use std::ffi::{c_char, c_void, CStr};
+
+const DT: f64 = 1.0 / 60.0;
+
+/// struct Vec3 { double x, y, z; }
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Vec3 { x: f64, y: f64, z: f64 }
+
+/// struct Quat { double i, j, k, w; }
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Quat { i: f64, j: f64, k: f64, w: f64 }
+
+/// struct Obb { Vec3 center; Vec3 half_extents; Quat rotation; }
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Obb { center: Vec3, half_extents: Vec3, rotation: Quat }
+
+/// struct Bool { uint8_t _0; } -- one byte, passed and returned by value.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Bool { _0: u8 }
+
+/// struct CollisionEventRecord { Bool started; u64 collider1, collider2;
+///                                Bool sensor; Bool removed; }
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct CollisionEventRecord {
+    started: Bool,
+    collider1: u64,
+    collider2: u64,
+    sensor: Bool,
+    removed: Bool,
+}
+
+const BOOL_TRUE: Bool = Bool { _0: 1 };
+
+unsafe extern "C" {
+    fn world_create(gravity: Vec3) -> *mut c_void;
+    fn world_destroy(world: *mut c_void);
+    fn world_step(world: *mut c_void, delta_seconds: f64);
+
+    fn rigid_body_builder_create(status: u32) -> *mut c_void;
+    fn rigid_body_builder_set_translation(builder: *mut c_void, translation: Vec3);
+    fn rigid_body_builder_build(builder: *mut c_void) -> *mut c_void;
+    fn world_insert_rigid_body(world: *mut c_void, body: *mut c_void) -> u64;
+    fn collider_builder_create_obb(obb: Obb) -> *mut c_void;
+    fn collider_builder_set_active_events(builder: *mut c_void, active_events_bits: u32);
+    fn collider_builder_build(builder: *mut c_void) -> *mut c_void;
+    fn world_insert_collider_with_parent(
+        world: *mut c_void,
+        collider: *mut c_void,
+        parent: u64,
+    ) -> u64;
+
+    fn granular_create(
+        world: *mut c_void,
+        gravity: Vec3,
+        particle_radius: f64,
+        normal_stiffness: f64,
+        normal_damping: f64,
+        friction: f64,
+        tangential_damping: f64,
+    ) -> u32;
+    fn granular_add_particle(
+        world: *mut c_void,
+        id: u32,
+        x: f64,
+        y: f64,
+        z: f64,
+        vx: f64,
+        vy: f64,
+        vz: f64,
+        mass: f64,
+        radius: f64,
+    ) -> u32;
+    fn granular_enable_collision(
+        world: *mut c_void,
+        id: u32,
+        particle_radius: f64,
+        enabled: Bool,
+    ) -> Bool;
+    fn granular_particle_count(world: *const c_void, id: u32) -> u32;
+
+    fn disaster_add_tornado(
+        world: *mut c_void,
+        base: Vec3,
+        max_wind: f64,
+        core_radius: f64,
+        top_height: f64,
+        translation: Vec3,
+        spin: f64,
+        updraft_fraction: f64,
+        out_id: *mut u32,
+    ) -> u8;
+    fn disaster_sample_wind(world: *mut c_void, point: Vec3, out_wind: *mut Vec3) -> u8;
+    fn disaster_advance(world: *mut c_void, dt: f64) -> u8;
+    fn disaster_apply_forces(
+        world: *mut c_void,
+        air_density: f64,
+        drag_coefficient: f64,
+        reference_area: f64,
+        dt: f64,
+        wake_up: Bool,
+        out_body_count: *mut u32,
+        out_impact_count: *mut u32,
+    ) -> u8;
+    fn disaster_remove(world: *mut c_void, id: u32) -> u8;
+
+    fn world_init_collision_event_ring(world: *mut c_void, capacity: u32) -> Bool;
+    fn world_drain_collision_event_ring(
+        world: *const c_void,
+        out_events: *mut CollisionEventRecord,
+        capacity: u32,
+    ) -> u32;
+
+    fn rigid_body_get_translation_out(world: *const c_void, body: u64, out: *mut Vec3);
+    fn rigid_body_get_linvel_out(world: *const c_void, body: u64, out: *mut Vec3);
+    fn last_error_code() -> u32;
+    fn last_error_message() -> *const c_char;
+}
+
+/// The C ABI reports failure through the thread-local error slot, never a panic.
+fn fail(context: &str) -> ! {
+    let code = unsafe { last_error_code() };
+    let message = unsafe { CStr::from_ptr(last_error_message()) };
+    panic!("{context}: {} (code {code})", message.to_string_lossy());
+}
+
+fn main() {
+    unsafe {
+        let world = world_create(Vec3 { x: 0.0, y: -9.81, z: 0.0 });
+        if world.is_null() {
+            fail("world_create");
+        }
+
+        // 1. Ground: 300 x 300 m, top face at y = 0.
+        let ground = world_insert_rigid_body(
+            world,
+            rigid_body_builder_build(rigid_body_builder_create(1)), // BodyStatus_Fixed
+        );
+        let slab = Obb {
+            center: Vec3 { x: 0.0, y: -0.5, z: 0.0 },
+            half_extents: Vec3 { x: 150.0, y: 0.5, z: 150.0 },
+            rotation: Quat { i: 0.0, j: 0.0, k: 0.0, w: 1.0 },
+        };
+        world_insert_collider_with_parent(
+            world,
+            collider_builder_build(collider_builder_create_obb(slab)),
+            ground,
+        );
+
+        // 2. Forty boxes on five rings, each collider carrying COLLISION_EVENTS.
+        let ring = [15.0, 30.0, 60.0, 90.0, 150.0];
+        let mut debris = [0u64; 40];
+        for i in 0..40 {
+            let r = ring[i / 8];
+            let a = (i % 8) as f64 * std::f64::consts::PI / 4.0;
+            let builder = rigid_body_builder_create(0); // BodyStatus_Dynamic
+            rigid_body_builder_set_translation(
+                builder,
+                Vec3 { x: r * a.cos(), y: 0.3, z: r * a.sin() },
+            );
+            debris[i] = world_insert_rigid_body(world, rigid_body_builder_build(builder));
+
+            let collider = collider_builder_create_obb(Obb {
+                center: Vec3 { x: 0.0, y: 0.0, z: 0.0 },
+                half_extents: Vec3 { x: 0.3, y: 0.3, z: 0.3 },
+                rotation: Quat { i: 0.0, j: 0.0, k: 0.0, w: 1.0 },
+            });
+            collider_builder_set_active_events(collider, 1);
+            world_insert_collider_with_parent(world, collider_builder_build(collider), debris[i]);
+        }
+
+        // 3. The granular bed, then its proxy coupling.
+        let bed = granular_create(
+            world,
+            Vec3 { x: 0.0, y: -9.81, z: 0.0 },
+            0.05,
+            900.0,
+            0.6,
+            0.65,
+            0.35,
+        );
+        if bed == u32::MAX {
+            fail("granular_create");
+        }
+        for ix in 0..20 {
+            for iz in 0..20 {
+                for iy in 0..2 {
+                    let index = granular_add_particle(
+                        world,
+                        bed,
+                        40.0 - 1.045 + ix as f64 * 0.11,
+                        0.05 + iy as f64 * 0.11,
+                        -1.045 + iz as f64 * 0.11,
+                        0.0,
+                        0.0,
+                        0.0,
+                        0.002,
+                        0.05,
+                    );
+                    if index == u32::MAX {
+                        fail("grain");
+                    }
+                }
+            }
+        }
+        if granular_enable_collision(world, bed, 0.05, BOOL_TRUE)._0 == 0 {
+            fail("coupling");
+        }
+
+        // 4. The tornado, base 750 m down so the debris sits on the updraft peak.
+        let mut tornado_id = 0u32;
+        if disaster_add_tornado(
+            world,
+            Vec3 { x: 0.0, y: -750.0, z: 0.0 },
+            80.0,
+            60.0,
+            1_500.0,
+            Vec3 { x: 4.0, y: 0.0, z: 0.0 },
+            1.0,
+            0.35,
+            &mut tornado_id,
+        ) != 0
+        {
+            fail("tornado");
+        }
+
+        // 5. The frame: advance, apply, step, count the contacts.
+        if world_init_collision_event_ring(world, 4_096)._0 == 0 {
+            fail("ring");
+        }
+        let mut events = [CollisionEventRecord {
+            started: Bool { _0: 0 },
+            collider1: 0,
+            collider2: 0,
+            sensor: Bool { _0: 0 },
+            removed: Bool { _0: 0 },
+        }; 1_024];
+        let mut bodies = 0u32;
+        let mut hail = 0u32;
+        let mut impacts = 0u64;
+
+        for f in 0..900 {
+            if disaster_advance(world, DT) != 0 {
+                fail("advance");
+            }
+            if disaster_apply_forces(
+                world,
+                1.225,
+                1.0,
+                0.36,
+                DT,
+                BOOL_TRUE,
+                &mut bodies,
+                &mut hail,
+            ) != 0
+            {
+                fail("apply");
+            }
+            world_step(world, DT);
+
+            let n = world_drain_collision_event_ring(world, events.as_mut_ptr(), 1_024);
+            for event in &events[..n as usize] {
+                if event.started._0 != 0 && event.removed._0 == 0 {
+                    impacts += 1;
+                }
+            }
+
+            if f % 60 == 0 {
+                let mut pose = Vec3 { x: 0.0, y: 0.0, z: 0.0 };
+                let mut vel = Vec3 { x: 0.0, y: 0.0, z: 0.0 };
+                let mut wind = Vec3 { x: 0.0, y: 0.0, z: 0.0 };
+                rigid_body_get_translation_out(world, debris[0], &mut pose);
+                rigid_body_get_linvel_out(world, debris[0], &mut vel);
+                disaster_sample_wind(world, Vec3 { x: 60.0, y: 0.0, z: 0.0 }, &mut wind);
+                println!(
+                    "t={:5.1} s bodies={bodies:4} hail={hail} impacts={impacts:5} \
+                     box0 y={:7.2} vy={:6.2} wind={:5.1} m/s grains={}",
+                    f as f64 * DT,
+                    pose.y,
+                    vel.y,
+                    (wind.x - 4.0).hypot(wind.z),
+                    granular_particle_count(world, bed)
+                );
+            }
+        }
+
+        // 6. Tear down: the source by its id, then the world.
+        if disaster_remove(world, tornado_id) != 0 {
+            fail("remove");
+        }
+        println!("total debris impacts: {impacts}");
+
+        world_destroy(world);
+    }
+}"##;
+
 /// Tornado tutorial — a debris field and a granular bed under one Rankine
 /// vortex, with the measured profile and the contacts it throws.
 ///
@@ -636,11 +1042,13 @@ pub fn TornadoTutorial() -> Element {
         div { class: "section-divider",
             h2 { class: "section-heading", { t!("td-s6-title") } }
             p { class: "p-lead", { t!("td-s6-p1") } }
-            // No C frame: this program is already the JNI host, so the original
-            // stays in the jni frame and only the FFM variant is added.
+            // Four frames: the C ABI is the reference, the JNI and FFM hosts
+            // reach the same exports, and the Rust host links them directly.
             div { class: "code-lang-group",
+                pre { "data-lang": "c", code { { TD_ALL_C } } }
                 pre { "data-lang": "jni", code { { TD_ALL } } }
                 pre { "data-lang": "ffm", code { { TD_ALL_FFM } } }
+                pre { "data-lang": "rust", code { { TD_ALL_RUST } } }
             }
             p { class: "p-muted", { t!("td-s6-p2") } }
         }

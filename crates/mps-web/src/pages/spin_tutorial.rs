@@ -275,6 +275,134 @@ public final class SpinFfm {
     }
 }"##;
 
+const SCENE_RUST: &str = r##"// spin.rs -- the same despin loop as a Rust host: cosmos.h is the only
+// contract, so the opaque handles, the by-value Vec3 and every entry are
+// declared here.
+use std::f64::consts::PI;
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct Vec3 {
+    x: f64,
+    y: f64,
+    z: f64,
+}
+
+#[repr(C)]
+struct CosmosWorld {
+    _private: [u8; 0],
+}
+
+#[repr(C)]
+struct CosmosRigidBodyBuilder {
+    _private: [u8; 0],
+}
+
+unsafe extern "C" {
+    fn cosmos_world_create(
+        dt: f64,
+        solver_iterations: u32,
+        ccd_substeps: u32,
+        orbit_integration: u32,
+        verlet_substeps: u32,
+        n_body_softening_sq: f64,
+    ) -> *mut CosmosWorld;
+    fn cosmos_satellite_builder(
+        mass: f64,
+        px: f64,
+        py: f64,
+        pz: f64,
+        vx: f64,
+        vy: f64,
+        vz: f64,
+        radius: f64,
+    ) -> *mut CosmosRigidBodyBuilder;
+    fn cosmos_builder_set_angular_damping(builder: *mut CosmosRigidBodyBuilder, value: f64);
+    fn cosmos_world_insert_body(
+        world: *mut CosmosWorld,
+        builder: *mut CosmosRigidBodyBuilder,
+    ) -> u64;
+    fn cosmos_body_set_angvel(world: *mut CosmosWorld, body: u64, x: f64, y: f64, z: f64) -> u32;
+    fn cosmos_body_angvel_out(world: *const CosmosWorld, body: u64, out: *mut Vec3) -> i32;
+    fn cosmos_body_add_torque_impulse(
+        world: *mut CosmosWorld,
+        body: u64,
+        x: f64,
+        y: f64,
+        z: f64,
+    ) -> u32;
+    fn cosmos_world_step(world: *mut CosmosWorld, dt: f64) -> i32;
+    fn cosmos_world_dynamic_body_snapshot(
+        world: *const CosmosWorld,
+        out_handles: *mut u64,
+        out_values: *mut f64,
+        capacity: u32,
+    ) -> u32;
+    fn cosmos_world_destroy(world: *mut CosmosWorld);
+}
+
+const SAT_MASS: f64 = 500.0;
+const SAT_RADIUS: f64 = 2.0;
+const I_AXIS: f64 = 0.4 * SAT_MASS * SAT_RADIUS * SAT_RADIUS; // 800 kg*m^2
+const DT: f64 = 0.25;
+const SPIN: f64 = 1.0; // rad/s, about the boresight
+const GAIN: f64 = 0.5; // 1/s, the despin loop
+const STEPS: usize = 65;
+
+fn main() {
+    unsafe {
+        let world = cosmos_world_create(DT, 8, 1, 2, 1, 0.0); // 2 = Yoshida4
+        assert!(!world.is_null(), "world_create refused");
+
+        let builder = cosmos_satellite_builder(
+            SAT_MASS, 7.0e6, 0.0, 0.0, 0.0, 7.546e3, 0.0, SAT_RADIUS,
+        );
+        cosmos_builder_set_angular_damping(builder, 0.0); // the despin is commanded
+        let sat = cosmos_world_insert_body(world, builder);
+        assert_ne!(sat, 0, "insert refused");
+
+        // Acquire: the spin axis is the boresight, so spinning it up moves the target nowhere.
+        assert_eq!(cosmos_body_set_angvel(world, sat, 0.0, 0.0, SPIN), 0);
+
+        let mut w = Vec3::default();
+        for step in 0..STEPS {
+            assert_eq!(cosmos_body_angvel_out(world, sat, &mut w), 1);
+            let speed = (w.x * w.x + w.y * w.y + w.z * w.z).sqrt();
+            if speed > 0.0 {
+                // Minus the measured spin: 800 * 0.5 * 0.25 = 100 N*m*s per rad/s.
+                let k = I_AXIS * GAIN * DT;
+                assert_eq!(
+                    cosmos_body_add_torque_impulse(world, sat, -k * w.x, -k * w.y, -k * w.z),
+                    0
+                );
+            }
+            assert!(cosmos_world_step(world, DT) >= 0, "step rejected"); // < 0 = skipped
+
+            if step % 10 == 0 || step == STEPS - 1 {
+                let mut handles = [0u64; 1];
+                let mut poses = [0f64; 7];
+                assert_eq!(
+                    cosmos_world_dynamic_body_snapshot(
+                        world,
+                        handles.as_mut_ptr(),
+                        poses.as_mut_ptr(),
+                        1
+                    ),
+                    1
+                );
+                // Quaternion i, j, k, w: the third column of the rotation is the boresight.
+                let qx = poses[3];
+                let qy = poses[4];
+                let bz = 1.0 - 2.0 * (qx * qx + qy * qy);
+                let error = f64::acos(bz.min(1.0).max(-1.0)) * 180.0 / PI;
+                println!("step {step:2}  |w| {speed:.6} rad/s  pointing error {error:.4} deg");
+            }
+        }
+
+        cosmos_world_destroy(world);
+    }
+}"##;
+
 /// Spin stabilisation and attitude control — giving a body spin, the torque-free
 /// response it gets, the damping that removes it and the impulse that changes it,
 /// ending in a spin-stabilised observation satellite.
@@ -456,9 +584,9 @@ pub fn SpinTutorial() -> Element {
 
             div { class: "code-lang-group",
                 pre { "data-lang": "c", code { { SCENE_C } } }
-                // No jni frame: cosmos_body_set_angvel, cosmos_body_angvel_out and
-                // cosmos_body_add_torque_impulse have no MPSNative entry.
+                // No jni frame: cosmos_body_set_angvel, cosmos_body_angvel_out and cosmos_body_add_torque_impulse have no MPSNative entry.
                 pre { "data-lang": "ffm", code { { SCENE_FFM } } }
+                pre { "data-lang": "rust", code { { SCENE_RUST } } }
             }
 
             p { class: "p-muted", { t!("sp-s5-p4") } }

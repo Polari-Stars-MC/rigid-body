@@ -825,6 +825,408 @@ public final class RendezvousFfm {
     }
 }"##;
 
+const RZ_FULL_RUST: &str = r##"// rendezvous.rs -- the same chaser, the same four burns, as a Rust host:
+// cosmos.h is the only contract, so the opaque handles, the by-value Vec3 and
+// every entry are declared here. The Hill frame and the Clohessy-Wiltshire plan
+// are host arithmetic in both languages; only the calls change.
+use std::f64::consts::PI;
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct Vec3 {
+    x: f64,
+    y: f64,
+    z: f64,
+}
+
+#[repr(C)]
+struct CosmosWorld {
+    _private: [u8; 0],
+}
+
+#[repr(C)]
+struct CosmosRigidBodyBuilder {
+    _private: [u8; 0],
+}
+
+unsafe extern "C" {
+    fn cosmos_world_create(
+        dt: f64,
+        solver_iterations: u32,
+        ccd_substeps: u32,
+        orbit_integration: u32,
+        verlet_substeps: u32,
+        n_body_softening_sq: f64,
+    ) -> *mut CosmosWorld;
+    fn cosmos_world_set_central_body(world: *mut CosmosWorld, id: i32) -> u8;
+    fn cosmos_world_add_celestial(
+        world: *mut CosmosWorld,
+        celestial_id: i32,
+        max_sh_degree: u32,
+    ) -> i32;
+    fn cosmos_satellite_builder(
+        mass: f64,
+        px: f64,
+        py: f64,
+        pz: f64,
+        vx: f64,
+        vy: f64,
+        vz: f64,
+        radius: f64,
+    ) -> *mut CosmosRigidBodyBuilder;
+    fn cosmos_world_insert_body(
+        world: *mut CosmosWorld,
+        builder: *mut CosmosRigidBodyBuilder,
+    ) -> u64;
+    fn cosmos_world_step(world: *mut CosmosWorld, dt: f64) -> i32;
+    fn cosmos_body_translation_out(
+        world: *const CosmosWorld,
+        body: u64,
+        out: *mut Vec3,
+    ) -> i32;
+    fn cosmos_body_linvel_out(world: *const CosmosWorld, body: u64, out: *mut Vec3) -> i32;
+    fn cosmos_body_mass(world: *const CosmosWorld, body: u64) -> f64;
+    fn cosmos_mean_motion(gm: f64, semi_major_axis: f64, out: *mut f64) -> u32;
+    fn cosmos_hohmann_departure_velocity(
+        mu: f64,
+        radius1: f64,
+        radius2: f64,
+        velocity: Vec3,
+        out: *mut Vec3,
+    ) -> u32;
+    fn cosmos_apply_body_burn(
+        world: *mut CosmosWorld,
+        body: u64,
+        dry_mass: f64,
+        isp: f64,
+        mass_flow: f64,
+        direction: Vec3,
+        dt: f64,
+        out_mass: *mut f64,
+    ) -> u32;
+    fn cosmos_world_destroy(world: *mut CosmosWorld);
+}
+
+const MU: f64 = 3.986004415e14; // m^3/s^2, EARTH_GM
+const R_T: f64 = 7.0e6; // m, the target's circle
+const R_C: f64 = 6.9e6; // m, the chaser's insertion circle
+const PHASE: f64 = 0.17453292519943295; // rad, 10 deg behind the target
+const DT: f64 = 1.0; // s, one world step and one burn step
+const ISP: f64 = 300.0; // s
+const G0: f64 = 9.80665; // m/s^2, standard gravity
+const M_DRY: f64 = 800.0; // kg
+const M_PROP: f64 = 200.0; // kg
+const M_TGT: f64 = 4000.0; // kg
+const STANDOFF: f64 = 30.0; // m behind the target
+const T_APP: f64 = 900.0; // s, the approach flight time
+
+#[derive(Clone, Copy, Default)]
+struct Hill {
+    ux: f64,
+    uy: f64,
+    uz: f64, // out along the radius
+    tx: f64,
+    ty: f64,
+    tz: f64, // along the target's velocity
+    hx: f64,
+    hy: f64,
+    hz: f64, // across the orbit plane
+}
+
+fn hill_frame(pt: Vec3, vt: Vec3) -> Option<Hill> {
+    let rl = (pt.x * pt.x + pt.y * pt.y + pt.z * pt.z).sqrt();
+    let vl = (vt.x * vt.x + vt.y * vt.y + vt.z * vt.z).sqrt();
+    if !(rl > 0.0) || !(vl > 0.0) {
+        return None;
+    }
+    let mut f = Hill::default();
+    f.ux = pt.x / rl;
+    f.uy = pt.y / rl;
+    f.uz = pt.z / rl;
+    f.tx = vt.x / vl;
+    f.ty = vt.y / vl;
+    f.tz = vt.z / vl;
+    f.hx = f.uy * f.tz - f.uz * f.ty;
+    f.hy = f.uz * f.tx - f.ux * f.tz;
+    f.hz = f.ux * f.ty - f.uy * f.tx;
+    Some(f)
+}
+
+// The relative state in the Hill frame: x out, y along, z across. The frame
+// turns at n, so the world velocity difference loses omega x rho first.
+fn relative_state(pc: Vec3, vc: Vec3, pt: Vec3, vt: Vec3, n: f64, f: &Hill) -> [f64; 6] {
+    let rx = pc.x - pt.x;
+    let ry = pc.y - pt.y;
+    let rz = pc.z - pt.z;
+    let mut dx = vc.x - vt.x;
+    let mut dy = vc.y - vt.y;
+    let mut dz = vc.z - vt.z;
+    let wx = n * f.hx;
+    let wy = n * f.hy;
+    let wz = n * f.hz;
+    let cx = wy * rz - wz * ry; // omega x rho
+    let cy = wz * rx - wx * rz;
+    let cz = wx * ry - wy * rx;
+    dx -= cx;
+    dy -= cy;
+    dz -= cz;
+    [
+        rx * f.ux + ry * f.uy + rz * f.uz,
+        rx * f.tx + ry * f.ty + rz * f.tz,
+        rx * f.hx + ry * f.hy + rz * f.hz,
+        dx * f.ux + dy * f.uy + dz * f.uz,
+        dx * f.tx + dy * f.ty + dz * f.tz,
+        dx * f.hx + dy * f.hy + dz * f.hz,
+    ]
+}
+
+fn range_of(pc: Vec3, pt: Vec3) -> f64 {
+    let rx = pc.x - pt.x;
+    let ry = pc.y - pt.y;
+    let rz = pc.z - pt.z;
+    (rx * rx + ry * ry + rz * rz).sqrt()
+}
+
+// Positive when the range shrinks. The frame rotation drops out of it: omega x
+// rho has no component along rho.
+fn closing_rate(pc: Vec3, vc: Vec3, pt: Vec3, vt: Vec3) -> f64 {
+    let rx = pc.x - pt.x;
+    let ry = pc.y - pt.y;
+    let rz = pc.z - pt.z;
+    let dx = vc.x - vt.x;
+    let dy = vc.y - vt.y;
+    let dz = vc.z - vt.z;
+    let r = (rx * rx + ry * ry + rz * rz).sqrt();
+    if !(r > 0.0) {
+        return 0.0;
+    }
+    -(rx * dx + ry * dy + rz * dz) / r
+}
+
+// One impulse of (dvx, dvy, dvz). The burn step is inverted so that its
+// average-mass rule buys exactly this delta-v: consumed = m dv / (Isp g0 +
+// dv / 2), and the mass flow over one step is that over dt.
+unsafe fn burn(
+    w: *mut CosmosWorld,
+    body: u64,
+    dvx: f64,
+    dvy: f64,
+    dvz: f64,
+    mass: &mut f64,
+) -> bool {
+    unsafe {
+        let dv = (dvx * dvx + dvy * dvy + dvz * dvz).sqrt();
+        if dv <= 0.0 {
+            return true;
+        }
+        let m = cosmos_body_mass(w, body);
+        if !(m > M_DRY) {
+            return false;
+        }
+        let mut consumed = m * dv / (ISP * G0 + 0.5 * dv);
+        if consumed > m - M_DRY {
+            consumed = m - M_DRY;
+        }
+        let dir = Vec3 {
+            x: dvx,
+            y: dvy,
+            z: dvz,
+        };
+        cosmos_apply_body_burn(w, body, M_DRY, ISP, consumed / DT, dir, DT, mass) == 0
+    }
+}
+
+fn main() {
+    unsafe {
+        // 1. One world, Earth as the only field: degree 0 is a point mass.
+        let w = cosmos_world_create(DT, 8, 0, 2, 1, 0.0);
+        assert!(!w.is_null());
+        assert_ne!(cosmos_world_set_central_body(w, 3), 0);
+        assert!(cosmos_world_add_celestial(w, 3, 0) >= 0);
+
+        // 2. The target runs the 7 000 km circle; the chaser is 100 km lower and
+        //    10 deg behind it, so its shorter period closes the angle.
+        let v_t = (MU / R_T).sqrt();
+        let v_c = (MU / R_C).sqrt();
+        let target = cosmos_world_insert_body(
+            w,
+            cosmos_satellite_builder(M_TGT, R_T, 0.0, 0.0, 0.0, v_t, 0.0, 5.0),
+        );
+        let chaser = cosmos_world_insert_body(
+            w,
+            cosmos_satellite_builder(
+                M_DRY + M_PROP,
+                R_C * PHASE.cos(),
+                -R_C * PHASE.sin(),
+                0.0,
+                v_c * PHASE.sin(),
+                v_c * PHASE.cos(),
+                0.0,
+                5.0,
+            ),
+        );
+        assert!(target != 0 && chaser != 0);
+        let mut mass = M_DRY + M_PROP;
+
+        // 3. The lead angle the transfer needs, then wait for the phase.
+        let a_t = 0.5 * (R_C + R_T);
+        let t_tr = PI * (a_t * a_t * a_t / MU).sqrt();
+        let mut n_t = 0.0;
+        assert_eq!(cosmos_mean_motion(MU, R_T, &mut n_t), 0);
+        let lead = PI - n_t * t_tr; // 0.0335997 rad
+
+        let mut pc = Vec3::default();
+        let mut vpc = Vec3::default();
+        let mut pt = Vec3::default();
+        let mut vpt = Vec3::default();
+        let mut phi = 0.0;
+        let mut steps = 0;
+        while steps < 40_000 {
+            assert_eq!(cosmos_body_translation_out(w, chaser, &mut pc), 1);
+            assert_eq!(cosmos_body_translation_out(w, target, &mut pt), 1);
+            phi = pt.y.atan2(pt.x) - pc.y.atan2(pc.x);
+            if phi < 0.0 {
+                phi += 2.0 * PI;
+            }
+            if phi <= lead {
+                break;
+            }
+            assert!(cosmos_world_step(w, DT) >= 0);
+            steps += 1;
+        }
+        assert!(steps < 40_000, "phase window not reached");
+        println!(
+            "phase {steps} steps, {:.0} s, target lead {:.4} deg",
+            steps as f64 * DT,
+            phi * 180.0 / PI
+        );
+
+        // 4. Departure: the engine's own transfer entry adds dv1 along v.
+        assert_eq!(cosmos_body_linvel_out(w, chaser, &mut vpc), 1);
+        let mut departure = Vec3::default();
+        assert_eq!(
+            cosmos_hohmann_departure_velocity(MU, R_C, R_T, vpc, &mut departure),
+            0
+        );
+        let dv1 = ((departure.x - vpc.x) * (departure.x - vpc.x)
+            + (departure.y - vpc.y) * (departure.y - vpc.y)
+            + (departure.z - vpc.z) * (departure.z - vpc.z))
+            .sqrt();
+        assert!(burn(
+            w,
+            chaser,
+            departure.x - vpc.x,
+            departure.y - vpc.y,
+            departure.z - vpc.z,
+            &mut mass
+        ));
+        println!("departure {dv1:.3} m/s, mass {mass:.2} kg");
+
+        // 5. Coast half the transfer ellipse, then match the velocity vector.
+        let coast = (t_tr + 0.5) as i32; // 2 883 steps of 1 s
+        for _ in 0..coast {
+            assert!(cosmos_world_step(w, DT) >= 0);
+        }
+        assert_eq!(cosmos_body_linvel_out(w, chaser, &mut vpc), 1);
+        assert_eq!(cosmos_body_linvel_out(w, target, &mut vpt), 1);
+        let dv2 = ((vpt.x - vpc.x) * (vpt.x - vpc.x)
+            + (vpt.y - vpc.y) * (vpt.y - vpc.y)
+            + (vpt.z - vpc.z) * (vpt.z - vpc.z))
+            .sqrt();
+        assert!(burn(
+            w,
+            chaser,
+            vpt.x - vpc.x,
+            vpt.y - vpc.y,
+            vpt.z - vpc.z,
+            &mut mass
+        ));
+        println!("arrival {dv2:.3} m/s, mass {mass:.2} kg");
+
+        // 6. The approach: plan in the Hill frame with the CW state matrix.
+        assert_eq!(cosmos_body_translation_out(w, target, &mut pt), 1);
+        assert_eq!(cosmos_body_linvel_out(w, target, &mut vpt), 1);
+        assert_eq!(cosmos_body_translation_out(w, chaser, &mut pc), 1);
+        assert_eq!(cosmos_body_linvel_out(w, chaser, &mut vpc), 1);
+        let f = hill_frame(pt, vpt).expect("hill frame");
+        let s0 = relative_state(pc, vpc, pt, vpt, n_t, &f);
+        println!(
+            "after the transfer: range {:.1} m, x {:.1} y {:.1} z {:.1}",
+            range_of(pc, pt),
+            s0[0],
+            s0[1],
+            s0[2]
+        );
+
+        let th = n_t * T_APP;
+        let c = th.cos();
+        let s = th.sin();
+        let r00 = 4.0 - 3.0 * c; // Phi_rr row 1, column 1
+        let r10 = 6.0 * (s - th); // Phi_rr row 2, column 1
+        let b0 = 0.0 - r00 * s0[0];
+        let b1 = -STANDOFF - (r10 * s0[0] + s0[1]);
+        let p00 = s / n_t; // Phi_rv row 1, column 1
+        let p01 = 2.0 * (1.0 - c) / n_t; // Phi_rv row 1, column 2
+        let p10 = -p01;
+        let p11 = 4.0 * s / n_t - 3.0 * T_APP; // Phi_rv row 2, column 2
+        let det = p00 * p11 - p01 * p10;
+        let v0x = (b0 * p11 - p01 * b1) / det;
+        let v0y = (p00 * b1 - b0 * p10) / det;
+        let v0z = -s0[2] * c * n_t / s; // z(T) = z c + (vz / n) s
+
+        let ax = v0x - s0[3];
+        let ay = v0y - s0[4];
+        let az = v0z - s0[5];
+        println!("approach impulse {:.3} m/s", (ax * ax + ay * ay + az * az).sqrt());
+        assert!(burn(
+            w,
+            chaser,
+            ax * f.ux + ay * f.tx + az * f.hx,
+            ax * f.uy + ay * f.ty + az * f.hy,
+            ax * f.uz + ay * f.tz + az * f.hz,
+            &mut mass
+        ));
+
+        // 7. Fly the approach, brake on the rotating-frame velocity, then check.
+        let app = (T_APP / DT + 0.5) as i32;
+        for _ in 0..app {
+            assert!(cosmos_world_step(w, DT) >= 0);
+        }
+        assert_eq!(cosmos_body_translation_out(w, target, &mut pt), 1);
+        assert_eq!(cosmos_body_linvel_out(w, target, &mut vpt), 1);
+        assert_eq!(cosmos_body_translation_out(w, chaser, &mut pc), 1);
+        assert_eq!(cosmos_body_linvel_out(w, chaser, &mut vpc), 1);
+        let f = hill_frame(pt, vpt).expect("hill frame");
+        let s1 = relative_state(pc, vpc, pt, vpt, n_t, &f);
+        println!(
+            "stand-off: range {:.1} m, closing {:.3} m/s",
+            range_of(pc, pt),
+            closing_rate(pc, vpc, pt, vpt)
+        );
+        assert!(burn(
+            w,
+            chaser,
+            -(s1[3] * f.ux + s1[4] * f.tx + s1[5] * f.hx),
+            -(s1[3] * f.uy + s1[4] * f.ty + s1[5] * f.hy),
+            -(s1[3] * f.uz + s1[4] * f.tz + s1[5] * f.hz),
+            &mut mass
+        ));
+
+        assert_eq!(cosmos_body_linvel_out(w, chaser, &mut vpc), 1);
+        let range = range_of(pc, pt);
+        let closing = closing_rate(pc, vpc, pt, vpt);
+        println!(
+            "dock check: range {range:.1} m (limit 50), closing {closing:.3} m/s (limit 0.10), mass {mass:.2} kg"
+        );
+        cosmos_world_destroy(w);
+        if range > 50.0 || closing.abs() > 0.10 {
+            println!("dock check failed");
+            std::process::exit(1);
+        }
+        println!("docked");
+    }
+}"##;
+
 /// Rendezvous and docking - a chaser meets a target in low Earth orbit.
 ///
 /// Prose lives in `i18n/locales/*.ftl`; the code lives in the constants above,
@@ -955,9 +1357,9 @@ pub fn RendezvousTutorial() -> Element {
                 p { class: "p-lead", { t!("rz-s6-p1") } }
                 div { class: "code-lang-group",
                     pre { "data-lang": "c", code { { RZ_FULL_C } } }
-                    // No jni frame: cosmos_hohmann_departure_velocity and
-                    // cosmos_apply_body_burn have no MPSNative entry.
+                    // No jni frame: cosmos_hohmann_departure_velocity and cosmos_apply_body_burn have no MPSNative entry.
                     pre { "data-lang": "ffm", code { { RZ_FULL_FFM } } }
+                    pre { "data-lang": "rust", code { { RZ_FULL_RUST } } }
                 }
             }
 

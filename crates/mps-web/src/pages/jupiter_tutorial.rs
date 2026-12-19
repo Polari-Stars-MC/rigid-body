@@ -708,6 +708,307 @@ public final class JupiterFfm {
     }
 }"##;
 
+const JU_RUN_RUST: &str = r##"// jupiter.rs -- the same heliocentric encounter as a Rust host: cosmos.h is the
+// only contract, so the opaque handles, the by-value Vec3 and every entry are
+// declared here.
+use std::f64::consts::PI;
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct Vec3 {
+    x: f64,
+    y: f64,
+    z: f64,
+}
+
+#[repr(C)]
+struct CosmosWorld {
+    _private: [u8; 0],
+}
+
+#[repr(C)]
+struct CosmosRigidBodyBuilder {
+    _private: [u8; 0],
+}
+
+unsafe extern "C" {
+    fn cosmos_hohmann_departure_velocity(
+        mu: f64,
+        radius1: f64,
+        radius2: f64,
+        velocity: Vec3,
+        out: *mut Vec3,
+    ) -> u32;
+    fn cosmos_mean_motion(gm: f64, semi_major_axis: f64, out: *mut f64) -> u32;
+    fn cosmos_world_create(
+        dt: f64,
+        solver_iterations: u32,
+        ccd_substeps: u32,
+        orbit_integration: u32,
+        verlet_substeps: u32,
+        n_body_softening_sq: f64,
+    ) -> *mut CosmosWorld;
+    fn cosmos_world_set_central_body(world: *mut CosmosWorld, id: i32) -> u8;
+    fn cosmos_world_add_celestial(
+        world: *mut CosmosWorld,
+        celestial_id: i32,
+        max_sh_degree: u32,
+    ) -> i32;
+    fn cosmos_satellite_builder(
+        mass: f64,
+        px: f64,
+        py: f64,
+        pz: f64,
+        vx: f64,
+        vy: f64,
+        vz: f64,
+        radius: f64,
+    ) -> *mut CosmosRigidBodyBuilder;
+    fn cosmos_world_insert_body_as_gravity_source(
+        world: *mut CosmosWorld,
+        builder: *mut CosmosRigidBodyBuilder,
+        mass: f64,
+    ) -> u64;
+    fn cosmos_hill_radius_for(
+        world: *const CosmosWorld,
+        body: u64,
+        semi_major_axis: f64,
+        eccentricity: f64,
+    ) -> f64;
+    fn cosmos_body_translation_out(
+        world: *const CosmosWorld,
+        body: u64,
+        out: *mut Vec3,
+    ) -> i32;
+    fn cosmos_body_linvel_out(world: *const CosmosWorld, body: u64, out: *mut Vec3) -> i32;
+    fn cosmos_world_step(world: *mut CosmosWorld, dt: f64) -> i32;
+    fn cosmos_eccentricity_vector(
+        position_x: f64,
+        position_y: f64,
+        position_z: f64,
+        velocity_x: f64,
+        velocity_y: f64,
+        velocity_z: f64,
+        gm: f64,
+        out: *mut Vec3,
+    ) -> u32;
+    fn cosmos_world_destroy(world: *mut CosmosWorld);
+}
+
+const MU_SUN: f64 = 1.3271244004193938e20; // m^3/s^2, SUN_GM
+const MU_JUPITER: f64 = 1.266865349218048e17; // m^3/s^2, JUPITER_GM
+const R_JUPITER: f64 = 71492000.0; // m, JUPITER_EQ_RADIUS
+const G_SI: f64 = 6.6743e-11; // m^3/(kg s^2), G
+const AU_M: f64 = 1.495978707e11; // m, AU
+const R_ORBIT: f64 = 5.2 * AU_M; // m
+const R_PERI: f64 = 1.0e8; // m, aimed closest approach
+const R_FENCE: f64 = 2.0e9; // m
+const M_PROBE: f64 = 1000.0; // kg
+const DT: f64 = 10.0; // s, one world step (the ABI cap)
+const STEPS: usize = 200_000;
+
+fn main() {
+    unsafe {
+        // ---- 1. the heliocentric budget ------------------------------------
+        let v_earth = (MU_SUN / AU_M).sqrt();
+        let a_t = 0.5 * (AU_M + R_ORBIT);
+        let v0 = Vec3 {
+            x: 0.0,
+            y: v_earth,
+            z: 0.0,
+        };
+        let mut v_tli = Vec3::default();
+        assert_eq!(
+            cosmos_hohmann_departure_velocity(MU_SUN, AU_M, R_ORBIT, v0, &mut v_tli),
+            0
+        );
+        let dv1 = (v_tli.x * v_tli.x + v_tli.y * v_tli.y + v_tli.z * v_tli.z).sqrt() - v_earth;
+        let v_jup = (MU_SUN / R_ORBIT).sqrt();
+        let v_arr = (MU_SUN * (2.0 / R_ORBIT - 1.0 / a_t)).sqrt();
+        let v_inf = v_jup - v_arr;
+
+        let mut n_jup = 0.0;
+        let mut n_t = 0.0;
+        assert_eq!(cosmos_mean_motion(MU_SUN, R_ORBIT, &mut n_jup), 0);
+        assert_eq!(cosmos_mean_motion(MU_SUN, a_t, &mut n_t), 0);
+        let tof = PI / n_t;
+        let phase = PI - n_jup * tof;
+        println!("dv1 {dv1:.2}  v_jup {v_jup:.2}  v_arr {v_arr:.2}  v_inf {v_inf:.2} m/s");
+        println!("tof {tof:.1} s  phase {:.3} deg", phase * 180.0 / PI);
+
+        // ---- 2. the flyby the budget implies -------------------------------
+        let e = 1.0 + R_PERI * v_inf * v_inf / MU_JUPITER;
+        let turn = 2.0 * (1.0 / e).asin();
+        let b = R_PERI * (1.0 + 2.0 * MU_JUPITER / (R_PERI * v_inf * v_inf)).sqrt();
+        let v_p = (v_inf * v_inf + 2.0 * MU_JUPITER / R_PERI).sqrt();
+        let dv_max = 2.0 * v_inf * (turn / 2.0).sin();
+        let v_out = (v_inf * turn.sin()).hypot(v_jup - v_inf * turn.cos());
+        println!("e {e:.6}  turn {:.4} deg  b {b:.4e} m  v_p {v_p:.2}", turn * 180.0 / PI);
+        println!("dv_max {dv_max:.2}  v_out {v_out:.2}  gain {:.2} m/s", v_out - v_arr);
+
+        // ---- 3. the world: the Sun at the centre, Jupiter as a moving source
+        let world = cosmos_world_create(DT, 8, 0, 2, 1, 0.0);
+        assert!(!world.is_null(), "world create failed");
+        assert_ne!(cosmos_world_set_central_body(world, 0), 0, "central body");
+        assert!(cosmos_world_add_celestial(world, 0, 0) >= 0, "celestial");
+
+        // Jupiter has to move: a field anchored at the origin would do no work
+        // on the probe, so the source is a body on a circular heliocentric orbit.
+        let m_jup = MU_JUPITER / G_SI;
+        let jupiter = cosmos_world_insert_body_as_gravity_source(
+            world,
+            cosmos_satellite_builder(m_jup, R_ORBIT, 0.0, 0.0, 0.0, v_jup, 0.0, R_JUPITER),
+            m_jup,
+        );
+        assert_ne!(jupiter, 0, "jupiter insert failed");
+        println!(
+            "hill {:.4e} m  m_jup {m_jup:.5e} kg",
+            cosmos_hill_radius_for(world, jupiter, R_ORBIT, 0.0)
+        );
+
+        // ---- 4. the aim: the fence state of the same hyperbola -------------
+        let p_semi = R_PERI * (1.0 + e);
+        let nu_0 = ((p_semi / R_FENCE - 1.0) / e).acos();
+        let nu_inf = (-1.0 / e).acos();
+        let psi_in = (e + nu_inf.cos()).atan2(nu_inf.sin());
+        let psi_0 = (e + nu_0.cos()).atan2(nu_0.sin());
+        let left = psi_0 - psi_in; // rad still to turn at the fence
+        let alpha = -PI / 2.0 - psi_in - nu_0; // fence position angle
+        let beta = -PI / 2.0 + left; // fence velocity angle
+        let beta_out = -PI / 2.0 + turn - left;
+        let v_fence = (v_inf * v_inf + 2.0 * MU_JUPITER / R_FENCE).sqrt();
+        let vx_in = v_fence * beta.cos();
+        let vy_in = v_jup + v_fence * beta.sin();
+        let vx_out = v_fence * beta_out.cos();
+        let vy_out = v_jup + v_fence * beta_out.sin();
+        let fence_gain = vx_out.hypot(vy_out) - vx_in.hypot(vy_in);
+        println!(
+            "fence {R_FENCE:.1e} m  v_rel {v_fence:.2}  turn {:.4} deg  left {:.4} deg",
+            (turn - 2.0 * left) * 180.0 / PI,
+            left * 180.0 / PI
+        );
+        println!(
+            "fence speeds {:.2} -> {:.2}  gain {fence_gain:.2} m/s",
+            vx_in.hypot(vy_in),
+            vx_out.hypot(vy_out)
+        );
+
+        let probe = cosmos_world_insert_body_as_gravity_source(
+            world,
+            cosmos_satellite_builder(
+                M_PROBE,
+                R_ORBIT + R_FENCE * alpha.cos(),
+                R_FENCE * alpha.sin(),
+                0.0,
+                vx_in,
+                vy_in,
+                0.0,
+                10.0,
+            ),
+            M_PROBE,
+        );
+        assert_ne!(probe, 0, "probe insert failed");
+
+        // ---- 5. the encounter: fence in, periapsis, fence out --------------
+        let mut p = Vec3::default();
+        let mut v = Vec3::default();
+        let mut jp = Vec3::default();
+        let mut jv = Vec3::default();
+        let mut inside = false;
+        let mut steps = 0usize;
+        let mut r_min = 1.0e30;
+        let mut speed_in = 0.0;
+        let mut speed_out = 0.0;
+        let mut vrel_in = 0.0;
+        let mut vrel_out = 0.0;
+        let mut ux_in = 0.0;
+        let mut uy_in = 0.0;
+        let mut ux_out = 0.0;
+        let mut uy_out = 0.0;
+        let mut rx_in = 0.0;
+        let mut ry_in = 0.0;
+        let mut l_in = 0.0;
+        let mut l_out = 0.0;
+        let mut lp_in = 0.0;
+        let mut lp_out = 0.0;
+        while steps < STEPS {
+            assert!(cosmos_world_step(world, DT) >= 0, "step failed");
+            assert_eq!(cosmos_body_translation_out(world, probe, &mut p), 1);
+            assert_eq!(cosmos_body_linvel_out(world, probe, &mut v), 1);
+            assert_eq!(cosmos_body_translation_out(world, jupiter, &mut jp), 1);
+            assert_eq!(cosmos_body_linvel_out(world, jupiter, &mut jv), 1);
+
+            let dx = p.x - jp.x;
+            let dy = p.y - jp.y;
+            let dz = p.z - jp.z;
+            let wx = v.x - jv.x;
+            let wy = v.y - jv.y;
+            let wz = v.z - jv.z;
+            let dist = (dx * dx + dy * dy + dz * dz).sqrt();
+            if dist < r_min {
+                r_min = dist;
+            }
+
+            let speed = (v.x * v.x + v.y * v.y + v.z * v.z).sqrt();
+            let vrel = (wx * wx + wy * wy + wz * wz).sqrt();
+            if !inside && dist < R_FENCE {
+                inside = true;
+                speed_in = speed;
+                vrel_in = vrel;
+                ux_in = wx;
+                uy_in = wy;
+                rx_in = dx;
+                ry_in = dy;
+                lp_in = M_PROBE * (p.x * v.y - p.y * v.x);
+                l_in = m_jup * (jp.x * jv.y - jp.y * jv.x) + lp_in;
+            } else if inside && dist > R_FENCE {
+                speed_out = speed;
+                vrel_out = vrel;
+                ux_out = wx;
+                uy_out = wy;
+                lp_out = M_PROBE * (p.x * v.y - p.y * v.x);
+                l_out = m_jup * (jp.x * jv.y - jp.y * jv.x) + lp_out;
+                break;
+            }
+            steps += 1;
+        }
+        assert!(inside && steps < STEPS, "no second fence crossing");
+
+        // ---- 6. read-back: what the encounter did --------------------------
+        let mut ecc = Vec3::default();
+        assert_eq!(
+            cosmos_eccentricity_vector(
+                rx_in, ry_in, 0.0, ux_in, uy_in, 0.0, MU_JUPITER, &mut ecc
+            ),
+            0,
+            "eccentricity vector"
+        );
+        let turn_measured = ((ux_in * ux_out + uy_in * uy_out) / (vrel_in * vrel_out)).acos();
+        println!("steps {steps}  r_min {r_min:.4e} m (aim {R_PERI:.1e} m)");
+        println!(
+            "v_rel {vrel_in:.2} -> {vrel_out:.2}  v_inf {:.2} -> {:.2} m/s",
+            (vrel_in * vrel_in - 2.0 * MU_JUPITER / R_FENCE).sqrt(),
+            (vrel_out * vrel_out - 2.0 * MU_JUPITER / R_FENCE).sqrt()
+        );
+        println!(
+            "turn {:.4} deg (fence {:.4}, infinity {:.4})",
+            turn_measured * 180.0 / PI,
+            (turn - 2.0 * left) * 180.0 / PI,
+            turn * 180.0 / PI
+        );
+        println!(
+            "ecc {:.6}  speed_sun {speed_in:.2} -> {speed_out:.2}  gain {:.2} m/s (fence {fence_gain:.2})",
+            (ecc.x * ecc.x + ecc.y * ecc.y + ecc.z * ecc.z).sqrt(),
+            speed_out - speed_in
+        );
+
+        // ---- 7. conservation: the same two fences, one more time -----------
+        println!("L_probe {lp_in:.4e} -> {lp_out:.4e}  L_pair {l_in:.6e} -> {l_out:.6e} kg m^2/s");
+
+        cosmos_world_destroy(world);
+    }
+}"##;
+
 /// Jupiter gravity assist — a heliocentric flyby on `mps-cosmos`.
 ///
 /// Prose lives in `i18n/locales/*.ftl`; the code lives in the constants above so
@@ -799,6 +1100,7 @@ pub fn JupiterTutorial() -> Element {
                     pre { "data-lang": "c", code { { JU_RUN_C } } }
                     // No jni frame: cosmos_hohmann_departure_velocity has no MPSNative entry.
                     pre { "data-lang": "ffm", code { { JU_RUN_FFM } } }
+                    pre { "data-lang": "rust", code { { JU_RUN_RUST } } }
                 }
                 p { class: "p-muted", { t!("ju-s6-p2") } }
             }

@@ -133,6 +133,166 @@ public final class FluidPoolFfm {
     }
 }"##;
 
+const FL_S1_C1_C: &str = r##"/* The same pool through the C ABI: rigid_body.h declares every entry.
+   build: cc fluid.c -I crates/mps-core/include -L target/release -lmps */
+#include <stdint.h>
+#include <stdio.h>
+
+#include "rigid_body.h"
+
+int main(void) {
+    struct WorldHandle *world = world_create((struct Vec3){ 0.0, -9.81, 0.0 });
+    if (world == NULL) {
+        fprintf(stderr, "world: %s\n", last_error_message());
+        return 1;
+    }
+
+    /* h = 0.25 m, k = 2000, rho0 = 1000, mu = 0.01, sigma = 0.02. */
+    uint32_t fluid = fluid_create(world, 0.0, -9.81, 0.0,
+                                  0.25, 2000.0, 1000.0, 0.01, 0.02);
+    if (fluid == UINT32_MAX) {
+        fprintf(stderr, "fluid_create: %s\n", last_error_message());
+        world_destroy(world);
+        return 1;
+    }
+
+    /* Fill the cloud before the first step; a refused insert is UINT32_MAX. */
+    for (uint32_t x = 0; x < 32; x++)
+        for (uint32_t y = 0; y < 32; y++)
+            for (uint32_t z = 0; z < 8; z++)
+                if (fluid_add_particle(world, fluid, x * 0.2, 2.0 + z * 0.2, y * 0.2,
+                                       0.0, 0.0, 0.0, 1.0e-3) == UINT32_MAX) {
+                    fprintf(stderr, "particle: %s\n", last_error_message());
+                    world_destroy(world);
+                    return 1;
+                }
+
+    /* The pipeline re-reads these on every step, so they can change while it runs.
+       A struct Bool is one byte: read the field, never cast it to int. */
+    if (!fluid_set_pipeline_limits(world, fluid, 1u << 20, 256, 1u << 20, 1u << 22)._0 ||
+        !fluid_set_stack_mode(world, fluid, 1)._0 ||          /* 1 = one stack per cell */
+        !fluid_set_step_options(world, fluid, 1, Bool_TRUE, Bool_TRUE, Bool_FALSE)._0) {
+        fprintf(stderr, "options: %s\n", last_error_message());
+        world_destroy(world);
+        return 1;
+    }
+
+    printf("pool ready: %u particles\n", fluid_particle_count(world, fluid));
+
+    world_destroy(world);
+    return 0;
+}"##;
+
+const FL_S1_C1_RUST: &str = r##"// The same pool from a Rust host: every entry below is a C symbol declared here
+// and linked from the world cdylib, and every struct is `#[repr(C)]`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Bool {
+    _0: u8,
+}
+
+const BOOL_TRUE: Bool = Bool { _0: 1 };
+const BOOL_FALSE: Bool = Bool { _0: 0 };
+
+const REFUSED: u32 = u32::MAX;   // a refused u32 handle, never a valid one
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Vec3 {
+    x: f64,
+    y: f64,
+    z: f64,
+}
+
+struct WorldHandle {
+    _private: [u8; 0],
+}
+
+unsafe extern "C" {
+    fn world_create(gravity: Vec3) -> *mut WorldHandle;
+    fn world_destroy(world: *mut WorldHandle);
+    fn last_error_message() -> *const core::ffi::c_char;
+
+    fn fluid_create(world: *mut WorldHandle,
+                    gravity_x: f64, gravity_y: f64, gravity_z: f64,
+                    smoothing_radius: f64, gas_constant: f64, rest_density: f64,
+                    viscosity: f64, surface_tension: f64) -> u32;
+    fn fluid_add_particle(world: *mut WorldHandle, id: u32,
+                          x: f64, y: f64, z: f64,
+                          vx: f64, vy: f64, vz: f64, mass: f64) -> u32;
+    fn fluid_set_pipeline_limits(world: *mut WorldHandle, id: u32,
+                                 max_particles: u32, max_cells_per_axis: u32,
+                                 max_cells: u32, max_pairs: u32) -> Bool;
+    fn fluid_set_stack_mode(world: *mut WorldHandle, id: u32, mode: u32) -> Bool;
+    fn fluid_set_step_options(world: *mut WorldHandle, id: u32, stack_mode: u32,
+                              cpu_simd: Bool, cpu_parallel: Bool,
+                              skip_containment: Bool) -> Bool;
+    fn fluid_particle_count(world: *const WorldHandle, id: u32) -> u32;
+}
+
+fn last_error() -> String {
+    unsafe {
+        let text = last_error_message();
+        if text.is_null() {
+            return String::from("no message");
+        }
+        core::ffi::CStr::from_ptr(text).to_string_lossy().into_owned()
+    }
+}
+
+fn main() {
+    unsafe {
+        let world = world_create(Vec3 { x: 0.0, y: -9.81, z: 0.0 });
+        if world.is_null() {
+            eprintln!("world: {}", last_error());
+            return;
+        }
+
+        // h = 0.25 m, k = 2000, rho0 = 1000, mu = 0.01, sigma = 0.02.
+        let fluid = fluid_create(world, 0.0, -9.81, 0.0, 0.25, 2000.0, 1000.0, 0.01, 0.02);
+        if fluid == REFUSED {
+            eprintln!("fluid_create: {}", last_error());
+            world_destroy(world);
+            return;
+        }
+
+        // Fill the cloud before the first step; a refused insert is u32::MAX.
+        for x in 0..32u32 {
+            for y in 0..32u32 {
+                for z in 0..8u32 {
+                    let index = fluid_add_particle(
+                        world, fluid,
+                        x as f64 * 0.2, 2.0 + z as f64 * 0.2, y as f64 * 0.2,
+                        0.0, 0.0, 0.0, 1.0e-3,
+                    );
+                    if index == REFUSED {
+                        eprintln!("particle: {}", last_error());
+                        world_destroy(world);
+                        return;
+                    }
+                }
+            }
+        }
+
+        // The pipeline re-reads these on every step, so they can change while it runs.
+        let limits = fluid_set_pipeline_limits(world, fluid, 1 << 20, 256, 1 << 20, 1 << 22);
+        let stack = fluid_set_stack_mode(world, fluid, 1);          // 1 = one stack per cell
+        let options = fluid_set_step_options(world, fluid, 1, BOOL_TRUE, BOOL_TRUE, BOOL_FALSE);
+        if limits._0 == 0 || stack._0 == 0 || options._0 == 0 {
+            eprintln!("options: {}", last_error());
+            world_destroy(world);
+            return;
+        }
+
+        println!("pool ready: {} particles", fluid_particle_count(world, fluid));
+
+        world_destroy(world);
+    }
+}
+// build: cargo build --release -p mps-jni
+//        rustc fluid.rs --edition 2024 -L target/release -lmps                    (Linux, macOS)
+//        rustc fluid.rs --edition 2024 -L target/release -C link-arg=mps.dll.lib  (Windows)"##;
+
 const FL_S2_C1: &str = r##"// The world owns the frame: bodies, then every fluid, then the proxy read-back
 long world = worldCreate(0, -9.81, 0);
 // ... create the pool and add its particles ...
@@ -251,10 +411,12 @@ pub fn FluidTutorial() -> Element {
             h2 { class: "section-heading", { t!("fl-s1-title") } }
             p { class: "p-lead", { t!("fl-s1-p1") } }
             p { class: "p-muted", { t!("fl-s1-p2") } }
-            // No C surface: the complete pool program here is the Java/JNI original.
+            // The same pool in four hosts: C, Java/JNI, Java/FFM and Rust.
             div { class: "code-lang-group",
+                pre { "data-lang": "c", code { { FL_S1_C1_C } } }
                 pre { "data-lang": "jni", code { { FL_S1_C1 } } }
                 pre { "data-lang": "ffm", code { { FL_S1_FFM } } }
+                pre { "data-lang": "rust", code { { FL_S1_C1_RUST } } }
             }
             p { class: "p-muted", { t!("fl-s1-p3") } }
         }

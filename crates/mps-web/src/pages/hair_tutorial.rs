@@ -469,6 +469,172 @@ public final class HairFfm {
     }
 }"##;
 
+const HR_MAIN_RUST: &str = r##"// hair.rs - 200 strands on a fixed head: styled with gravity off, then dropped.
+// Build: rustc hair.rs -L target/release
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct Vec3 { x: f64, y: f64, z: f64 }
+
+// struct Bool is one byte: a non-zero field is true.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Bool { _0: u8 }
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct Sphere { center: Vec3, radius: f64 }
+
+// HairStrandDesc is 96 bytes: two Vec3, a u32, then five f64.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct HairStrandDesc {
+    root_local: Vec3,
+    direction: Vec3,
+    segment_count: u32,
+    length: f64,
+    segment_radius: f64,
+    stiffness: f64,
+    damping: f64,
+    density: f64,
+}
+
+// Handles stay opaque: only the pointer value crosses this boundary.
+#[repr(C)]
+struct WorldHandle { _private: [u8; 0] }
+#[repr(C)]
+struct RigidBodyBuilderHandle { _private: [u8; 0] }
+#[repr(C)]
+struct RigidBodyMemHandle { _private: [u8; 0] }
+#[repr(C)]
+struct ColliderBuilderHandle { _private: [u8; 0] }
+#[repr(C)]
+struct ColliderMemHandle { _private: [u8; 0] }
+
+#[link(name = "mps")]
+unsafe extern "C" {
+    fn world_create(gravity: Vec3) -> *mut WorldHandle;
+    fn world_destroy(world: *mut WorldHandle);
+    fn world_step(world: *mut WorldHandle, delta_seconds: f64);
+    fn rigid_body_builder_create(status: u32) -> *mut RigidBodyBuilderHandle;
+    fn rigid_body_builder_build(builder: *mut RigidBodyBuilderHandle) -> *mut RigidBodyMemHandle;
+    fn rigid_body_builder_set_translation(builder: *mut RigidBodyBuilderHandle,
+                                          translation: Vec3);
+    fn world_insert_rigid_body(world: *mut WorldHandle,
+                               memory_handle: *mut RigidBodyMemHandle) -> u64;
+    fn collider_builder_create_sphere(sphere: Sphere) -> *mut ColliderBuilderHandle;
+    fn collider_builder_build(builder: *mut ColliderBuilderHandle) -> *mut ColliderMemHandle;
+    fn world_insert_collider_with_parent(world: *mut WorldHandle,
+                                         memory_handle: *mut ColliderMemHandle,
+                                         parent: u64) -> u64;
+    fn hair_system_create(world: *mut WorldHandle, attached_body: u64,
+                          strands: *const HairStrandDesc, strand_count: u32) -> u32;
+    fn hair_system_build(world: *mut WorldHandle, id: u32) -> Bool;
+    fn hair_system_set_wind(world: *mut WorldHandle, id: u32, wind: Vec3) -> Bool;
+    fn hair_system_set_gravity_scale(world: *mut WorldHandle, id: u32, scale: f64) -> Bool;
+    fn hair_system_strand_soft_body(world: *mut WorldHandle, id: u32,
+                                    strand_index: u32) -> u32;
+    fn soft_body_read_particles(world: *const WorldHandle, id: u32, out_pos: *mut Vec3,
+                                out_inv_mass: *mut f64, capacity: u32) -> u32;
+    fn hair_system_remove(world: *mut WorldHandle, id: u32) -> Bool;
+}
+
+const STRANDS: usize = 200;
+const SEGMENTS: usize = 16;
+const HEAD_R: f64 = 0.11;
+const HEAD_Y: f64 = 1.6;
+const GOLDEN: f64 = 2.399963229728653;      // 180 * (3 - sqrt 5) degrees, in radians
+
+fn v3(x: f64, y: f64, z: f64) -> Vec3 { Vec3 { x, y, z } }
+
+// Equal-area roots over a 70-degree scalp cap; the growth direction points away
+// from the skull with a downward bias, so a strand starts hanging.
+fn scalp_strand(i: usize) -> HairStrandDesc {
+    let t = (i as f64 + 0.5) / STRANDS as f64;
+    let ct = 1.0 - t * (1.0 - 1.22f64.cos());
+    let st = (1.0 - ct * ct).sqrt();
+    let a = i as f64 * GOLDEN;
+    let (nx, ny, nz) = (st * a.cos(), ct, st * a.sin());
+    let (dx, dy, dz) = (nx * 0.45, ny * 0.45 - 1.0, nz * 0.45);
+    let dl = (dx * dx + dy * dy + dz * dz).sqrt();
+
+    HairStrandDesc {
+        root_local: v3(nx * HEAD_R, ny * HEAD_R, nz * HEAD_R),
+        direction: v3(dx / dl, dy / dl, dz / dl),   // normalized again in build
+        segment_count: SEGMENTS as u32,             // 1..=64
+        length: 0.30,                               // metres, > 0
+        segment_radius: 0.004,                      // metres, > 0
+        stiffness: 0.0,                             // 0 -> fallback k = 1e3
+        damping: 0.05,
+        density: 1300.0,                            // keratin, kg/m^3
+    }
+}
+
+unsafe fn mean_tip_y(world: *mut WorldHandle, hair: u32) -> f64 {
+    let mut pos = [Vec3::default(); SEGMENTS + 1];
+    let mut sum = 0.0;
+    for s in 0..STRANDS {
+        let soft = hair_system_strand_soft_body(world, hair, s as u32);
+        if soft == u32::MAX { return -1.0; }
+        let read = soft_body_read_particles(world, soft, pos.as_mut_ptr(),
+                                            std::ptr::null_mut(), (SEGMENTS + 1) as u32);
+        if read != (SEGMENTS + 1) as u32 { return -1.0; }
+        sum += pos[SEGMENTS].y;                     // the tip
+    }
+    sum / STRANDS as f64
+}
+
+fn main() {
+    // SAFETY: the world cdylib is loaded for the process lifetime, and every
+    // handle below comes from a create call on this world in this function.
+    unsafe {
+        let world = world_create(v3(0.0, -9.81, 0.0));
+        if world.is_null() { return; }
+
+        // The head: a fixed body plus its sphere collider. The hair follows the
+        // body pose, not this collider.
+        let hb = rigid_body_builder_create(1);              // BodyStatus_Fixed
+        rigid_body_builder_set_translation(hb, v3(0.0, HEAD_Y, 0.0));
+        let head = world_insert_rigid_body(world, rigid_body_builder_build(hb));
+        if head == 0 { world_destroy(world); return; }
+        let skull = Sphere { center: v3(0.0, 0.0, 0.0), radius: HEAD_R };
+        world_insert_collider_with_parent(world,
+            collider_builder_build(collider_builder_create_sphere(skull)), head);
+
+        let mut strands = [HairStrandDesc::default(); STRANDS];
+        for i in 0..STRANDS { strands[i] = scalp_strand(i); }
+
+        let hair = hair_system_create(world, head, strands.as_ptr(), STRANDS as u32);
+        if hair == u32::MAX { world_destroy(world); return; }
+        if hair_system_build(world, hair)._0 == 0 { world_destroy(world); return; }
+
+        if hair_system_set_wind(world, hair, v3(4.0, 0.0, 1.5))._0 == 0 {
+            world_destroy(world);
+            return;
+        }
+        if hair_system_set_gravity_scale(world, hair, 0.0)._0 == 0 {
+            world_destroy(world);
+            return;
+        }
+
+        for _ in 0..120 { world_step(world, 1.0 / 60.0); }
+        let styled = mean_tip_y(world, hair);
+        if styled < 0.0 { world_destroy(world); return; }
+
+        if hair_system_set_gravity_scale(world, hair, 1.0)._0 == 0 {
+            world_destroy(world);
+            return;
+        }
+        for _ in 0..240 { world_step(world, 1.0 / 60.0); }
+        let fallen = mean_tip_y(world, hair);
+        if fallen < 0.0 { world_destroy(world); return; }
+
+        println!("mean tip y: styled {:.3} m, falling {:.3} m", styled, fallen);
+
+        hair_system_remove(world, hair);                    // all 200 strands go
+        world_destroy(world);
+    }
+}"##;
+
 /// Hair tutorial — strands as soft bodies: descriptors, build, wind, gravity
 /// scale, the per-strand soft-body id, and the cost of 200 strands.
 ///
@@ -578,7 +744,7 @@ pub fn HairTutorial() -> Element {
                 p { class: "p-muted", { t!("hr-s5-p2") } }
             }
 
-            // ── 6. Complete scene in C, JNI and FFM ─────────────────────
+            // ── 6. Complete scene in C, JNI, FFM and Rust ───────────────
             div { class: "section-divider",
                 h2 { class: "section-heading", { t!("hr-s6-title") } }
                 p { class: "p-lead", { t!("hr-s6-p1") } }
@@ -587,6 +753,7 @@ pub fn HairTutorial() -> Element {
                     pre { "data-lang": "c", code { { HR_MAIN_C } } }
                     pre { "data-lang": "jni", code { { HR_MAIN_JNI } } }
                     pre { "data-lang": "ffm", code { { HR_MAIN_FFM } } }
+                    pre { "data-lang": "rust", code { { HR_MAIN_RUST } } }
                 }
                 p { class: "p-muted", { t!("hr-s6-p3") } }
             }

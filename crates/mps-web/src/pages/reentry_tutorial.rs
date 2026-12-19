@@ -340,6 +340,217 @@ public final class ReentryFfm {
     }
 }"##;
 
+const RE_S6_C5_RUST: &str = r##"// reentry.rs -- the same descent on the published C ABI: `#[repr(C)]` Vec3/Bool
+// mirrors and `unsafe extern "C"` declarations from rigid_body.h and cosmos.h.
+use std::ffi::{c_char, c_void, CStr};
+
+const R_E: f64 = 6.3781363e6;      // m, EARTH_EQ_RADIUS = the altitude datum
+const OMEGA: f64 = 7.292115e-5;    // rad/s, EARTH_ROTATION_RATE
+const G0: f64 = 9.80665;
+const DT: f64 = 0.5;               // s
+const M_DRY: f64 = 5_000.0;        // kg
+const M_PROP: f64 = 1_200.0;       // kg
+const CD: f64 = 1.3;
+const AREA: f64 = 12.5664;         // m^2 = pi * 2^2: a 4 m capsule
+const R_NOSE: f64 = 2.0;           // m
+const ISP: f64 = 300.0;            // s
+const MDOT_DEO: f64 = 18.2;        // kg/s for 12 s: 218 kg, 105.3 m/s
+const LAND_H: f64 = 200.0;         // m, the landing-burn trigger
+const COSMOS_ATMOSPHERE_EARTH: i32 = 0;
+
+/// struct Vec3 { double x, y, z; }
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Vec3 { x: f64, y: f64, z: f64 }
+
+/// struct Bool { uint8_t _0; } -- one byte, passed and returned by value.
+#[repr(C)]
+struct Bool { _0: u8 }
+
+unsafe extern "C" {
+    fn cosmos_world_create(
+        dt: f64,
+        solver_iterations: u32,
+        ccd_substeps: u32,
+        orbit_integration: u32,
+        verlet_substeps: u32,
+        n_body_softening_sq: f64,
+    ) -> *mut c_void;
+    fn cosmos_world_destroy(world: *mut c_void);
+    fn cosmos_world_set_central_body(world: *mut c_void, id: i32) -> u8;
+    fn cosmos_world_set_atmosphere_model(world: *mut c_void, model: i32) -> u8;
+
+    fn cosmos_satellite_builder(
+        mass: f64,
+        px: f64,
+        py: f64,
+        pz: f64,
+        vx: f64,
+        vy: f64,
+        vz: f64,
+        radius: f64,
+    ) -> *mut c_void;
+    fn cosmos_world_insert_body(world: *mut c_void, builder: *mut c_void) -> u64;
+    fn cosmos_world_set_perturbation(
+        world: *mut c_void,
+        body: u64,
+        drag_coefficient: f64,
+        area: f64,
+        enable_drag: i32,
+        reflectivity: f64,
+        optical_area: f64,
+        enable_solar: i32,
+        solar_wind_proton_density: f64,
+        solar_wind_speed: f64,
+        solar_wind_area: f64,
+        enable_solar_wind: i32,
+        friction_background_density: f64,
+        friction_coulomb_log: f64,
+        enable_dynamical_friction: i32,
+    ) -> u8;
+    // struct Vec3 travels by value: the direction is a 24-byte group.
+    fn cosmos_apply_body_burn(
+        world: *mut c_void,
+        body: u64,
+        dry_mass: f64,
+        isp: f64,
+        mass_flow: f64,
+        direction: Vec3,
+        dt: f64,
+        out_mass: *mut f64,
+    ) -> u32;
+    fn cosmos_body_translation_out(world: *const c_void, body: u64, out: *mut Vec3) -> i32;
+    fn cosmos_body_linvel_out(world: *const c_void, body: u64, out: *mut Vec3) -> i32;
+    fn space_standard_atmosphere_density(altitude_m: f64, out: *mut f64) -> Bool;
+    fn cosmos_world_step(world: *mut c_void, dt: f64) -> i32;
+
+    fn last_error_code() -> u32;
+    fn last_error_message() -> *const c_char;
+}
+
+/// The cosmos ABI reports failure through the thread-local error slot.
+fn fail(context: &str) -> ! {
+    let code = unsafe { last_error_code() };
+    let message = unsafe { CStr::from_ptr(last_error_message()) };
+    panic!("{context}: {} (code {code})", message.to_string_lossy());
+}
+
+fn main() {
+    unsafe {
+        let mut m = M_DRY + M_PROP;   // 6 200.0 kg
+        let mut t = 0.0f64;
+        let mut alt = 0.0f64;
+        let mut rho = 0.0f64;
+        let mut speed = 0.0f64;
+        let mut v_rel = 0.0f64;
+        let mut n = 0u64;
+        let mut p = Vec3 { x: 0.0, y: 0.0, z: 0.0 };
+        let mut v = Vec3 { x: 0.0, y: 0.0, z: 0.0 };
+
+        // 1. The world: Earth's field, the US Standard Atmosphere 1976, 0.5 s.
+        let world = cosmos_world_create(DT, 8, 1, 1, 1, 0.0);
+        if world.is_null() {
+            fail("cosmos_world_create");
+        }
+        if cosmos_world_set_central_body(world, 3) == 0 {
+            fail("central body"); // 3 = Earth
+        }
+        if cosmos_world_set_atmosphere_model(world, COSMOS_ATMOSPHERE_EARTH) == 0 {
+            fail("atmosphere");
+        }
+
+        // 2. The capsule: 400 km circular, prograde along -x at (0, R_E+400 km, 0).
+        let body = cosmos_world_insert_body(
+            world,
+            cosmos_satellite_builder(m, 0.0, R_E + 400_000.0, 0.0, -7_668.6, 0.0, 0.0, R_NOSE),
+        );
+        if body == 0 {
+            fail("insert");
+        }
+
+        // 3. Drag: Cd and area; the world measures the altitude against the datum.
+        if cosmos_world_set_perturbation(
+            world, body, CD, AREA, 1, 0.0, 0.0, 0, 0.0, 0.0, 0.0, 0, 0.0, 0.0, 0,
+        ) == 0
+        {
+            fail("perturbation");
+        }
+
+        // 4. The deorbit burn: 24 steps of 0.5 s at 18.2 kg/s, one impulse.
+        let retro = Vec3 { x: 1.0, y: 0.0, z: 0.0 };
+        for _ in 0..24 {
+            if cosmos_apply_body_burn(world, body, M_DRY, ISP, MDOT_DEO, retro, DT, &mut m) != 0 {
+                fail("deorbit burn");
+            }
+        }
+        println!("entry mass {m:.1} kg, beta {:.1} kg/m^2", m / (CD * AREA));
+
+        // 5. Descent: read, watch, land, step.
+        println!("      t        alt        rho        q     flux    v_rel");
+        println!("      s         km     kg/m^3      kPa  MW/m^2      m/s");
+        loop {
+            if cosmos_body_translation_out(world, body, &mut p) != 1 {
+                fail("translation");
+            }
+            if cosmos_body_linvel_out(world, body, &mut v) != 1 {
+                fail("velocity");
+            }
+
+            alt = (p.x * p.x + p.y * p.y + p.z * p.z).sqrt() - R_E;
+            speed = (v.x * v.x + v.y * v.y + v.z * v.z).sqrt();
+            let wx = -OMEGA * p.y;           // the atmosphere turns with the planet
+            let wy = OMEGA * p.x;
+            let rel_x = v.x - wx;
+            let rel_y = v.y - wy;
+            let rel_z = v.z;
+            v_rel = (rel_x * rel_x + rel_y * rel_y + rel_z * rel_z).sqrt();
+
+            if alt <= 0.0 || t > 4000.0 {
+                break;
+            }
+
+            // struct Bool is one byte; a refused altitude leaves rho untouched.
+            let mut sampled = rho;
+            if space_standard_atmosphere_density(alt, &mut sampled)._0 != 0 {
+                rho = sampled;
+            }
+            let q = 0.5 * rho * v_rel * v_rel;
+            let flux = 1.83e-4 * (rho / R_NOSE).sqrt() * v_rel * v_rel * v_rel;
+
+            n += 1;
+            if n % 60 == 0 || alt < LAND_H {
+                println!(
+                    "{t:7.0} {:10.1} {:10.3e} {:9.3} {:7.3} {v_rel:8.1}",
+                    alt / 1000.0,
+                    rho,
+                    q / 1000.0,
+                    flux / 1.0e6
+                );
+            }
+
+            if alt < LAND_H && alt > 0.1 && speed > 0.05 {
+                let a_req = speed * speed / (2.0 * alt) + G0; // hover-slam
+                let mdot = m * a_req / (ISP * G0);
+                let up = Vec3 { x: -v.x / speed, y: -v.y / speed, z: -v.z / speed };
+                if cosmos_apply_body_burn(world, body, M_DRY, ISP, mdot, up, DT, &mut m) != 0 {
+                    fail("landing burn");
+                }
+            }
+
+            let rc = cosmos_world_step(world, DT); // 500 = Stepped(0.5 s)
+            if rc < -1 {
+                fail("step"); // -2..-4 = skipped
+            }
+            t += DT;
+        }
+
+        println!(
+            "landed: t {t:.1} s, altitude {alt:.2} m, speed {speed:.2} m/s, mass {m:.1} kg"
+        );
+        cosmos_world_destroy(world);
+    }
+}"##;
+
 /// A capsule re-enters from a 400 km orbit and lands — the whole descent on the
 /// published C ABI.
 ///
@@ -481,6 +692,7 @@ pub fn ReentryTutorial() -> Element {
                     pre { "data-lang": "c", code { { RE_S6_C5 } } }
                     // No JNI frame: cosmos_apply_body_burn and space_standard_atmosphere_density have no MPSNative entry.
                     pre { "data-lang": "ffm", code { { RE_S6_C5_FFM } } }
+                    pre { "data-lang": "rust", code { { RE_S6_C5_RUST } } }
                 }
                 p { class: "p-muted", { t!("re-s6-p2") } }
             }

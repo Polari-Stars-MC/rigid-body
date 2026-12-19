@@ -270,6 +270,185 @@ static MemorySegment vec(Arena arena, double x, double y, double z) {
     return v;
 }"##;
 
+const SV_MAIN_RUST: &str = r##"// servo.rs -- the same plate and wheel as a Rust host: rigid_body.h is the only
+// contract, so the structs and every entry are declared here.
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct Bool {
+    _0: u8,
+}
+
+const TRUE: Bool = Bool { _0: 1 };
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct Vec3 {
+    x: f64,
+    y: f64,
+    z: f64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct ShapeDesc {
+    shape_type: u32, // 4 bytes of padding before the first double
+    a: f64,
+    b: f64,
+    c: f64,
+    d: f64,
+}
+
+#[repr(C)]
+struct WorldHandle {
+    _private: [u8; 0],
+}
+
+unsafe extern "C" {
+    fn world_create(gravity: Vec3) -> *mut WorldHandle;
+    fn world_destroy(world: *mut WorldHandle);
+    fn world_step(world: *mut WorldHandle, delta_seconds: f64);
+    fn rigid_body_wake_up(world: *mut WorldHandle, handle: u64, strong: Bool) -> Bool;
+    fn servo_body_create(
+        world: *mut WorldHandle,
+        shape: ShapeDesc,
+        translation: Vec3,
+        kp: f64,
+        kd: f64,
+        ki: f64,
+        axes: u8,
+    ) -> u32;
+    fn servo_body_set_target_position(
+        world: *mut WorldHandle,
+        id: u32,
+        position: Vec3,
+    ) -> Bool;
+    fn servo_body_set_target_angular_velocity(
+        world: *mut WorldHandle,
+        id: u32,
+        velocity: Vec3,
+    ) -> Bool;
+    fn servo_body_update(world: *mut WorldHandle, id: u32, dt: f64) -> Bool;
+    fn servo_body_get_translation(
+        world: *const WorldHandle,
+        id: u32,
+        out: *mut Vec3,
+    ) -> Bool;
+    fn servo_body_get_rigid_body_handle(world: *const WorldHandle, id: u32) -> u64;
+    fn servo_body_destroy(world: *mut WorldHandle, id: u32) -> Bool;
+    fn last_error_code() -> u32;
+}
+
+const SHAPE_CUBOID: u32 = 1;
+const SHAPE_CYLINDER: u32 = 5;
+const DT: f64 = 1.0 / 60.0;
+
+fn main() {
+    unsafe {
+        let world = world_create(Vec3 {
+            x: 0.0,
+            y: -9.81,
+            z: 0.0,
+        });
+        assert!(!world.is_null(), "world_create refused");
+
+        // Gimbal: a flat plate held by a position target. kp 60, kd 1, no
+        // integral term, axes 0 = every axis.
+        let gimbal = servo_body_create(
+            world,
+            ShapeDesc {
+                shape_type: SHAPE_CUBOID,
+                a: 0.25,
+                b: 0.05,
+                c: 0.25,
+                d: 0.0,
+            },
+            Vec3 {
+                x: 1.0,
+                y: 1.5,
+                z: 0.0,
+            },
+            60.0,
+            1.0,
+            0.0,
+            0,
+        );
+
+        // Wheel: a cylinder of half height 0.05 m and radius 0.35 m. kp 0 leaves
+        // both position terms out (linear and angular share the gain), so only the
+        // velocity target drives it.
+        let wheel = servo_body_create(
+            world,
+            ShapeDesc {
+                shape_type: SHAPE_CYLINDER,
+                a: 0.05,
+                b: 0.35,
+                c: 0.0,
+                d: 0.0,
+            },
+            Vec3 {
+                x: -1.0,
+                y: 1.5,
+                z: 0.0,
+            },
+            0.0,
+            1.0,
+            0.0,
+            0,
+        );
+        assert!(
+            gimbal != u32::MAX && wheel != u32::MAX,
+            "servo create: {}",
+            last_error_code()
+        );
+
+        // World space, about the cylinder's own axis (y).
+        servo_body_set_target_angular_velocity(
+            world,
+            wheel,
+            Vec3 {
+                x: 0.0,
+                y: 6.0,
+                z: 0.0,
+            },
+        );
+
+        for step in 1..=240 {
+            // One waypoint per second, 0.25 m further along +x.
+            if step % 60 == 0 {
+                let x = 1.0 + 0.25 * (step / 60) as f64;
+                servo_body_set_target_position(
+                    world,
+                    gimbal,
+                    Vec3 { x, y: 1.5, z: 0.0 },
+                );
+                // The setter does not wake the body; a servo that has been on
+                // target long enough is asleep, and sleep skips integration.
+                rigid_body_wake_up(
+                    world,
+                    servo_body_get_rigid_body_handle(world, gimbal),
+                    TRUE,
+                );
+            }
+            world_step(world, DT);
+            servo_body_update(world, gimbal, DT);
+            servo_body_update(world, wheel, DT);
+        }
+
+        let mut position = Vec3::default();
+        if servo_body_get_translation(world, gimbal, &mut position)._0 != 0 {
+            println!(
+                "gimbal {:.3} {:.3} {:.3}",
+                position.x, position.y, position.z
+            );
+        }
+
+        servo_body_destroy(world, gimbal);
+        servo_body_destroy(world, wheel);
+        world_destroy(world);
+    }
+}"##;
+
 /// Servo bodies — the sixth body type: one create entry, four world-space
 /// targets, one velocity write per step, then a gimbal that holds a plate and a
 /// wheel that spins on a velocity target.
@@ -460,6 +639,7 @@ pub fn ServoTutorial() -> Element {
                     pre { "data-lang": "c", code { { SV_MAIN_C } } }
                     pre { "data-lang": "jni", code { { SV_MAIN_JNI } } }
                     pre { "data-lang": "ffm", code { { SV_MAIN_FFM } } }
+                    pre { "data-lang": "rust", code { { SV_MAIN_RUST } } }
                 }
                 p { class: "p-muted", { t!("sv-s5-p2") } }
                 p { class: "p-muted", { t!("sv-s5-p3") } }

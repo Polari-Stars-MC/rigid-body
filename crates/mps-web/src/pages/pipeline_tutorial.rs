@@ -127,6 +127,106 @@ try (Arena arena = Arena.ofConfined()) {
     destroy.invokeExact(world);
 }"##;
 
+const EX_S5_C1_RUST: &str = r##"// The same switches and rope from a Rust host: the pipeline setters take and
+// return the header's one-byte struct Bool, so that type appears on both sides
+// of every call.
+use std::ffi::{c_char, CStr};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Vec3 { x: f64, y: f64, z: f64 }
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Bool { _0: u8 }
+
+const TRUE: Bool = Bool { _0: 1 };
+
+#[repr(C)]
+struct WorldHandle { _private: [u8; 0] }
+
+unsafe extern "C" {
+    fn world_create(gravity: Vec3) -> *mut WorldHandle;
+    fn world_destroy(world: *mut WorldHandle);
+    fn world_step(world: *mut WorldHandle, delta_seconds: f64);
+    fn soft_pipeline_set_push_pop(world: *mut WorldHandle, enabled: Bool) -> Bool;
+    fn soft_pipeline_set_strain_limit(
+        world: *mut WorldHandle,
+        limit: f64,
+        omega: f64,
+        iterations: u32,
+    ) -> Bool;
+    fn soft_pipeline_set_budget(world: *mut WorldHandle, max_particles: u32, max_edges: u32) -> Bool;
+    fn soft_body_build_rope(
+        world: *mut WorldHandle,
+        start_x: f64,
+        start_y: f64,
+        start_z: f64,
+        end_x: f64,
+        end_y: f64,
+        end_z: f64,
+        n: u32,
+        particle_mass: f64,
+        compliance: f64,
+        iterations: u32,
+        pin_start: u8,
+        pin_end: u8,
+        closed: u8,
+        bending: u8,
+    ) -> u32;
+    fn last_error_code() -> u32;
+    fn last_error_message() -> *const c_char;
+}
+
+fn main() {
+    unsafe {
+        let world = world_create(Vec3 { x: 0.0, y: -9.81, z: 0.0 });
+        if world.is_null() {
+            eprintln!("world: {}", last_message());
+            return;
+        }
+
+        if soft_pipeline_set_push_pop(world, TRUE)._0 == 0 {
+            eprintln!("push-pop: {}", last_message());
+        }
+        soft_pipeline_set_strain_limit(world, 1.05, 0.9, 4);   // limit / omega / iterations
+        soft_pipeline_set_budget(world, 200_000, 600_000);     // per-step particle / edge caps
+
+        let rope = soft_body_build_rope(
+            world,
+            0.0, 0.0, 5.0, 0.0, 0.0, 0.0,                      // start / end
+            8, 1.0, 1e-5, 4,                                   // particles / mass / compliance / iterations
+            1, 1, 0, 1,                                        // pin_start / pin_end / closed / bending
+        );
+        if rope == u32::MAX {
+            eprintln!("rope: {}", last_message());
+            world_destroy(world);
+            return;
+        }
+
+        world_step(world, 1.0 / 60.0);
+        if last_error_code() != 0 {
+            eprintln!("step: {}", last_message());
+            world_destroy(world);
+            return;
+        }
+        println!("rope {rope}");
+
+        world_destroy(world);
+    }
+}
+
+// The slot is borrowed and the next FFI call invalidates it, so copy it out now.
+fn last_message() -> String {
+    unsafe {
+        let text = last_error_message();
+        if text.is_null() {
+            return String::new();
+        }
+        CStr::from_ptr(text).to_string_lossy().into_owned()
+    }
+}"##;
+
 /// Pipelines and budgets — a focused tutorial split out of the old examples chapter.
 pub fn PipelineTutorial() -> Element {
     rsx! {
@@ -147,6 +247,7 @@ pub fn PipelineTutorial() -> Element {
                     pre { "data-lang": "c", code { { EX_S5_C1_C } } }
                     pre { "data-lang": "jni", code { { EX_S5_C1 } } }
                     pre { "data-lang": "ffm", code { { EX_S5_C1_FFM } } }
+                    pre { "data-lang": "rust", code { { EX_S5_C1_RUST } } }
                 }
                 p { class: "p-muted", { t!("ex-s5-p2") } }
             }

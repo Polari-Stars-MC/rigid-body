@@ -346,6 +346,361 @@ public final class GranularSceneFfm {
     }
 }"##;
 
+const GR_S6_C1_C: &str = r##"/* Complete scene, C surface: a sand bed, a brittle shell, and the small pieces
+   feeding the bed.
+   build: cc granular.c -I crates/mps-core/include -L target/release -lmps */
+#include <stdint.h>
+#include <stdio.h>
+
+#include "rigid_body.h"
+
+#define SEEDS 64
+#define BED_CELLS 32
+#define MAX_GRAINS 4096
+
+static int failed(const char *what) {
+    fprintf(stderr, "%s: %s\n", what, last_error_message());
+    return 1;
+}
+
+int main(void) {
+    struct WorldHandle *world = world_create((struct Vec3){ 0.0, -9.81, 0.0 });
+    if (world == NULL) return failed("world");
+
+    /* 1. The pile: one DEM body, grain radius and the four contact parameters. */
+    uint32_t pile = granular_create(world, (struct Vec3){ 0.0, -9.81, 0.0 },
+                                    0.03,    /* particle_radius, checked not stored */
+                                    900.0,   /* normal_stiffness */
+                                    0.6,     /* normal_damping */
+                                    0.65,    /* friction, the Coulomb cap */
+                                    0.35);   /* tangential_damping */
+    if (pile == UINT32_MAX) return failed("granular_create");
+
+    /* 2. The bed: three layers of 32 by 32 grains, at rest. */
+    for (uint32_t ix = 0; ix < BED_CELLS; ix++)
+        for (uint32_t iz = 0; iz < BED_CELLS; iz++)
+            for (uint32_t iy = 0; iy < 3; iy++)
+                if (granular_add_particle(world, pile,
+                        -1.0 + ix * 0.065, 0.05 + iy * 0.065, -1.0 + iz * 0.065,
+                        0.0, 0.0, 0.0, 0.0005, 0.03) == UINT32_MAX)
+                    return failed("grain");
+
+    /* 3. Ground, then the coupling: one proxy ball per grain, built now. */
+    struct ColliderBuilderHandle *ground = collider_builder_create_voxel_aabb(
+        (struct AabbDesc){ { -4.0, -0.5, -4.0 }, { 4.0, 0.0, 4.0 } },
+        0.5, 0.5, 0.5,
+        (struct VoxelColliderOptions){ 0, Bool_FALSE, 0, 0 });
+    if (ground == NULL) return failed("ground builder");
+    if (world_insert_collider(world, collider_builder_build(ground)) == 0)
+        return failed("ground");
+    if (!granular_enable_collision(world, pile, 0.03, Bool_TRUE)._0)
+        return failed("coupling");
+
+    /* 4. The shell: a pane of glass, 64 Voronoi cells, FractureMaterial is 5 doubles. */
+    struct Vec3 seeds[SEEDS];
+    for (uint32_t i = 0; i < SEEDS; i++)
+        seeds[i] = (struct Vec3){ -0.4 + 0.1 * (i % 8), -0.9 + 0.225 * (i / 8), 0.0 };
+    struct FractureMaterial material = { 50e9, 0.25, 1.2e6, 120.0, 2500.0 };
+    uint32_t pane = fracture_mesh_body_create_with_voronoi(world,
+        (struct ShapeDesc){ ShapeType_Cuboid, 0.5, 1.0, 0.02, 0.0 },
+        (struct Vec3){ 0.0, 0.0, 1.5 },                 /* translation */
+        (struct Vec3){ -0.5, -1.0, -0.02 },             /* fracture bounds, min */
+        (struct Vec3){ 0.5, 1.0, 0.02 },                /* fracture bounds, max */
+        seeds, SEEDS, material, Bool_TRUE, 0.0);
+    if (pane == UINT32_MAX) return failed("pane");
+
+    /* 5. The routing: small pieces become grains, the rest stay rigid fragments. */
+    if (!fracture_mesh_body_link_granular_debris(world, pane, pile, 0.12, 0.0005, 0.03)._0)
+        return failed("debris link");
+    if (!fracture_mesh_body_set_trigger(world, pane, 1, 1.0e6)._0)
+        return failed("trigger");                      /* 1 = stress intensity */
+
+    /* 6. Every frame: one step, then that step's break counter. */
+    uint32_t ids[SEEDS];
+    for (uint32_t f = 0; f < 240; f++) {
+        world_step(world, 1.0 / 60.0);
+        uint32_t broken = world_auto_fracture_from_contact_forces(world, 1.0, ids, SEEDS);
+        if (broken > 0)
+            printf("frame %u: %u broken, %u grains\n", f, broken,
+                   granular_particle_count(world, pile));
+    }
+
+    /* 7. Where the pile ended up: probe the total, then read the positions. */
+    uint32_t total = granular_read_particles(world, pile, NULL, NULL, 0);
+    if (total > MAX_GRAINS) return failed("grain buffer");
+    struct Vec3 pos[MAX_GRAINS];
+    if (granular_read_particles(world, pile, pos, NULL, total) != total)
+        return failed("read_particles");
+    printf("pile: %u grains\n", total);
+
+    world_destroy(world);
+    return 0;
+}"##;
+
+const GR_S6_C1_RUST: &str = r##"// The same sand bed, shell and debris routing from a Rust host: the DEM body,
+// the Voronoi pane and the per-step break counter over C symbols.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Bool {
+    _0: u8,
+}
+
+const BOOL_TRUE: Bool = Bool { _0: 1 };
+const BOOL_FALSE: Bool = Bool { _0: 0 };
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Vec3 {
+    x: f64,
+    y: f64,
+    z: f64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct AabbDesc {
+    mins: Vec3,
+    maxs: Vec3,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct VoxelColliderOptions {
+    mode: u32,
+    dynamic_body: Bool,
+    small_voxel_limit: u32,
+    mesh_voxel_limit: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct ShapeDesc {
+    shape_type: u32,
+    a: f64,
+    b: f64,
+    c: f64,
+    d: f64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct FractureMaterial {
+    youngs_modulus: f64,
+    poisson_ratio: f64,
+    fracture_toughness: f64,
+    surface_energy: f64,
+    density: f64,
+}
+
+struct WorldHandle {
+    _private: [u8; 0],
+}
+struct ColliderBuilderHandle {
+    _private: [u8; 0],
+}
+struct ColliderMemHandle {
+    _private: [u8; 0],
+}
+
+const SEEDS: usize = 64;
+const BED_CELLS: u32 = 32;
+const CUBOID: u32 = 1;              // ShapeType_Cuboid
+
+unsafe extern "C" {
+    fn world_create(gravity: Vec3) -> *mut WorldHandle;
+    fn world_destroy(world: *mut WorldHandle);
+    fn world_step(world: *mut WorldHandle, delta_seconds: f64);
+    fn last_error_message() -> *const core::ffi::c_char;
+
+    fn granular_create(world: *mut WorldHandle, gravity: Vec3, particle_radius: f64,
+                       normal_stiffness: f64, normal_damping: f64, friction: f64,
+                       tangential_damping: f64) -> u32;
+    fn granular_add_particle(world: *mut WorldHandle, id: u32, x: f64, y: f64, z: f64,
+                             vx: f64, vy: f64, vz: f64, mass: f64, radius: f64) -> u32;
+    fn granular_particle_count(world: *const WorldHandle, id: u32) -> u32;
+    fn granular_read_particles(world: *const WorldHandle, id: u32, out_pos: *mut Vec3,
+                               out_vel: *mut Vec3, capacity: u32) -> u32;
+    fn granular_enable_collision(world: *mut WorldHandle, id: u32,
+                                 particle_radius: f64, enabled: Bool) -> Bool;
+
+    fn collider_builder_create_voxel_aabb(aabb: AabbDesc, voxel_size_x: f64,
+                                          voxel_size_y: f64, voxel_size_z: f64,
+                                          options: VoxelColliderOptions)
+        -> *mut ColliderBuilderHandle;
+    fn collider_builder_build(builder: *mut ColliderBuilderHandle) -> *mut ColliderMemHandle;
+    fn world_insert_collider(world: *mut WorldHandle,
+                             memory_handle: *mut ColliderMemHandle) -> u64;
+
+    fn fracture_mesh_body_create_with_voronoi(world: *mut WorldHandle, shape: ShapeDesc,
+                                              translation: Vec3, aabb_min: Vec3,
+                                              aabb_max: Vec3, seeds: *const Vec3,
+                                              seed_count: u32, material: FractureMaterial,
+                                              connect_fragments: Bool,
+                                              edge_shrink: f64) -> u32;
+    fn fracture_mesh_body_link_granular_debris(world: *mut WorldHandle, id: u32, granular_id: u32,
+                                               size_threshold: f64, grain_mass: f64,
+                                               grain_radius: f64) -> Bool;
+    fn fracture_mesh_body_set_trigger(world: *mut WorldHandle, id: u32, mode: u32,
+                                      threshold: f64) -> Bool;
+    fn world_auto_fracture_from_contact_forces(world: *mut WorldHandle, scale: f64,
+                                               out_ids: *mut u32, out_cap: u32) -> u32;
+}
+
+fn last_error() -> String {
+    unsafe {
+        let text = last_error_message();
+        if text.is_null() {
+            return String::from("no message");
+        }
+        core::ffi::CStr::from_ptr(text).to_string_lossy().into_owned()
+    }
+}
+
+fn main() {
+    unsafe {
+        let world = world_create(Vec3 { x: 0.0, y: -9.81, z: 0.0 });
+        if world.is_null() {
+            eprintln!("world: {}", last_error());
+            return;
+        }
+
+        // 1. The pile: one DEM body, grain radius and the four contact parameters.
+        let pile = granular_create(world, Vec3 { x: 0.0, y: -9.81, z: 0.0 },
+                                   0.03, 900.0, 0.6, 0.65, 0.35);
+        if pile == u32::MAX {
+            eprintln!("granular_create: {}", last_error());
+            world_destroy(world);
+            return;
+        }
+
+        // 2. The bed: three layers of 32 by 32 grains, at rest.
+        for ix in 0..BED_CELLS {
+            for iz in 0..BED_CELLS {
+                for iy in 0..3u32 {
+                    let grain = granular_add_particle(
+                        world, pile,
+                        -1.0 + ix as f64 * 0.065,
+                        0.05 + iy as f64 * 0.065,
+                        -1.0 + iz as f64 * 0.065,
+                        0.0, 0.0, 0.0, 0.0005, 0.03,
+                    );
+                    if grain == u32::MAX {
+                        eprintln!("grain: {}", last_error());
+                        world_destroy(world);
+                        return;
+                    }
+                }
+            }
+        }
+
+        // 3. Ground, then the coupling: one proxy ball per grain, built now.
+        let ground = collider_builder_create_voxel_aabb(
+            AabbDesc {
+                mins: Vec3 { x: -4.0, y: -0.5, z: -4.0 },
+                maxs: Vec3 { x: 4.0, y: 0.0, z: 4.0 },
+            },
+            0.5, 0.5, 0.5,
+            VoxelColliderOptions {
+                mode: 0,
+                dynamic_body: BOOL_FALSE,
+                small_voxel_limit: 0,
+                mesh_voxel_limit: 0,
+            },
+        );
+        if ground.is_null() {
+            eprintln!("ground builder: {}", last_error());
+            world_destroy(world);
+            return;
+        }
+        if world_insert_collider(world, collider_builder_build(ground)) == 0 {
+            eprintln!("ground: {}", last_error());
+            world_destroy(world);
+            return;
+        }
+        if granular_enable_collision(world, pile, 0.03, BOOL_TRUE)._0 == 0 {
+            eprintln!("coupling: {}", last_error());
+            world_destroy(world);
+            return;
+        }
+
+        // 4. The shell: a pane of glass, 64 Voronoi cells, FractureMaterial 5 doubles.
+        let mut seeds = [Vec3 { x: 0.0, y: 0.0, z: 0.0 }; SEEDS];
+        for (i, seed) in seeds.iter_mut().enumerate() {
+            let i = i as u32;
+            *seed = Vec3 {
+                x: -0.4 + 0.1 * (i % 8) as f64,
+                y: -0.9 + 0.225 * (i / 8) as f64,
+                z: 0.0,
+            };
+        }
+        let pane = fracture_mesh_body_create_with_voronoi(
+            world,
+            ShapeDesc { shape_type: CUBOID, a: 0.5, b: 1.0, c: 0.02, d: 0.0 },
+            Vec3 { x: 0.0, y: 0.0, z: 1.5 },
+            Vec3 { x: -0.5, y: -1.0, z: -0.02 },
+            Vec3 { x: 0.5, y: 1.0, z: 0.02 },
+            seeds.as_ptr(),
+            SEEDS as u32,
+            FractureMaterial {
+                youngs_modulus: 50e9,
+                poisson_ratio: 0.25,
+                fracture_toughness: 1.2e6,
+                surface_energy: 120.0,
+                density: 2500.0,
+            },
+            BOOL_TRUE,
+            0.0,
+        );
+        if pane == u32::MAX {
+            eprintln!("pane: {}", last_error());
+            world_destroy(world);
+            return;
+        }
+
+        // 5. The routing: small pieces become grains, the rest stay rigid fragments.
+        if fracture_mesh_body_link_granular_debris(world, pane, pile, 0.12, 0.0005, 0.03)._0 == 0 {
+            eprintln!("debris link: {}", last_error());
+            world_destroy(world);
+            return;
+        }
+        if fracture_mesh_body_set_trigger(world, pane, 1, 1.0e6)._0 == 0 {
+            eprintln!("trigger: {}", last_error());
+            world_destroy(world);
+            return;
+        }
+
+        // 6. Every frame: one step, then that step's break counter.
+        let mut ids = [0u32; SEEDS];
+        for f in 0..240 {
+            world_step(world, 1.0 / 60.0);
+            let broken = world_auto_fracture_from_contact_forces(
+                world, 1.0, ids.as_mut_ptr(), SEEDS as u32);
+            if broken > 0 {
+                println!("frame {}: {} broken, {} grains",
+                         f, broken, granular_particle_count(world, pile));
+            }
+        }
+
+        // 7. Where the pile ended up: probe the total, then read the positions.
+        let total = granular_read_particles(world, pile, core::ptr::null_mut(),
+                                            core::ptr::null_mut(), 0);
+        let mut pos = vec![Vec3 { x: 0.0, y: 0.0, z: 0.0 }; total as usize];
+        if granular_read_particles(world, pile, pos.as_mut_ptr(), core::ptr::null_mut(),
+                                   total) != total
+        {
+            eprintln!("read_particles: {}", last_error());
+            world_destroy(world);
+            return;
+        }
+        println!("pile: {} grains", total);
+
+        world_destroy(world);
+    }
+}
+// build: cargo build --release -p mps-jni
+//        rustc granular.rs --edition 2024 -L target/release -lmps                    (Linux, macOS)
+//        rustc granular.rs --edition 2024 -L target/release -C link-arg=mps.dll.lib  (Windows)"##;
+
 /// Granular (DEM) debris — a sand pile that receives the small pieces of a fracture.
 ///
 /// Prose lives in `i18n/locales/*.ftl` (`gr-*`); the code lives in the constants
@@ -460,10 +815,12 @@ pub fn GranularTutorial() -> Element {
         div { class: "section-divider",
             h2 { class: "section-heading", { t!("gr-s6-title") } }
             p { class: "p-lead", { t!("gr-s6-p1") } }
-            // No C frame: the complete program is the Java JNI surface itself.
+            // The same scene in four hosts: C, Java/JNI, Java/FFM and Rust.
             div { class: "code-lang-group",
+                pre { "data-lang": "c", code { { GR_S6_C1_C } } }
                 pre { "data-lang": "jni", code { { GR_S6_C1 } } }
                 pre { "data-lang": "ffm", code { { GR_S6_C1_FFM } } }
+                pre { "data-lang": "rust", code { { GR_S6_C1_RUST } } }
             }
         }
 

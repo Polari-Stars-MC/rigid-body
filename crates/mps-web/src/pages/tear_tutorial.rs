@@ -364,6 +364,291 @@ public final class TearSheetFfm {
     }
 }"##;
 
+const TR_S6_SCENE_C: &str = r##"/* Complete scene, C surface: a 12 x 10 XPBD sheet torn apart by its own weight.
+   build: cc tear.c -I crates/mps-core/include -L target/release -lmps */
+#include <stdint.h>
+#include <stdio.h>
+
+#include "rigid_body.h"
+
+#define COLS 12
+#define ROWS 10
+#define PARTICLES (COLS * ROWS)
+
+static const double SPACING = 0.25;
+static const double MASS = 0.1;
+static const double TOP_Y = 3.0;
+static const double COMPLIANCE = 2.0e-3;   /* soft edges: they can stretch */
+static const double TEAR_STRAIN = 0.25;    /* break above 25 % stretch */
+
+static int failed(const char *what) {
+    fprintf(stderr, "%s: %s\n", what, last_error_message());
+    return 1;
+}
+
+int main(void) {
+    struct WorldHandle *world = world_create((struct Vec3){ 0.0, -9.81, 0.0 });
+    if (world == NULL) return failed("world");
+
+    /* XPBD with 8 passes and soft edges: those edges are what can stretch. */
+    uint32_t sheet = soft_body_create(world, (struct Vec3){ 0.0, -9.81, 0.0 });
+    if (sheet == UINT32_MAX) return failed("soft_body_create");
+    if (!soft_body_configure_solver(world, sheet, 1, 8, COMPLIANCE)._0)
+        return failed("solver");
+
+    for (uint32_t row = 0; row < ROWS; row++)
+        for (uint32_t col = 0; col < COLS; col++)
+            if (soft_body_add_particle(world, sheet,
+                    col * SPACING, TOP_Y - row * SPACING, 0.0, MASS,
+                    row == 0 ? Bool_TRUE : Bool_FALSE) == UINT32_MAX)   /* top row pinned */
+                return failed("particle");
+
+    /* Structural edges only: the tear has to be the only way the mesh changes. */
+    for (uint32_t row = 0; row < ROWS; row++)
+        for (uint32_t col = 0; col < COLS; col++) {
+            uint32_t i = row * COLS + col;
+            if (col + 1 < COLS &&
+                !soft_body_add_distance_constraint(world, sheet, i, i + 1, COMPLIANCE)._0)
+                return failed("right edge");
+            if (row + 1 < ROWS &&
+                !soft_body_add_distance_constraint(world, sheet, i, i + COLS, COMPLIANCE)._0)
+                return failed("down edge");
+        }
+
+    /* The number is a strain ratio, not a length: 0.25 means 25 % longer than rest. */
+    if (!soft_body_set_tear_strain(world, sheet, TEAR_STRAIN, 1)._0)
+        return failed("tear_strain");
+    if (!soft_body_set_self_collision(world, sheet, 0.1, 0.0)._0)
+        return failed("self_collision");
+    /* Four times world gravity, so the sheet tears inside the frame budget. */
+    if (!soft_body_set_gravity(world, sheet, (struct Vec3){ 0.0, -39.24, 0.0 })._0)
+        return failed("gravity");
+    for (uint32_t col = 0; col < COLS; col++) {
+        uint32_t bottom = (ROWS - 1) * COLS + col;
+        if (!soft_body_apply_particle_impulse(world, sheet, bottom, 0.0, -0.5, 0.0)._0)
+            return failed("impulse");
+    }
+
+    /* The edge count is the tear counter: it only goes down. */
+    uint32_t edges = soft_body_read_edges(world, sheet, NULL, 0);
+    for (uint32_t frame = 0; frame < 180; frame++) {
+        world_step(world, 1.0 / 60.0);
+        if (last_error_code() != ERR_OK) return failed("step");
+        uint32_t now = soft_body_read_edges(world, sheet, NULL, 0);
+        if (now < edges) {
+            printf("frame %u: %u -> %u edges\n", frame, edges, now);
+            edges = now;
+        }
+    }
+
+    uint32_t particles = soft_body_particle_count(world, sheet);   /* still 120 */
+    uint32_t faces = soft_body_read_triangles(world, sheet, NULL, 0);
+    double strain[2 * COLS * ROWS];
+    if (edges > 2 * COLS * ROWS) return failed("strain buffer");
+    uint32_t read = soft_body_read_stress(world, sheet, strain, edges);
+    double worst = 0.0;
+    for (uint32_t e = 0; e < read; e++)
+        if (strain[e] > worst) worst = strain[e];
+    printf("%u particles, %u edges, %u faces, max strain %.3f\n",
+           particles, edges, faces, worst);
+
+    world_destroy(world);
+    return 0;
+}"##;
+
+const TR_S6_SCENE_RUST: &str = r##"// The same tearing sheet from a Rust host: the strain threshold, the four-times
+// gravity pull, and the edge count that only goes down.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Bool {
+    _0: u8,
+}
+
+const BOOL_TRUE: Bool = Bool { _0: 1 };
+const BOOL_FALSE: Bool = Bool { _0: 0 };
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Vec3 {
+    x: f64,
+    y: f64,
+    z: f64,
+}
+
+struct WorldHandle {
+    _private: [u8; 0],
+}
+
+const COLS: u32 = 12;
+const ROWS: u32 = 10;
+const PARTICLES: usize = (COLS * ROWS) as usize;
+const SPACING: f64 = 0.25;
+const MASS: f64 = 0.1;
+const TOP_Y: f64 = 3.0;
+const COMPLIANCE: f64 = 2.0e-3;   // soft edges: they can stretch
+const TEAR_STRAIN: f64 = 0.25;    // break above 25 % stretch
+
+unsafe extern "C" {
+    fn world_create(gravity: Vec3) -> *mut WorldHandle;
+    fn world_destroy(world: *mut WorldHandle);
+    fn world_step(world: *mut WorldHandle, delta_seconds: f64);
+    fn last_error_code() -> u32;
+    fn last_error_message() -> *const core::ffi::c_char;
+
+    fn soft_body_create(world: *mut WorldHandle, gravity: Vec3) -> u32;
+    fn soft_body_configure_solver(world: *mut WorldHandle, id: u32, solver_mode: u32,
+                                  iterations: u32, compliance: f64) -> Bool;
+    fn soft_body_add_particle(world: *mut WorldHandle, id: u32, x: f64, y: f64, z: f64,
+                              mass: f64, pinned: Bool) -> u32;
+    fn soft_body_add_distance_constraint(world: *mut WorldHandle, id: u32, a: u32, b: u32,
+                                         compliance: f64) -> Bool;
+    fn soft_body_set_tear_strain(world: *mut WorldHandle, id: u32, strain_to_break: f64,
+                                 enabled: u8) -> Bool;
+    fn soft_body_set_self_collision(world: *mut WorldHandle, id: u32, radius: f64,
+                                    stiffness: f64) -> Bool;
+    fn soft_body_set_gravity(world: *mut WorldHandle, id: u32, gravity: Vec3) -> Bool;
+    fn soft_body_apply_particle_impulse(world: *mut WorldHandle, id: u32, index: u32,
+                                        fx: f64, fy: f64, fz: f64) -> Bool;
+    fn soft_body_read_edges(world: *const WorldHandle, id: u32, out_edges: *mut u32,
+                            capacity: u32) -> u32;
+    fn soft_body_read_triangles(world: *const WorldHandle, id: u32, out_tris: *mut u32,
+                                capacity: u32) -> u32;
+    fn soft_body_read_stress(world: *const WorldHandle, id: u32, out_strain: *mut f64,
+                             capacity: u32) -> u32;
+    fn soft_body_particle_count(world: *const WorldHandle, id: u32) -> u32;
+}
+
+fn last_error() -> String {
+    unsafe {
+        let text = last_error_message();
+        if text.is_null() {
+            return String::from("no message");
+        }
+        core::ffi::CStr::from_ptr(text).to_string_lossy().into_owned()
+    }
+}
+
+fn main() {
+    unsafe {
+        let world = world_create(Vec3 { x: 0.0, y: -9.81, z: 0.0 });
+        if world.is_null() {
+            eprintln!("world: {}", last_error());
+            return;
+        }
+
+        // XPBD with 8 passes and soft edges: those edges are what can stretch.
+        let sheet = soft_body_create(world, Vec3 { x: 0.0, y: -9.81, z: 0.0 });
+        if sheet == u32::MAX {
+            eprintln!("soft_body_create: {}", last_error());
+            world_destroy(world);
+            return;
+        }
+        if soft_body_configure_solver(world, sheet, 1, 8, COMPLIANCE)._0 == 0 {
+            eprintln!("solver: {}", last_error());
+            world_destroy(world);
+            return;
+        }
+
+        for row in 0..ROWS {
+            for col in 0..COLS {
+                let particle = soft_body_add_particle(
+                    world, sheet,
+                    col as f64 * SPACING, TOP_Y - row as f64 * SPACING, 0.0, MASS,
+                    if row == 0 { BOOL_TRUE } else { BOOL_FALSE },   // whole top row pinned
+                );
+                if particle == u32::MAX {
+                    eprintln!("particle: {}", last_error());
+                    world_destroy(world);
+                    return;
+                }
+            }
+        }
+
+        // Structural edges only: the tear has to be the only way the mesh changes.
+        for row in 0..ROWS {
+            for col in 0..COLS {
+                let i = row * COLS + col;
+                if col + 1 < COLS
+                    && soft_body_add_distance_constraint(world, sheet, i, i + 1,
+                                                         COMPLIANCE)._0 == 0
+                {
+                    eprintln!("right edge: {}", last_error());
+                    world_destroy(world);
+                    return;
+                }
+                if row + 1 < ROWS
+                    && soft_body_add_distance_constraint(world, sheet, i, i + COLS,
+                                                         COMPLIANCE)._0 == 0
+                {
+                    eprintln!("down edge: {}", last_error());
+                    world_destroy(world);
+                    return;
+                }
+            }
+        }
+
+        // The number is a strain ratio, not a length: 0.25 means 25 % longer than rest.
+        if soft_body_set_tear_strain(world, sheet, TEAR_STRAIN, 1)._0 == 0 {
+            eprintln!("tear_strain: {}", last_error());
+            world_destroy(world);
+            return;
+        }
+        if soft_body_set_self_collision(world, sheet, 0.1, 0.0)._0 == 0 {
+            eprintln!("self_collision: {}", last_error());
+            world_destroy(world);
+            return;
+        }
+        // Four times world gravity, so the sheet tears inside the frame budget.
+        if soft_body_set_gravity(world, sheet, Vec3 { x: 0.0, y: -39.24, z: 0.0 })._0 == 0 {
+            eprintln!("gravity: {}", last_error());
+            world_destroy(world);
+            return;
+        }
+        for col in 0..COLS {
+            let bottom = (ROWS - 1) * COLS + col;
+            if soft_body_apply_particle_impulse(world, sheet, bottom, 0.0, -0.5, 0.0)._0 == 0 {
+                eprintln!("impulse: {}", last_error());
+                world_destroy(world);
+                return;
+            }
+        }
+
+        // The edge count is the tear counter: it only goes down.
+        let mut edges = soft_body_read_edges(world, sheet, core::ptr::null_mut(), 0);
+        for frame in 0..180 {
+            world_step(world, 1.0 / 60.0);
+            if last_error_code() != 0 {
+                eprintln!("step {}: {}", frame, last_error());
+                world_destroy(world);
+                return;
+            }
+            let now = soft_body_read_edges(world, sheet, core::ptr::null_mut(), 0);
+            if now < edges {
+                println!("frame {}: {} -> {} edges", frame, edges, now);
+                edges = now;
+            }
+        }
+
+        let particles = soft_body_particle_count(world, sheet);   // still 120
+        let faces = soft_body_read_triangles(world, sheet, core::ptr::null_mut(), 0);
+        let mut strain = vec![0.0f64; edges as usize];
+        let read = soft_body_read_stress(world, sheet, strain.as_mut_ptr(), edges);
+        let mut worst = 0.0f64;
+        for value in strain.iter().take(read as usize) {
+            if *value > worst {
+                worst = *value;
+            }
+        }
+        println!("{} particles, {} edges, {} faces, max strain {:.3}",
+                 particles, edges, faces, worst);
+
+        world_destroy(world);
+    }
+}
+// build: cargo build --release -p mps-jni
+//        rustc tear.rs --edition 2024 -L target/release -lmps                    (Linux, macOS)
+//        rustc tear.rs --edition 2024 -L target/release -C link-arg=mps.dll.lib  (Windows)"##;
+
 /// Tearing tutorial — a strain threshold, the break at the top of a step, and
 /// the topology that survives it.
 ///
@@ -527,10 +812,12 @@ pub fn TearTutorial() -> Element {
             div { class: "section-divider",
                 h2 { class: "section-heading", { t!("tr-s6-title") } }
                 p { class: "p-lead", { t!("tr-s6-p1") } }
-                // No C frame: the complete program is the Java JNI surface itself.
+                // The same scene in four hosts: C, Java/JNI, Java/FFM and Rust.
                 div { class: "code-lang-group",
+                    pre { "data-lang": "c", code { { TR_S6_SCENE_C } } }
                     pre { "data-lang": "jni", code { { TR_S6_SCENE } } }
                     pre { "data-lang": "ffm", code { { TR_S6_SCENE_FFM } } }
+                    pre { "data-lang": "rust", code { { TR_S6_SCENE_RUST } } }
                 }
                 p { class: "p-muted", { t!("tr-s6-p2") } }
                 p { class: "p-muted", { t!("tr-s6-p3") } }

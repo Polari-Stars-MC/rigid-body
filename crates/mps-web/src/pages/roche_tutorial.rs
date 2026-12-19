@@ -336,6 +336,151 @@ public final class RocheFfm {
     }
 }"##;
 
+const RO_MAIN_RUST: &str = r##"// roche_handoff.rs - both halves in one process. Rust includes neither header,
+// so there is no typedef collision: one struct Vec3 and one one-byte Bool are
+// the whole shared vocabulary, and the host declares both libraries' entries.
+//
+// Build: cargo build --release -p mps-jni
+//        rustc roche_handoff.rs --edition 2024 -L target/release -lmps
+
+#[derive(Clone, Copy)]
+#[repr(C)]
+struct Vec3 {
+    x: f64,
+    y: f64,
+    z: f64,
+}
+
+// rigid_body.h and cosmos.h both typedef struct Bool as one uint8_t; in Rust
+// the host declares it once and both libraries see the same layout.
+#[derive(Clone, Copy)]
+#[repr(C)]
+struct Bool(u8);
+
+// struct RocheLimitReport: two doubles, then two one-byte Bools; repr(C)
+// keeps the six bytes of tail padding the C layout has.
+#[repr(C)]
+struct RocheLimitReport {
+    fluid_roche_limit: f64,
+    rigid_roche_limit: f64,
+    inside_fluid_limit: Bool,
+    inside_rigid_limit: Bool,
+}
+
+#[repr(C)]
+struct CosmosWorld {
+    _opaque: [u8; 0],
+}
+
+#[repr(C)]
+struct CosmosRigidBodyBuilder {
+    _opaque: [u8; 0],
+}
+
+#[repr(C)]
+struct WorldHandle {
+    _opaque: [u8; 0],
+}
+
+unsafe extern "C" {
+    // cosmos.h: the approach orbit and the report.
+    fn cosmos_world_create(dt: f64, solver_iterations: u32, ccd_substeps: u32,
+                           orbit_integration: u32, verlet_substeps: u32,
+                           n_body_softening_sq: f64) -> *mut CosmosWorld;
+    fn cosmos_world_set_central_body(world: *mut CosmosWorld, id: i32) -> u8;
+    fn cosmos_world_add_celestial(world: *mut CosmosWorld, celestial_id: i32,
+                                  max_sh_degree: u32) -> i32;
+    fn cosmos_satellite_builder(mass: f64, px: f64, py: f64, pz: f64,
+                                vx: f64, vy: f64, vz: f64,
+                                radius: f64) -> *mut CosmosRigidBodyBuilder;
+    fn cosmos_world_insert_body(world: *mut CosmosWorld,
+                                builder: *mut CosmosRigidBodyBuilder) -> u64;
+    fn cosmos_roche_limit_for(world: *const CosmosWorld, body: u64,
+                              secondary_density: f64,
+                              out: *mut RocheLimitReport) -> u32;
+    fn cosmos_world_step(world: *mut CosmosWorld, dt: f64) -> i32;
+    fn cosmos_body_translation_out(world: *const CosmosWorld, body: u64, out: *mut Vec3) -> i32;
+    fn cosmos_world_destroy(world: *mut CosmosWorld);
+
+    // rigid_body.h: the core half, a granular cloud of one grain.
+    fn world_create(gravity: Vec3) -> *mut WorldHandle;
+    fn granular_create(world: *mut WorldHandle, gravity: Vec3, particle_radius: f64,
+                       normal_stiffness: f64, normal_damping: f64, friction: f64,
+                       tangential_damping: f64) -> u32;
+    fn granular_add_particle(world: *mut WorldHandle, id: u32, x: f64, y: f64, z: f64,
+                             vx: f64, vy: f64, vz: f64, mass: f64, radius: f64) -> u32;
+    fn granular_particle_count(world: *const WorldHandle, id: u32) -> u32;
+    fn world_destroy(world: *mut WorldHandle);
+}
+
+fn main() {
+    unsafe {
+        // The cosmos half: Mars at the origin, a comet on an eccentric orbit.
+        let space = cosmos_world_create(1.0, 8, 0, 2, 1, 0.0);
+        if space.is_null() {
+            panic!("cosmos_world_create");
+        }
+        if cosmos_world_set_central_body(space, 5) == 0 {        // 5 is Mars
+            panic!("central body");
+        }
+        if cosmos_world_add_celestial(space, 5, 0) < 0 {
+            panic!("celestial");
+        }
+
+        let comet = cosmos_world_insert_body(space, cosmos_satellite_builder(
+            1.6755e13, 2.0e7, 0.0, 0.0, 0.0, 1270.0, 0.0, 2000.0));
+        if comet == 0 {
+            panic!("comet");
+        }
+
+        let mut report = RocheLimitReport {
+            fluid_roche_limit: 0.0,
+            rigid_roche_limit: 0.0,
+            inside_fluid_limit: Bool(0),
+            inside_rigid_limit: Bool(0),
+        };
+        loop {
+            if cosmos_roche_limit_for(space, comet, 500.0, &mut report) != 0 {
+                panic!("cosmos_roche_limit_for");
+            }
+            if report.inside_fluid_limit.0 != 0 {
+                break;                                          // the crossing frame
+            }
+            if cosmos_world_step(space, 1.0) < 0 {
+                panic!("step");
+            }
+        }
+
+        let mut p = Vec3 { x: 0.0, y: 0.0, z: 0.0 };
+        if cosmos_body_translation_out(space, comet, &mut p) != 1 {
+            panic!("translation");
+        }
+        println!("crossed at {:.4e} m: fluid {:.4e} m, rigid {:.4e} m, inside rigid {}",
+                 (p.x * p.x + p.y * p.y + p.z * p.z).sqrt(),
+                 report.fluid_roche_limit, report.rigid_roche_limit,
+                 report.inside_rigid_limit.0);
+        cosmos_world_destroy(space);
+
+        // The core half: the same numbers, a second world, no shared pointer.
+        let gravity = Vec3 { x: -0.1583, y: 0.0, z: 0.0 };
+        let world = world_create(gravity);
+        if world.is_null() {
+            panic!("world_create");
+        }
+        let cloud = granular_create(world, gravity, 120.0, 1.0e9, 2.0e6, 0.6, 0.3);
+        if cloud == u32::MAX {
+            panic!("granular_create");
+        }
+        // One grain carries the tidal stretch; the section-4 loop spawns 2109.
+        if granular_add_particle(world, cloud, -2000.0, 0.0, 0.0,
+                                 -0.1386, 0.0, 0.0, 7.945e9, 120.0) == u32::MAX {
+            panic!("granular_add_particle");
+        }
+        println!("{} grains after the hand-off", granular_particle_count(world, cloud));
+        world_destroy(world);
+    }
+}"##;
+
 /// Tidal disruption at the Roche limit — the formula's two limits, the close
 /// approach in cosmos, and the hand-off of the break-up to a granular comet in
 /// core.
@@ -472,6 +617,7 @@ pub fn RocheTutorial() -> Element {
                 pre { "data-lang": "c", code { { RO_MAIN_C } } }
                 pre { "data-lang": "jni", code { { RO_MAIN_JNI } } }
                 pre { "data-lang": "ffm", code { { RO_MAIN_FFM } } }
+                pre { "data-lang": "rust", code { { RO_MAIN_RUST } } }
             }
 
             div { class: "callout-note",
