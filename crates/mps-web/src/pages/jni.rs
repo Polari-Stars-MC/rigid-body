@@ -2,32 +2,29 @@ use dioxus::prelude::*;
 use dioxus_i18n::t;
 
 use crate::metrics::{
-
-
     CORE_FFI_COUNT, FFI_COLLIDER, FFI_QUERY, FFI_RIGID_BODY, FFI_WORLD, JNI_METHOD_COUNT, VERSION,
 };
 
-const JNI_CODE_1: &str = r##"// mps-jni/src/rapier/lifecycle/world.rs
+const JNI_CODE_1: &str = r##"// ⟦mps-jni/src/rapier/lifecycle/world.rs|mps-jni/src/rapier/lifecycle/world.rs⟧
 jni!(long worldCreate(double gravityX, double gravityY, double gravityZ) {
     to_jlong(wo::world_create(v3(gravityX, gravityY, gravityZ)))
 });
 
-// jni_e_c! declares env / class explicitly for entries that need them
+// ⟦jni_e_c! 为需要它们的入口显式声明 env / class|jni_e_c! declares env / class explicitly for entries that need them⟧
 jni_e_c!(int cosmosWorldLoad(env _env, class _class, long world, byte_array path) {
-    // ...
+    // ⟦...|...⟧
 });"##;
-const JNI_CODE_2: &str = r##"// RigidBodyHandle -> jlong: mps-core packs the generation high and the index low;
-// the cosmos world packs the index high and the generation low. Both add 1 so the
-// first handle (0, 0) never collides with the Java-side failure sentinel 0.
-long builder = rigidBodyBuilderCreate(0);   // 0 = dynamic
+const JNI_CODE_2: &str = r##"// ⟦RigidBodyHandle -> jlong：mps-core 将 generation 放在高位、index 放在低位；|RigidBodyHandle -> jlong: mps-core packs the generation high and the index low;⟧
+// ⟦cosmos 世界则将 index 放在高位、generation 放在低位。两者都加 1，以便|the cosmos world packs the index high and the generation low. Both add 1 so the⟧
+// ⟦第一个 handle (0, 0) 永远不会与 Java 侧的失败哨兵 0 冲突。|first handle (0, 0) never collides with the Java-side failure sentinel 0.⟧
+long builder = rigidBodyBuilderCreate(0);   // ⟦0 = 动态|0 = dynamic⟧
 long body    = worldInsertRigidBody(world, rigidBodyBuilderBuild(builder));"##;
-const JNI_CODE_3: &str = r##"// worldGetArenaDirectByteBuffer wraps the native Arena with NewDirectByteBuffer
-// into a java.nio.ByteBuffer, so Java-side reads and writes take zero JNI round trips
+const JNI_CODE_3: &str = r##"// ⟦worldGetArenaDirectByteBuffer 用 NewDirectByteBuffer 包装原生 Arena|worldGetArenaDirectByteBuffer wraps the native Arena with NewDirectByteBuffer⟧
+// ⟦成为 java.nio.ByteBuffer，因此 Java 侧读写无需 JNI 往返|into a java.nio.ByteBuffer, so Java-side reads and writes take zero JNI round trips⟧
 ByteBuffer buf = MPSNative.worldGetArenaDirectByteBuffer(world);
 DoubleBuffer db = buf.asDoubleBuffer();
 db.position(OFFSET_BODY_0_LINVEL);
 db.put(linvelX); db.put(linvelY); db.put(linvelZ);"##;
-
 
 /// Java JNI Bindings — the `org.polaris2023.mps.MPSNative` surface exported by
 /// `mps-jni` via `jni!` / `jni_e_c!` macros.
@@ -51,7 +48,7 @@ pub fn Jni() -> Element {
             p { class: "p-muted", { t!("jni-codegen-body") } }
             div { class: "code-block",
                 pre { code {
-                    { JNI_CODE_1 }
+                    { crate::code_loc::loc(JNI_CODE_1) }
                 } }
             }
             p { class: "p-note", { t!("jni-codegen-note") } }
@@ -156,7 +153,7 @@ pub fn Jni() -> Element {
             p { class: "p-lead", { t!("jni-handle-lead") } }
             div { class: "code-block",
                 pre { code {
-                    { JNI_CODE_2 }
+                    { crate::code_loc::loc(JNI_CODE_2) }
                 } }
             }
             p { class: "p-note", { t!("jni-handle-note") } }
@@ -168,7 +165,7 @@ pub fn Jni() -> Element {
             p { class: "p-lead", { t!("jni-arena-lead") } }
             div { class: "code-block",
                 pre { code {
-                    { JNI_CODE_3 }
+                    { crate::code_loc::loc(JNI_CODE_3) }
                 } }
             }
             p { class: "p-muted", { t!("jni-arena-body") } }

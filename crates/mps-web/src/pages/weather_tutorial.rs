@@ -9,16 +9,16 @@ use dioxus_i18n::t;
 
 const WX_ADD: &str = r##"long world = worldCreate(0, -9.81, 0);
 
-// The ground: one fixed slab so the town props have something to land on
-long ground = worldInsertRigidBody(world, rigidBodyBuilderBuild(rigidBodyBuilderCreate(1))); // BodyStatus_Fixed
+// ⟦地面：一块固定平板，让城镇道具可以落在上面|The ground: one fixed slab so the town props have something to land on⟧
+long ground = worldInsertRigidBody(world, rigidBodyBuilderBuild(rigidBodyBuilderCreate(1))); // ⟦BodyStatus_Fixed|BodyStatus_Fixed⟧
 worldInsertColliderWithParent(world,
         colliderBuilderBuild(colliderBuilderCreateObb(0, -0.5, 0, 200, 0.5, 200, 0, 0, 0, 1)),
         ground);
 
-// A plaza of 24 dynamic crates: six columns by four rows, each 1 x 1.2 x 1 m
+// ⟦一个由 24 个动态箱子组成的广场：六列四行，每个 1 x 1.2 x 1 m|A plaza of 24 dynamic crates: six columns by four rows, each 1 x 1.2 x 1 m⟧
 long[] crates = new long[24];
 for (int i = 0; i < 24; i++) {
-    long builder = rigidBodyBuilderCreate(0);                    // BodyStatus_Dynamic
+    long builder = rigidBodyBuilderCreate(0);                    // ⟦BodyStatus_Dynamic|BodyStatus_Dynamic⟧
     rigidBodyBuilderSetTranslation(builder,
             -60.0 + (i % 6) * 24.0, 0.6, -40.0 + (i / 6) * 20.0);
     long body = worldInsertRigidBody(world, rigidBodyBuilderBuild(builder));
@@ -28,64 +28,64 @@ for (int i = 0; i < 24; i++) {
     crates[i] = body;
 }
 
-// Three sources, three ids: each registration writes one per-world u32 slot
+// ⟦三个源，三个 id：每次注册写入一个每世界唯一的 u32 槽位|Three sources, three ids: each registration writes one per-world u32 slot⟧
 MemorySegment outId = arena.allocate(4);
 
-// 1) Typhoon 30 km east: 45 m/s at a 30 km radius of maximum wind, drifting west-southwest
+// ⟦1) 台风位于东侧 30 km：最大风速半径 30 km 处 45 m/s，向西南偏西移动|1) Typhoon 30 km east: 45 m/s at a 30 km radius of maximum wind, drifting west-southwest⟧
 if (disasterAddTyphoon(world,
-        30_000, 0, 0,        // centre: 30 km east of the plaza, at sea level
-        45.0, 30_000.0,      // maxWind (m/s), radiusMaxWind (m)
-        -8.0, 0, -3.0,       // translation (m/s)
-        1.0,                 // spin: +1 counter-clockwise, the northern hemisphere
-        0, 0, 0,             // inflow / heightExponent / refHeight: 0 selects 0.15 / 0.11 / 10 m
+        30_000, 0, 0,        // ⟦中心：广场东侧 30 km，海平面高度|centre: 30 km east of the plaza, at sea level⟧
+        45.0, 30_000.0,      // ⟦maxWind (m/s)、radiusMaxWind (m)|maxWind (m/s), radiusMaxWind (m)⟧
+        -8.0, 0, -3.0,       // ⟦translation (m/s)|translation (m/s)⟧
+        1.0,                 // ⟦spin：+1 为逆时针，北半球|spin: +1 counter-clockwise, the northern hemisphere⟧
+        0, 0, 0,             // ⟦inflow / heightExponent / refHeight：0 选择 0.15 / 0.11 / 10 m|inflow / heightExponent / refHeight: 0 selects 0.15 / 0.11 / 10 m⟧
         outId.address()) != 0)
     throw new IllegalStateException("typhoon: " + abiLastErrorCode());
 long typhoonId = outId.get(ValueLayout.JAVA_INT, 0);
 
-// 2) Tornado downtown: 80 m/s at the 60 m core edge, a 1.5 km funnel moving east
+// ⟦2) 市中心龙卷风：60 m 核心边缘处 80 m/s，1.5 km 漏斗向东移动|2) Tornado downtown: 80 m/s at the 60 m core edge, a 1.5 km funnel moving east⟧
 if (disasterAddTornado(world,
-        0, 0, 0,             // base: the plaza itself, the axis is vertical through it
-        80.0, 60.0,          // maxWind (m/s), coreRadius (m)
-        1_500.0,             // topHeight (m): the wind fades linearly to zero at 3 km
-        4.0, 0, 0,           // translation (m/s)
-        1.0, 0.35,           // spin: +1, updraft: 35 % of maxWind
+        0, 0, 0,             // ⟦base：广场自身，轴线垂直穿过它|base: the plaza itself, the axis is vertical through it⟧
+        80.0, 60.0,          // ⟦maxWind (m/s)、coreRadius (m)|maxWind (m/s), coreRadius (m)⟧
+        1_500.0,             // ⟦topHeight (m)：风在 3 km 处线性衰减为零|topHeight (m): the wind fades linearly to zero at 3 km⟧
+        4.0, 0, 0,           // ⟦translation (m/s)|translation (m/s)⟧
+        1.0, 0.35,           // ⟦spin：+1，updraft：maxWind 的 35 %|spin: +1, updraft: 35 % of maxWind⟧
         outId.address()) != 0)
     throw new IllegalStateException("tornado: " + abiLastErrorCode());
 long tornadoId = outId.get(ValueLayout.JAVA_INT, 0);
 
-// 3) Hail over the plaza: a 150 m disc, 400 expected impacts per m2 per second, 1 cm stones
+// ⟦3) 广场上空的冰雹：150 m 圆盘，每 m2 每秒期望 400 次撞击，1 cm 冰粒|3) Hail over the plaza: a 150 m disc, 400 expected impacts per m2 per second, 1 cm stones⟧
 if (disasterAddHail(world,
-        0, 0, 0,             // disc centre, on the plaza
-        150.0,               // radius (m)
-        400.0,               // intensity: expected impacts per m2 of reference area per second
-        0.01,                // hail radius (m)
+        0, 0, 0,             // ⟦圆盘中心，位于广场上|disc centre, on the plaza⟧
+        150.0,               // ⟦半径（m）|radius (m)⟧
+        400.0,               // ⟦intensity：参考区域每 m2 每秒的期望撞击次数|intensity: expected impacts per m2 of reference area per second⟧
+        0.01,                // ⟦冰雹半径（m）|hail radius (m)⟧
         outId.address()) != 0)
     throw new IllegalStateException("hail: " + abiLastErrorCode());
 long hailId = outId.get(ValueLayout.JAVA_INT, 0);"##;
 
-const WX_STEP: &str = r##"MemorySegment outBodies  = arena.allocate(4);    // u32 out
-MemorySegment outImpacts = arena.allocate(4);    // u32 out
-MemorySegment pose       = arena.allocate(24);   // Vec3 = 3 x f64
+const WX_STEP: &str = r##"MemorySegment outBodies  = arena.allocate(4);    // ⟦u32 输出|u32 out⟧
+MemorySegment outImpacts = arena.allocate(4);    // ⟦u32 输出|u32 out⟧
+MemorySegment pose       = arena.allocate(24);   // ⟦Vec3 = 3 x f64|Vec3 = 3 x f64⟧
 MemorySegment vel        = arena.allocate(24);
 double dt = 1.0 / 60.0;
 
 for (int f = 0; f < 600; f++) {
-    if (disasterAdvance(world, dt) != 0)                 // storm centres move, hail RNG ticks
+    if (disasterAdvance(world, dt) != 0)                 // ⟦风暴中心移动，冰雹 RNG 推进|storm centres move, hail RNG ticks⟧
         throw new IllegalStateException("advance: " + abiLastErrorCode());
 
     if (disasterApplyForces(world,
-            1.225,   // air density (kg/m3); 0 also means the ISA 1.225 default
-            1.0,     // drag coefficient
-            2.5,     // reference area (m2), one value for every body
+            1.225,   // ⟦空气密度（kg/m3）；0 也表示 ISA 的 1.225 默认值|air density (kg/m3); 0 also means the ISA 1.225 default⟧
+            1.0,     // ⟦阻力系数|drag coefficient⟧
+            2.5,     // ⟦参考面积（m2），所有刚体共用一个值|reference area (m2), one value for every body⟧
             dt,
-            1,       // wakeUp: 1 also feeds sleeping bodies
+            1,       // ⟦wakeUp：1 也会作用于休眠刚体|wakeUp: 1 also feeds sleeping bodies⟧
             outBodies.address(), outImpacts.address()) != 0)
         throw new IllegalStateException("apply: " + abiLastErrorCode());
 
     worldStep(world, dt);
 
-    int windBodies = outBodies.get(ValueLayout.JAVA_INT, 0);   // bodies that received wind force
-    int impacts    = outImpacts.get(ValueLayout.JAVA_INT, 0);  // hail impulses in this call
+    int windBodies = outBodies.get(ValueLayout.JAVA_INT, 0);   // ⟦受到风力的刚体数量|bodies that received wind force⟧
+    int impacts    = outImpacts.get(ValueLayout.JAVA_INT, 0);  // ⟦本次调用中的冰雹冲量次数|hail impulses in this call⟧
 
     if (f % 60 == 0) {
         rigidBodyGetTranslationOut(world, crates[0], pose.address());
@@ -97,10 +97,10 @@ for (int f = 0; f < 600; f++) {
     }
 }"##;
 
-const WX_SAMPLE: &str = r##"MemorySegment wind = arena.allocate(24);   // out: 3 x f64 (m/s)
-MemorySegment drop = arena.allocate(8);    // out: f64 (Pa)
+const WX_SAMPLE: &str = r##"MemorySegment wind = arena.allocate(24);   // ⟦输出：3 x f64（m/s）|out: 3 x f64 (m/s)⟧
+MemorySegment drop = arena.allocate(8);    // ⟦输出：f64（Pa）|out: f64 (Pa)⟧
 
-// Both vortices add up here: two blocks east of the plaza, 10 m up
+// ⟦两个涡旋在此叠加：广场东侧两个街区，高度 10 m|Both vortices add up here: two blocks east of the plaza, 10 m up⟧
 if (disasterSampleWind(world, 120, 10, 0, wind.address()) != 0)
     throw new IllegalStateException("wind: " + abiLastErrorCode());
 System.out.printf("wind %.2f %.2f %.2f m/s%n",
@@ -108,24 +108,24 @@ System.out.printf("wind %.2f %.2f %.2f m/s%n",
         wind.get(ValueLayout.JAVA_DOUBLE, 8),
         wind.get(ValueLayout.JAVA_DOUBLE, 16));
 
-// The summed cyclostrophic core deficit at the same point, in Pa
+// ⟦同一位置处叠加的旋衡核心压差，单位 Pa|The summed cyclostrophic core deficit at the same point, in Pa⟧
 if (disasterSamplePressureDrop(world, 120, 10, 0, 1.225, drop.address()) != 0)
     throw new IllegalStateException("pressure: " + abiLastErrorCode());
 System.out.printf("pressure deficit %.1f Pa%n", drop.get(ValueLayout.JAVA_DOUBLE, 0));"##;
 
-const WX_ALL: &str = r##"// Weather sandbox: one town scene, three disaster sources, 600 steps of 1/60 s.
+const WX_ALL: &str = r##"// ⟦天气沙盒：一个城镇场景、三个灾害源、600 步、每步 1/60 s。|Weather sandbox: one town scene, three disaster sources, 600 steps of 1/60 s.⟧
 public static void main(String[] args) {
-    System.load(args[0]);                                  // libmps.so / mps.dll / libmps.dylib
+    System.load(args[0]);                                  // ⟦libmps.so / mps.dll / libmps.dylib|libmps.so / mps.dll / libmps.dylib⟧
 
     long world = worldCreate(0, -9.81, 0);
 
-    // Ground slab, 400 x 400 m, top face at y = 0
+    // ⟦地面平板，400 x 400 m，顶面位于 y = 0|Ground slab, 400 x 400 m, top face at y = 0⟧
     long ground = worldInsertRigidBody(world, rigidBodyBuilderBuild(rigidBodyBuilderCreate(1)));
     worldInsertColliderWithParent(world,
             colliderBuilderBuild(colliderBuilderCreateObb(0, -0.5, 0, 200, 0.5, 200, 0, 0, 0, 1)),
             ground);
 
-    // 24 dynamic crates on the plaza
+    // ⟦广场上的 24 个动态箱子|24 dynamic crates on the plaza⟧
     long[] crates = new long[24];
     for (int i = 0; i < 24; i++) {
         long builder = rigidBodyBuilderCreate(0);
@@ -147,24 +147,24 @@ public static void main(String[] args) {
         MemorySegment wind       = arena.allocate(24);
         MemorySegment drop       = arena.allocate(8);
 
-        // 1) Typhoon 30 km east, drifting west-southwest; 0 0 0 takes the model defaults
+        // ⟦1) 台风位于东侧 30 km，向西南偏西移动；0 0 0 采用模型默认值|1) Typhoon 30 km east, drifting west-southwest; 0 0 0 takes the model defaults⟧
         if (disasterAddTyphoon(world, 30_000, 0, 0, 45.0, 30_000.0,
                 -8.0, 0, -3.0, 1.0, 0, 0, 0, outId.address()) != 0)
             throw new IllegalStateException("typhoon: " + abiLastErrorCode());
         long typhoonId = outId.get(ValueLayout.JAVA_INT, 0);
 
-        // 2) Tornado downtown, 80 m/s at the 60 m core edge, 1.5 km funnel moving east
+        // ⟦2) 市中心龙卷风，60 m 核心边缘处 80 m/s，1.5 km 漏斗向东移动|2) Tornado downtown, 80 m/s at the 60 m core edge, 1.5 km funnel moving east⟧
         if (disasterAddTornado(world, 0, 0, 0, 80.0, 60.0, 1_500.0,
                 4.0, 0, 0, 1.0, 0.35, outId.address()) != 0)
             throw new IllegalStateException("tornado: " + abiLastErrorCode());
         long tornadoId = outId.get(ValueLayout.JAVA_INT, 0);
 
-        // 3) Hail over the plaza: 150 m disc, 400 expected impacts per m2 per second, 1 cm stones
+        // ⟦3) 广场上空的冰雹：150 m 圆盘，每 m2 每秒期望 400 次撞击，1 cm 冰粒|3) Hail over the plaza: 150 m disc, 400 expected impacts per m2 per second, 1 cm stones⟧
         if (disasterAddHail(world, 0, 0, 0, 150.0, 400.0, 0.01, outId.address()) != 0)
             throw new IllegalStateException("hail: " + abiLastErrorCode());
         long hailId = outId.get(ValueLayout.JAVA_INT, 0);
 
-        // The field before any step: both vortices summed, at 10 m above the ground
+        // ⟦任何步骤之前的场：两个涡旋叠加，位于地面上方 10 m|The field before any step: both vortices summed, at 10 m above the ground⟧
         if (disasterSampleWind(world, 120, 10, 0, wind.address()) != 0)
             throw new IllegalStateException("wind: " + abiLastErrorCode());
         System.out.printf("wind %.2f %.2f %.2f m/s%n",
@@ -193,7 +193,7 @@ public static void main(String[] args) {
             }
         }
 
-        // Tear down in reverse order; disasterRemove reports a stale id with ERR_NOT_FOUND
+        // ⟦按逆序拆卸；disasterRemove 对过期 id 报告 ERR_NOT_FOUND|Tear down in reverse order; disasterRemove reports a stale id with ERR_NOT_FOUND⟧
         if (disasterRemove(world, hailId) != 0) throw new IllegalStateException("hail id");
         if (disasterRemove(world, tornadoId) != 0) throw new IllegalStateException("tornado id");
         if (disasterRemove(world, typhoonId) != 0) throw new IllegalStateException("typhoon id");
@@ -202,8 +202,8 @@ public static void main(String[] args) {
     }
 }"##;
 
-const WX_ALL_C: &str = r##"/* weather.c -- one town under three sources: a typhoon, a tornado and hail.
-   Build: cc weather.c -I crates/mps-core/include -L target/release -lmps -lm */
+const WX_ALL_C: &str = r##"/* ⟦weather.c —— 一个城镇在三个源之下：台风、龙卷风和冰雹。|weather.c -- one town under three sources: a typhoon, a tornado and hail.⟧
+   ⟦构建：cc weather.c -I crates/mps-core/include -L target/release -lmps -lm|Build: cc weather.c -I crates/mps-core/include -L target/release -lmps -lm⟧ */
 #include <stdint.h>
 #include <stdio.h>
 
@@ -219,14 +219,14 @@ int main(void) {
 
     if (world == NULL) goto fail;
 
-    /* Ground slab, 400 x 400 m, top face at y = 0. */
+    /* ⟦地面平板，400 x 400 m，顶面位于 y = 0。|Ground slab, 400 x 400 m, top face at y = 0.⟧ */
     RigidBodyHandleRaw ground =
         world_insert_rigid_body(world, rigid_body_builder_build(rigid_body_builder_create(1)));
     struct Obb slab = { { 0.0, -0.5, 0.0 }, { 200.0, 0.5, 200.0 }, { 0.0, 0.0, 0.0, 1.0 } };
     world_insert_collider_with_parent(
         world, collider_builder_build(collider_builder_create_obb(slab)), ground);
 
-    /* 24 dynamic crates on the plaza. */
+    /* ⟦广场上的 24 个动态箱子。|24 dynamic crates on the plaza.⟧ */
     for (int i = 0; i < 24; i++) {
         struct RigidBodyBuilderHandle *builder = rigid_body_builder_create(0);
         rigid_body_builder_set_translation(builder,
@@ -237,24 +237,24 @@ int main(void) {
             world, collider_builder_build(collider_builder_create_obb(box)), crates[i]);
     }
 
-    /* 1) Typhoon 30 km east, 45 m/s at the 30 km radius of maximum wind,
-       drifting west-southwest; 0 0 0 takes the model defaults. */
+    /* ⟦1) 台风位于东侧 30 km，最大风速半径 30 km 处 45 m/s，|1) Typhoon 30 km east, 45 m/s at the 30 km radius of maximum wind,⟧
+       ⟦向西南偏西移动；0 0 0 采用模型默认值。|drifting west-southwest; 0 0 0 takes the model defaults.⟧ */
     if (disaster_add_typhoon(world, (struct Vec3){ 30000.0, 0.0, 0.0 }, 45.0, 30000.0,
                              (struct Vec3){ -8.0, 0.0, -3.0 }, 1.0,
                              0.0, 0.0, 0.0, &typhoon_id) != ERR_OK)
         goto fail;
 
-    /* 2) Tornado downtown: 80 m/s at the 60 m core edge, a 1.5 km funnel. */
+    /* ⟦2) 市中心龙卷风：60 m 核心边缘处 80 m/s，1.5 km 漏斗。|2) Tornado downtown: 80 m/s at the 60 m core edge, a 1.5 km funnel.⟧ */
     if (disaster_add_tornado(world, (struct Vec3){ 0.0, 0.0, 0.0 }, 80.0, 60.0, 1500.0,
                              (struct Vec3){ 4.0, 0.0, 0.0 }, 1.0, 0.35, &tornado_id) != ERR_OK)
         goto fail;
 
-    /* 3) Hail over the plaza: a 150 m disc, 400 impacts per m2 per second, 1 cm stones. */
+    /* ⟦3) 广场上空的冰雹：150 m 圆盘，每 m2 每秒 400 次撞击，1 cm 冰粒。|3) Hail over the plaza: a 150 m disc, 400 impacts per m2 per second, 1 cm stones.⟧ */
     if (disaster_add_hail(world, (struct Vec3){ 0.0, 0.0, 0.0 },
                           150.0, 400.0, 0.01, &hail_id) != ERR_OK)
         goto fail;
 
-    /* The field before any step: both vortices summed, 10 m above the ground. */
+    /* ⟦任何步骤之前的场：两个涡旋叠加，地面上方 10 m。|The field before any step: both vortices summed, 10 m above the ground.⟧ */
     if (disaster_sample_wind(world, (struct Vec3){ 120.0, 10.0, 0.0 }, &wind) != ERR_OK)
         goto fail;
     printf("wind %.2f %.2f %.2f m/s\n", wind.x, wind.y, wind.z);
@@ -274,7 +274,7 @@ int main(void) {
         }
     }
 
-    /* Tear down in reverse order; a stale id answers ERR_NOT_FOUND. */
+    /* ⟦按逆序拆卸；过期 id 返回 ERR_NOT_FOUND。|Tear down in reverse order; a stale id answers ERR_NOT_FOUND.⟧ */
     if (disaster_remove(world, hail_id) != ERR_OK) goto fail;
     if (disaster_remove(world, tornado_id) != ERR_OK) goto fail;
     if (disaster_remove(world, typhoon_id) != ERR_OK) goto fail;
@@ -288,8 +288,8 @@ fail:
     return 1;
 }"##;
 
-const WX_ALL_FFM: &str = r##"// WeatherFfm.java -- the same sandbox through java.lang.foreign: three sources,
-// 600 steps, and every entry by its C symbol name.
+const WX_ALL_FFM: &str = r##"// ⟦WeatherFfm.java —— 通过 java.lang.foreign 的同一沙盒：三个源、|WeatherFfm.java -- the same sandbox through java.lang.foreign: three sources,⟧
+// ⟦600 步，每个入口都使用其 C 符号名。|600 steps, and every entry by its C symbol name.⟧
 package org.polaris2023.mps;
 
 import java.lang.foreign.Arena;
@@ -309,7 +309,7 @@ public final class WeatherFfm {
     private static final MemoryLayout VEC3 = MemoryLayout.structLayout(C_DOUBLE, C_DOUBLE, C_DOUBLE);
     private static final MemoryLayout QUAT = MemoryLayout.structLayout(C_DOUBLE, C_DOUBLE, C_DOUBLE, C_DOUBLE);
     private static final MemoryLayout BOOL = MemoryLayout.structLayout(JAVA_BYTE);
-    // struct Obb { Vec3 center; Vec3 half_extents; Quat rotation; }
+    // ⟦struct Obb { Vec3 center; Vec3 half_extents; Quat rotation; }|struct Obb { Vec3 center; Vec3 half_extents; Quat rotation; }⟧
     private static final MemoryLayout OBB  = MemoryLayout.structLayout(VEC3, VEC3, QUAT);
 
     private static MethodHandle down(SymbolLookup lib, String name, FunctionDescriptor fd) {
@@ -335,27 +335,27 @@ public final class WeatherFfm {
         o.set(C_DOUBLE, 24, hx);
         o.set(C_DOUBLE, 32, hy);
         o.set(C_DOUBLE, 40, hz);
-        o.set(C_DOUBLE, 48, 0.0);   // Quat.i
-        o.set(C_DOUBLE, 56, 0.0);   // Quat.j
-        o.set(C_DOUBLE, 64, 0.0);   // Quat.k
-        o.set(C_DOUBLE, 72, 1.0);   // Quat.w: the identity rotation
+        o.set(C_DOUBLE, 48, 0.0);   // ⟦Quat.i|Quat.i⟧
+        o.set(C_DOUBLE, 56, 0.0);   // ⟦Quat.j|Quat.j⟧
+        o.set(C_DOUBLE, 64, 0.0);   // ⟦Quat.k|Quat.k⟧
+        o.set(C_DOUBLE, 72, 1.0);   // ⟦Quat.w：单位旋转|Quat.w: the identity rotation⟧
         return o;
     }
 
     public static void main(String[] args) throws Throwable {
         try (Arena arena = Arena.ofConfined()) {
-            SymbolLookup probe = SymbolLookup.libraryLookup(Path.of(args[0]), arena);  // mps_ffm
+            SymbolLookup probe = SymbolLookup.libraryLookup(Path.of(args[0]), arena);  // ⟦mps_ffm|mps_ffm⟧
             MethodHandle supports = down(probe, "abi_supports_ffm", FunctionDescriptor.of(BOOL));
             if (((MemorySegment) supports.invokeExact((SegmentAllocator) arena)).get(JAVA_BYTE, 0) == 0)
                 throw new IllegalStateException("cdylib reports no FFM surface");
 
-            SymbolLookup lib = SymbolLookup.libraryLookup(Path.of(args[1]), arena);    // libmps
+            SymbolLookup lib = SymbolLookup.libraryLookup(Path.of(args[1]), arena);    // ⟦libmps|libmps⟧
             MethodHandle worldCreate  = down(lib, "world_create", FunctionDescriptor.of(ADDRESS, VEC3));
             MethodHandle worldStep    = down(lib, "world_step", FunctionDescriptor.ofVoid(ADDRESS, C_DOUBLE));
             MethodHandle worldDestroy = down(lib, "world_destroy", FunctionDescriptor.ofVoid(ADDRESS));
 
             MethodHandle bodyCreate  = down(lib, "rigid_body_builder_create",
-                    FunctionDescriptor.of(ADDRESS, JAVA_INT));                 // uint32_t status
+                    FunctionDescriptor.of(ADDRESS, JAVA_INT));                 // ⟦uint32_t status|uint32_t status⟧
             MethodHandle bodyMove    = down(lib, "rigid_body_builder_set_translation",
                     FunctionDescriptor.ofVoid(ADDRESS, VEC3));
             MethodHandle bodyBuild   = down(lib, "rigid_body_builder_build",
@@ -363,14 +363,14 @@ public final class WeatherFfm {
             MethodHandle bodyInsert  = down(lib, "world_insert_rigid_body",
                     FunctionDescriptor.of(JAVA_LONG, ADDRESS, ADDRESS));
             MethodHandle obbCreate   = down(lib, "collider_builder_create_obb",
-                    FunctionDescriptor.of(ADDRESS, OBB));                      // struct by value in
+                    FunctionDescriptor.of(ADDRESS, OBB));                      // ⟦按值传入的结构体|struct by value in⟧
             MethodHandle colliderBuild = down(lib, "collider_builder_build",
                     FunctionDescriptor.of(ADDRESS, ADDRESS));
             MethodHandle colliderInsert = down(lib, "world_insert_collider_with_parent",
                     FunctionDescriptor.of(JAVA_LONG, ADDRESS, ADDRESS, JAVA_LONG));
 
-            // Every source returns the C error code as one byte, and writes its id
-            // through a u32 out pointer; the Java wrappers turn both into ints.
+            // ⟦每个源以一个字节返回 C 错误码，并写入其 id|Every source returns the C error code as one byte, and writes its id⟧
+            // ⟦到 u32 输出指针；Java 包装层会把两者都转换为 int。|through a u32 out pointer; the Java wrappers turn both into ints.⟧
             MethodHandle typhoon = down(lib, "disaster_add_typhoon",
                     FunctionDescriptor.of(JAVA_BYTE, ADDRESS, VEC3, C_DOUBLE, C_DOUBLE,
                             VEC3, C_DOUBLE, C_DOUBLE, C_DOUBLE, C_DOUBLE, ADDRESS));
@@ -387,7 +387,7 @@ public final class WeatherFfm {
             MethodHandle apply = down(lib, "disaster_apply_forces",
                     FunctionDescriptor.of(JAVA_BYTE, ADDRESS,
                             C_DOUBLE, C_DOUBLE, C_DOUBLE, C_DOUBLE,
-                            BOOL, ADDRESS, ADDRESS));                          // struct Bool by value
+                            BOOL, ADDRESS, ADDRESS));                          // ⟦按值传入的 struct Bool|struct Bool by value⟧
             MethodHandle remove = down(lib, "disaster_remove",
                     FunctionDescriptor.of(JAVA_BYTE, ADDRESS, JAVA_INT));
             MethodHandle readPose = down(lib, "rigid_body_get_translation_out",
@@ -398,17 +398,17 @@ public final class WeatherFfm {
             MemorySegment world = (MemorySegment) worldCreate.invokeExact(vec(arena, 0.0, -9.81, 0.0));
             if (world.address() == 0L) throw new IllegalStateException("world_create refused");
             try {
-                // Ground slab, 400 x 400 m, top face at y = 0.
+                // ⟦地面平板，400 x 400 m，顶面位于 y = 0。|Ground slab, 400 x 400 m, top face at y = 0.⟧
                 long ground = (long) bodyInsert.invokeExact(world,
                         (MemorySegment) bodyBuild.invokeExact(
-                                (MemorySegment) bodyCreate.invokeExact(1)));   // BodyStatus_Fixed
+                                (MemorySegment) bodyCreate.invokeExact(1)));   // ⟦BodyStatus_Fixed|BodyStatus_Fixed⟧
                 colliderInsert.invokeExact(world,
                         (MemorySegment) colliderBuild.invokeExact(
                                 (MemorySegment) obbCreate.invokeExact(
                                         obb(arena, 0, -0.5, 0, 200, 0.5, 200))),
                         ground);
 
-                // 24 dynamic crates on the plaza.
+                // ⟦广场上的 24 个动态箱子。|24 dynamic crates on the plaza.⟧
                 long[] crates = new long[24];
                 for (int i = 0; i < 24; i++) {
                     MemorySegment builder = (MemorySegment) bodyCreate.invokeExact(0);
@@ -430,28 +430,28 @@ public final class WeatherFfm {
                 MemorySegment pose       = arena.allocate(VEC3);
                 MemorySegment vel        = arena.allocate(VEC3);
                 MemorySegment wind       = arena.allocate(VEC3);
-                MemorySegment wake       = arena.allocate(BOOL);   // struct Bool: one byte
+                MemorySegment wake       = arena.allocate(BOOL);   // ⟦struct Bool：一个字节|struct Bool: one byte⟧
                 wake.set(JAVA_BYTE, 0, (byte) 1);
 
-                // 1) Typhoon 30 km east, drifting west-southwest; 0 0 0 takes the defaults.
+                // ⟦1) 台风位于东侧 30 km，向西南偏西移动；0 0 0 采用默认值。|1) Typhoon 30 km east, drifting west-southwest; 0 0 0 takes the defaults.⟧
                 if ((byte) typhoon.invokeExact(world, vec(arena, 30_000, 0, 0), 45.0, 30_000.0,
                         vec(arena, -8.0, 0, -3.0), 1.0, 0.0, 0.0, 0.0, outId) != 0)
                     throw new IllegalStateException("typhoon");
                 int typhoonId = outId.get(JAVA_INT, 0);
 
-                // 2) Tornado downtown, 80 m/s at the 60 m core edge, 1.5 km funnel.
+                // ⟦2) 市中心龙卷风，60 m 核心边缘处 80 m/s，1.5 km 漏斗。|2) Tornado downtown, 80 m/s at the 60 m core edge, 1.5 km funnel.⟧
                 if ((byte) tornado.invokeExact(world, vec(arena, 0, 0, 0), 80.0, 60.0, 1_500.0,
                         vec(arena, 4.0, 0, 0), 1.0, 0.35, outId) != 0)
                     throw new IllegalStateException("tornado");
                 int tornadoId = outId.get(JAVA_INT, 0);
 
-                // 3) Hail over the plaza: 150 m disc, 400 impacts per m2 per second, 1 cm stones.
+                // ⟦3) 广场上空的冰雹：150 m 圆盘，每 m2 每秒 400 次撞击，1 cm 冰粒。|3) Hail over the plaza: 150 m disc, 400 impacts per m2 per second, 1 cm stones.⟧
                 if ((byte) hail.invokeExact(world, vec(arena, 0, 0, 0),
                         150.0, 400.0, 0.01, outId) != 0)
                     throw new IllegalStateException("hail");
                 int hailId = outId.get(JAVA_INT, 0);
 
-                // The field before any step: both vortices summed, 10 m above the ground.
+                // ⟦任何步骤之前的场：两个涡旋叠加，地面上方 10 m。|The field before any step: both vortices summed, 10 m above the ground.⟧
                 if ((byte) sampleWind.invokeExact(world, vec(arena, 120, 10, 0), wind) != 0)
                     throw new IllegalStateException("wind");
                 System.out.printf("wind %.2f %.2f %.2f m/s%n",
@@ -478,7 +478,7 @@ public final class WeatherFfm {
                     }
                 }
 
-                // Tear down in reverse order; a stale id answers ERR_NOT_FOUND.
+                // ⟦按逆序拆卸；过期 id 返回 ERR_NOT_FOUND。|Tear down in reverse order; a stale id answers ERR_NOT_FOUND.⟧
                 if ((byte) remove.invokeExact(world, hailId) != 0) throw new IllegalStateException("hail id");
                 if ((byte) remove.invokeExact(world, tornadoId) != 0) throw new IllegalStateException("tornado id");
                 if ((byte) remove.invokeExact(world, typhoonId) != 0) throw new IllegalStateException("typhoon id");
@@ -489,28 +489,28 @@ public final class WeatherFfm {
     }
 }"##;
 
-const WX_ALL_RUST: &str = r##"// weather.rs -- the same sandbox on the public C ABI: `#[repr(C)]` mirrors of
-// the header's value types and `unsafe extern "C"` declarations of its exports.
+const WX_ALL_RUST: &str = r##"// ⟦weather.rs —— 公共 C ABI 上的同一沙盒：头文件值类型的|weather.rs -- the same sandbox on the public C ABI: `#[repr(C)]` mirrors of⟧
+// ⟦`#[repr(C)]` 镜像，以及其导出项的 `unsafe extern "C"` 声明。|the header's value types and `unsafe extern "C"` declarations of its exports.⟧
 use std::ffi::{c_char, c_void, CStr};
 
 const DT: f64 = 1.0 / 60.0;
 
-/// struct Vec3 { double x, y, z; }
+/// ⟦struct Vec3 { double x, y, z; }|struct Vec3 { double x, y, z; }⟧
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct Vec3 { x: f64, y: f64, z: f64 }
 
-/// struct Quat { double i, j, k, w; }
+/// ⟦struct Quat { double i, j, k, w; }|struct Quat { double i, j, k, w; }⟧
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct Quat { i: f64, j: f64, k: f64, w: f64 }
 
-/// struct Obb { Vec3 center; Vec3 half_extents; Quat rotation; }
+/// ⟦struct Obb { Vec3 center; Vec3 half_extents; Quat rotation; }|struct Obb { Vec3 center; Vec3 half_extents; Quat rotation; }⟧
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct Obb { center: Vec3, half_extents: Vec3, rotation: Quat }
 
-/// struct Bool { uint8_t _0; } -- one byte, passed and returned by value.
+/// ⟦struct Bool { uint8_t _0; } —— 一个字节，按值传入和返回。|struct Bool { uint8_t _0; } -- one byte, passed and returned by value.⟧
 #[repr(C)]
 struct Bool { _0: u8 }
 
@@ -584,7 +584,7 @@ unsafe extern "C" {
     fn last_error_message() -> *const c_char;
 }
 
-/// The C ABI reports failure through the thread-local error slot, never a panic.
+/// ⟦C ABI 通过线程局部错误槽报告失败，绝不 panic。|The C ABI reports failure through the thread-local error slot, never a panic.⟧
 fn fail(context: &str) -> ! {
     let code = unsafe { last_error_code() };
     let message = unsafe { CStr::from_ptr(last_error_message()) };
@@ -598,10 +598,10 @@ fn main() {
             fail("world_create");
         }
 
-        // Ground slab, 400 x 400 m, top face at y = 0.
+        // ⟦地面平板，400 x 400 m，顶面位于 y = 0。|Ground slab, 400 x 400 m, top face at y = 0.⟧
         let ground = world_insert_rigid_body(
             world,
-            rigid_body_builder_build(rigid_body_builder_create(1)), // BodyStatus_Fixed
+            rigid_body_builder_build(rigid_body_builder_create(1)), // ⟦BodyStatus_Fixed|BodyStatus_Fixed⟧
         );
         let slab = Obb {
             center: Vec3 { x: 0.0, y: -0.5, z: 0.0 },
@@ -614,10 +614,10 @@ fn main() {
             ground,
         );
 
-        // 24 dynamic crates on the plaza.
+        // ⟦广场上的 24 个动态箱子。|24 dynamic crates on the plaza.⟧
         let mut crates = [0u64; 24];
         for i in 0..24 {
-            let builder = rigid_body_builder_create(0); // BodyStatus_Dynamic
+            let builder = rigid_body_builder_create(0); // ⟦BodyStatus_Dynamic|BodyStatus_Dynamic⟧
             rigid_body_builder_set_translation(
                 builder,
                 Vec3 {
@@ -643,7 +643,7 @@ fn main() {
         let mut tornado_id = 0u32;
         let mut hail_id = 0u32;
 
-        // 1) Typhoon 30 km east, drifting west-southwest; 0 0 0 takes the defaults.
+        // ⟦1) 台风位于东侧 30 km，向西南偏西移动；0 0 0 采用默认值。|1) Typhoon 30 km east, drifting west-southwest; 0 0 0 takes the defaults.⟧
         if disaster_add_typhoon(
             world,
             Vec3 { x: 30_000.0, y: 0.0, z: 0.0 },
@@ -660,7 +660,7 @@ fn main() {
             fail("typhoon");
         }
 
-        // 2) Tornado downtown, 80 m/s at the 60 m core edge, 1.5 km funnel.
+        // ⟦2) 市中心龙卷风，60 m 核心边缘处 80 m/s，1.5 km 漏斗。|2) Tornado downtown, 80 m/s at the 60 m core edge, 1.5 km funnel.⟧
         if disaster_add_tornado(
             world,
             Vec3 { x: 0.0, y: 0.0, z: 0.0 },
@@ -676,7 +676,7 @@ fn main() {
             fail("tornado");
         }
 
-        // 3) Hail over the plaza: 150 m disc, 400 impacts per m2 per second, 1 cm stones.
+        // ⟦3) 广场上空的冰雹：150 m 圆盘，每 m2 每秒 400 次撞击，1 cm 冰粒。|3) Hail over the plaza: 150 m disc, 400 impacts per m2 per second, 1 cm stones.⟧
         if disaster_add_hail(
             world,
             Vec3 { x: 0.0, y: 0.0, z: 0.0 },
@@ -689,7 +689,7 @@ fn main() {
             fail("hail");
         }
 
-        // The field before any step: both vortices summed, 10 m above the ground.
+        // ⟦任何步骤之前的场：两个涡旋叠加，地面上方 10 m。|The field before any step: both vortices summed, 10 m above the ground.⟧
         let mut wind = Vec3 { x: 0.0, y: 0.0, z: 0.0 };
         if disaster_sample_wind(world, Vec3 { x: 120.0, y: 10.0, z: 0.0 }, &mut wind) != 0 {
             fail("wind");
@@ -730,7 +730,7 @@ fn main() {
             }
         }
 
-        // Tear down in reverse order; a stale id answers ERR_NOT_FOUND.
+        // ⟦按逆序拆卸；过期 id 返回 ERR_NOT_FOUND。|Tear down in reverse order; a stale id answers ERR_NOT_FOUND.⟧
         if disaster_remove(world, hail_id) != 0 {
             fail("hail id");
         }
@@ -773,7 +773,7 @@ pub fn WeatherTutorial() -> Element {
             h2 { class: "section-heading", { t!("wx-s1-title") } }
             p { class: "p-lead", { t!("wx-s1-p1") } }
             div { class: "code-block",
-                pre { code { { WX_ADD } } }
+                pre { code { { crate::code_loc::loc(WX_ADD) } } }
             }
             p { class: "p-muted", { t!("wx-s1-p2") } }
         }
@@ -848,7 +848,7 @@ pub fn WeatherTutorial() -> Element {
             h2 { class: "section-heading", { t!("wx-s3-title") } }
             p { class: "p-lead", { t!("wx-s3-p1") } }
             div { class: "code-block",
-                pre { code { { WX_STEP } } }
+                pre { code { { crate::code_loc::loc(WX_STEP) } } }
             }
             p { class: "p-muted", { t!("wx-s3-p2") } }
             div { class: "callout-note",
@@ -863,7 +863,7 @@ pub fn WeatherTutorial() -> Element {
             h2 { class: "section-heading", { t!("wx-s4-title") } }
             p { class: "p-lead", { t!("wx-s4-p1") } }
             div { class: "code-block",
-                pre { code { { WX_SAMPLE } } }
+                pre { code { { crate::code_loc::loc(WX_SAMPLE) } } }
             }
             p { class: "p-muted", { t!("wx-s4-p2") } }
             p { class: "p-muted", { t!("wx-s4-p3") } }
@@ -876,10 +876,10 @@ pub fn WeatherTutorial() -> Element {
             // Four frames: the C ABI is the reference, the JNI and FFM hosts
             // reach the same exports, and the Rust host links them directly.
             div { class: "code-lang-group",
-                pre { "data-lang": "c", code { { WX_ALL_C } } }
-                pre { "data-lang": "jni", code { { WX_ALL } } }
-                pre { "data-lang": "ffm", code { { WX_ALL_FFM } } }
-                pre { "data-lang": "rust", code { { WX_ALL_RUST } } }
+                pre { "data-lang": "c", code { { crate::code_loc::loc(WX_ALL_C) } } }
+                pre { "data-lang": "jni", code { { crate::code_loc::loc(WX_ALL) } } }
+                pre { "data-lang": "ffm", code { { crate::code_loc::loc(WX_ALL_FFM) } } }
+                pre { "data-lang": "rust", code { { crate::code_loc::loc(WX_ALL_RUST) } } }
             }
             p { class: "p-muted", { t!("wx-s5-p2") } }
         }

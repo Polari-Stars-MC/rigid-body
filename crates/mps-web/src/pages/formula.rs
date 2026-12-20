@@ -213,7 +213,7 @@ pub fn Formula() -> Element {
             p { class: "p-muted", { t!("form-call-desc", functions: FORMULA_FN_COUNT) } }
             div { class: "code-block",
                 pre { code {
-                    "// the formula C entries carry no WorldHandle dependency\n// example: ellipsoid gravitational acceleration (out-parameter + Bool status)\nlet mut a = Vec3::default();\ngravity_ellipsoid(pos, body_id, &mut a);\n// example: Leapfrog symplectic step (Yoshida 4 / Forest-Ruth 8 are Rust-only)\nintegrator_leapfrog_step(&mut pos, &mut vel, &accel_now, dt, &mut accel_next);"
+                    { crate::code_loc::loc("// ⟦公式 C 入口不依赖 WorldHandle|the formula C entries carry no WorldHandle dependency⟧\n// ⟦示例：椭球引力加速度（出参数 + Bool 状态）|example: ellipsoid gravitational acceleration (out-parameter + Bool status)⟧\nlet mut a = Vec3::default();\ngravity_ellipsoid(pos, body_id, &mut a);\n// ⟦示例：Leapfrog 辛步进（Yoshida 4 / Forest-Ruth 8 仅 Rust 提供）|example: Leapfrog symplectic step (Yoshida 4 / Forest-Ruth 8 are Rust-only)⟧\nintegrator_leapfrog_step(&mut pos, &mut vel, &accel_now, dt, &mut accel_next);") }
                 } }
             }
         }

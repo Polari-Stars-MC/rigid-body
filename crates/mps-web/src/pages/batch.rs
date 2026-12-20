@@ -140,7 +140,7 @@ pub fn Batch() -> Element {
                     p { { t!("batch-preset-default-desc") } }
                     div { class: "code-block",
                         pre { code {
-                            "friction=0.6  restitution=0.2\ndensity=1.0  erosion=0.01\ndamping=0.05  ccd=1  solver=4"
+                            { crate::code_loc::loc("friction=0.6  restitution=0.2\ndensity=1.0  erosion=0.01\ndamping=0.05  ccd=1  solver=4") }
                         } }
                     }
                 }
@@ -149,7 +149,7 @@ pub fn Batch() -> Element {
                     p { { t!("batch-preset-sticky-desc") } }
                     div { class: "code-block",
                         pre { code {
-                            "friction=0.9  restitution=0.0\ndensity=1.0  erosion=0.01\ndamping=0.05  ccd=1  solver=4"
+                            { crate::code_loc::loc("friction=0.9  restitution=0.0\ndensity=1.0  erosion=0.01\ndamping=0.05  ccd=1  solver=4") }
                         } }
                     }
                 }
@@ -158,7 +158,7 @@ pub fn Batch() -> Element {
                     p { { t!("batch-preset-bouncy-desc") } }
                     div { class: "code-block",
                         pre { code {
-                            "friction=0.2  restitution=0.7\ndensity=0.8  erosion=0.005\ndamping=0.02  ccd=2  solver=8"
+                            { crate::code_loc::loc("friction=0.2  restitution=0.7\ndensity=0.8  erosion=0.005\ndamping=0.02  ccd=2  solver=8") }
                         } }
                     }
                 }
@@ -224,7 +224,7 @@ pub fn Batch() -> Element {
             p { class: "p-muted", { t!("batch-ffi-lead") } }
             div { class: "code-block",
                 pre { code {
-                    "// batch-insert colliders\nuint32_t world_batch_add_colliders(\n    struct WorldHandle *world,\n    const struct ColliderRequest *requests,\n    uint32_t count,\n    struct Box3DPreset preset,\n    ColliderHandleRaw *out_handles,\n    uint32_t out_capacity);\n\n// merge static shapes into a single compound\nuint32_t world_merge_static_shapes(\n    struct WorldHandle *world,\n    const struct ColliderRequest *requests,\n    uint32_t count,\n    struct Box3DPreset preset,\n    ColliderHandleRaw *out_handles,\n    uint32_t out_capacity);\n\n// preset constructors\nstruct Box3DPreset box3d_preset_default(void);\nstruct Box3DPreset box3d_preset_sticky(void);\nstruct Box3DPreset box3d_preset_bouncy(void);"
+                    { crate::code_loc::loc("// ⟦批量插入碰撞体|batch-insert colliders⟧\nuint32_t world_batch_add_colliders(\n    struct WorldHandle *world,\n    const struct ColliderRequest *requests,\n    uint32_t count,\n    struct Box3DPreset preset,\n    ColliderHandleRaw *out_handles,\n    uint32_t out_capacity);\n\n// ⟦将静态形状合并为单个复合体|merge static shapes into a single compound⟧\nuint32_t world_merge_static_shapes(\n    struct WorldHandle *world,\n    const struct ColliderRequest *requests,\n    uint32_t count,\n    struct Box3DPreset preset,\n    ColliderHandleRaw *out_handles,\n    uint32_t out_capacity);\n\n// ⟦预设构造函数|preset constructors⟧\nstruct Box3DPreset box3d_preset_default(void);\nstruct Box3DPreset box3d_preset_sticky(void);\nstruct Box3DPreset box3d_preset_bouncy(void);") }
                 } }
             }
         }
@@ -245,7 +245,7 @@ pub fn Batch() -> Element {
             p { class: "p-muted", { t!("batch-example-lead") } }
             div { class: "code-block",
                 pre { code {
-                    r#"// C side: build 3 sphere requests (shape_type 0 = ball, a = radius)
+                    { crate::code_loc::loc(r#"// ⟦C 侧：构建 3 个球体请求（shape_type 0 = ball，a = radius）|C side: build 3 sphere requests (shape_type 0 = ball, a = radius)⟧
 ColliderRequest requests[3] = {{ 0 }};
 for (int i = 0; i < 3; ++i) {{
     requests[i].shape.shape_type = 0;
@@ -256,7 +256,7 @@ Box3DPreset preset = box3d_preset_default();
 ColliderHandleRaw handles[3];
 uint32_t n = world_batch_add_colliders(
     world, requests, 3, preset, handles, 3);
-// same material -> merged into 1 compound (3 spheres)"#
+// ⟦相同材质 -> 合并为 1 个复合体（3 个球体）|same material -> merged into 1 compound (3 spheres)⟧"#) }
                 } }
             }
         }

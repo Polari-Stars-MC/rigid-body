@@ -6,7 +6,7 @@ use dioxus_i18n::t;
 // Java would start an interpolation. Interpolating the constant renders it
 // verbatim.
 
-const TJ_S2_C: &str = r##"/* Launch state and environment: 2 kg, 0.05 m^2, Cd 0.47, Cl 0.30. */
+const TJ_S2_C: &str = r##"/* ⟦发射状态和环境：2 kg、0.05 m^2、Cd 0.47、Cl 0.30。|Launch state and environment: 2 kg, 0.05 m^2, Cd 0.47, Cl 0.30.⟧ */
 struct TrajectoryState launch = { { 0.0, 0.0, 0.0 }, { 30.0, 40.0, 0.0 } };
 struct TrajectoryEnvironment env = {
     .gravity          = { 0.0, -9.81, 0.0 },
@@ -21,34 +21,34 @@ struct TrajectoryEnvironment env = {
 
 struct TrajectoryForceReport report;
 if (!trajectory_estimate_forces(launch, env, &report)._0)
-    return 1;                 /* non-finite input, mass <= 0, area/rho/Cd/Cl < 0 */
+    return 1;                 /* ⟦非有限输入、mass <= 0、area/rho/Cd/Cl < 0|non-finite input, mass <= 0, area/rho/Cd/Cl < 0⟧ */
 
-/* report.gravity_force  (0.00, -19.62, 0.00) N
-   report.drag_force     (-21.59, -28.79, 0.00) N
-   report.lift_force     (0.00, 0.00, 22.97) N
-   report.total_force    (-21.59, -48.41, 22.97) N
-   report.acceleration   (-10.80, -24.20, 11.48) m/s^2 */"##;
+/* ⟦report.gravity_force  (0.00, -19.62, 0.00) N|report.gravity_force  (0.00, -19.62, 0.00) N⟧
+   ⟦report.drag_force     (-21.59, -28.79, 0.00) N|report.drag_force     (-21.59, -28.79, 0.00) N⟧
+   ⟦report.lift_force     (0.00, 0.00, 22.97) N|report.lift_force     (0.00, 0.00, 22.97) N⟧
+   ⟦report.total_force    (-21.59, -48.41, 22.97) N|report.total_force    (-21.59, -48.41, 22.97) N⟧
+   ⟦report.acceleration   (-10.80, -24.20, 11.48) m/s^2|report.acceleration   (-10.80, -24.20, 11.48) m/s^2⟧ */"##;
 
-const TJ_S3_C: &str = r##"/* Area 0 is the documented switch that turns drag and lift off. */
+const TJ_S3_C: &str = r##"/* ⟦面积为 0 是文档记载的关闭阻力和升力的开关。|Area 0 is the documented switch that turns drag and lift off.⟧ */
 struct TrajectoryEnvironment vacuum = env;
 vacuum.reference_area = 0.0;
 
 struct TrajectoryState vacuum_step, drag_step;
 struct TrajectoryForceReport step_report;
 
-/* v' = v + a * 0.5, p' = p + v' * 0.5; dt must lie in (0, 10] s. */
+/* ⟦v' = v + a * 0.5, p' = p + v' * 0.5；dt 必须位于 (0, 10] s 内。|v' = v + a * 0.5, p' = p + v' * 0.5; dt must lie in (0, 10] s.⟧ */
 if (!trajectory_integrate_step(launch, vacuum, 0.5, &vacuum_step, &step_report)._0)
     return 1;
-/* vacuum_step.velocity (30.00, 35.10, 0.00) m/s
-   vacuum_step.position (15.00, 17.55, 0.00) m */
+/* ⟦vacuum_step.velocity (30.00, 35.10, 0.00) m/s|vacuum_step.velocity (30.00, 35.10, 0.00) m/s⟧
+   ⟦vacuum_step.position (15.00, 17.55, 0.00) m|vacuum_step.position (15.00, 17.55, 0.00) m⟧ */
 
-/* The same step with the air on. */
+/* ⟦开启空气后的同一步。|The same step with the air on.⟧ */
 if (!trajectory_integrate_step(launch, env, 0.5, &drag_step, &step_report)._0)
     return 1;
-/* drag_step.velocity (24.60, 27.90, 5.74) m/s
-   drag_step.position (12.30, 13.95, 2.87) m */"##;
+/* ⟦drag_step.velocity (24.60, 27.90, 5.74) m/s|drag_step.velocity (24.60, 27.90, 5.74) m/s⟧
+   ⟦drag_step.position (12.30, 13.95, 2.87) m|drag_step.position (12.30, 13.95, 2.87) m⟧ */"##;
 
-const TJ_S4_C: &str = r##"/* A gliding point mass: 200 m/s, gamma = -5 deg, h = 10 km, beta = 366.2. */
+const TJ_S4_C: &str = r##"/* ⟦滑翔质点：200 m/s，gamma = -5 deg，h = 10 km，beta = 366.2。|A gliding point mass: 200 m/s, gamma = -5 deg, h = 10 km, beta = 366.2.⟧ */
 struct TrajectoryGlideState glide = { 200.0, -0.0872665, 10000.0, 0.0 };
 struct TrajectoryGlideEnvironment air = {
     .gravity               = 9.80665,
@@ -62,41 +62,41 @@ struct TrajectoryGlideEnvironment air = {
 
 struct TrajectoryGlideReport d;
 if (!trajectory_glide_estimate(glide, air, &d)._0)
-    return 1;                 /* g, planet radius, beta and H must be positive */
-/* d.density 0.37775 kg/m^3    d.drag_acceleration 20.63 m/s^2
-   d.speed_dot -19.78 m/s^2    d.flight_path_angle_dot +0.00291 rad/s
-   d.altitude_dot -17.43 m/s   d.downrange_dot 198.93 m/s */
+    return 1;                 /* ⟦g、行星半径、beta 和 H 必须为正|g, planet radius, beta and H must be positive⟧ */
+/* ⟦d.density 0.37775 kg/m^3    d.drag_acceleration 20.63 m/s^2|d.density 0.37775 kg/m^3    d.drag_acceleration 20.63 m/s^2⟧
+   ⟦d.speed_dot -19.78 m/s^2    d.flight_path_angle_dot +0.00291 rad/s|d.speed_dot -19.78 m/s^2    d.flight_path_angle_dot +0.00291 rad/s⟧
+   ⟦d.altitude_dot -17.43 m/s   d.downrange_dot 198.93 m/s|d.altitude_dot -17.43 m/s   d.downrange_dot 198.93 m/s⟧ */
 
-/* RK4: k1..k4 are evaluated, then the state advances by dt/6 of the sum. */
+/* ⟦RK4：求值 k1..k4，然后状态按和的 dt/6 推进。|RK4: k1..k4 are evaluated, then the state advances by dt/6 of the sum.⟧ */
 struct TrajectoryGlideState next;
 if (!trajectory_glide_integrate_step(glide, air, 1.0, &next, &d)._0)
-    return 1;                 /* d is k1, the report at the input state */"##;
+    return 1;                 /* ⟦d 是 k1，即输入状态处的报告|d is k1, the report at the input state⟧ */"##;
 
-const TJ_S5_C: &str = r##"/* The world has no gravity of its own: the environment is the only source. */
+const TJ_S5_C: &str = r##"/* ⟦世界本身没有重力：环境是唯一的来源。|The world has no gravity of its own: the environment is the only source.⟧ */
 struct WorldHandle *world = world_create((struct Vec3){ 0.0, 0.0, 0.0 });
-struct RigidBodyBuilderHandle *b = rigid_body_builder_create(0);  /* 0 = dynamic */
+struct RigidBodyBuilderHandle *b = rigid_body_builder_create(0);  /* ⟦0 = 动态|0 = dynamic⟧ */
 rigid_body_builder_set_additional_mass(b, 2.0);
 rigid_body_builder_set_translation(b, launch.position);
 rigid_body_builder_set_linvel(b, launch.velocity);
 RigidBodyHandleRaw body = world_insert_rigid_body(world, rigid_body_builder_build(b));
 
-/* The first step folds the builder's additional mass into the body. */
+/* ⟦第一步把构建器的附加质量并入刚体。|The first step folds the builder's additional mass into the body.⟧ */
 world_step(world, 0.001);
 rigid_body_set_translation(world, body, launch.position, Bool_TRUE);
 rigid_body_set_linvel(world, body, launch.velocity, Bool_TRUE);
 
 struct TrajectoryForceReport applied;
 if (!trajectory_apply_forces_to_body(world, body, env, Bool_FALSE, &applied)._0)
-    return 1;                 /* body state == launch, so applied == estimate */
+    return 1;                 /* ⟦刚体状态 == launch，因此 applied == estimate|body state == launch, so applied == estimate⟧ */
 
-world_step(world, 0.5);       /* the force acts for this step only */
+world_step(world, 0.5);       /* ⟦该力仅作用于这一步|the force acts for this step only⟧ */
 struct Vec3 p, v;
 rigid_body_get_translation_out(world, body, &p);
 rigid_body_get_linvel_out(world, body, &v);
-/* v = (24.602, 27.898, 5.742) m/s, p = (12.301, 13.949, 2.871) m */"##;
+/* ⟦v = (24.602, 27.898, 5.742) m/s, p = (12.301, 13.949, 2.871) m|v = (24.602, 27.898, 5.742) m/s, p = (12.301, 13.949, 2.871) m⟧ */"##;
 
-const TJ_MAIN_C: &str = r##"/* trajectory.c - estimate, integrate, then fly the same state on a real body.
-   Build: cc trajectory.c -lm -l:libmps.so   (the mps-jni / mps-ffm cdylib) */
+const TJ_MAIN_C: &str = r##"/* ⟦trajectory.c - 估算、积分，然后在真实刚体上飞行同一状态。|trajectory.c - estimate, integrate, then fly the same state on a real body.⟧
+   ⟦构建：cc trajectory.c -lm -l:libmps.so   （mps-jni / mps-ffm 动态库）|Build: cc trajectory.c -lm -l:libmps.so   (the mps-jni / mps-ffm cdylib)⟧ */
 #include "rigid_body.h"
 #include <math.h>
 #include <stdio.h>
@@ -131,7 +131,7 @@ int main(void) {
     struct TrajectoryEnvironment vacuum = env;
     vacuum.reference_area = 0.0;
 
-    /* 1. The forces at the launch point. */
+    /* ⟦1. 发射点处的力。|1. The forces at the launch point.⟧ */
     struct TrajectoryForceReport est;
     if (!trajectory_estimate_forces(launch, env, &est)._0) return 1;
     printf("estimate: drag (%.2f %.2f %.2f) N\n",
@@ -140,7 +140,7 @@ int main(void) {
            est.total_force.x, est.total_force.y, est.total_force.z,
            est.acceleration.x, est.acceleration.y, est.acceleration.z);
 
-    /* 2. One step in vacuum (analytic) and one with air (same estimator). */
+    /* ⟦2. 真空中的一步（解析）和空气中的一步（同一估算器）。|2. One step in vacuum (analytic) and one with air (same estimator).⟧ */
     struct TrajectoryState vacuum_step, drag_step;
     struct TrajectoryForceReport step_report;
     if (!trajectory_integrate_step(launch, vacuum, DT, &vacuum_step, &step_report)._0)
@@ -154,7 +154,7 @@ int main(void) {
            drag_step.velocity.x, drag_step.velocity.y, drag_step.velocity.z,
            drag_step.position.x, drag_step.position.y, drag_step.position.z);
 
-    /* 3. The same environment on a body; the world keeps zero gravity. */
+    /* ⟦3. 在刚体上施加同一环境；世界保持零重力。|3. The same environment on a body; the world keeps zero gravity.⟧ */
     struct WorldHandle *world = world_create(v3(0.0, 0.0, 0.0));
     if (world == NULL) return 1;
     struct RigidBodyBuilderHandle *b = rigid_body_builder_create(0);
@@ -164,7 +164,7 @@ int main(void) {
     RigidBodyHandleRaw body = world_insert_rigid_body(world, rigid_body_builder_build(b));
     if (body == 0) return 1;
 
-    /* The first step folds the builder's additional mass into the body. */
+    /* ⟦第一步把构建器的附加质量并入刚体。|The first step folds the builder's additional mass into the body.⟧ */
     world_step(world, 0.001);
     rigid_body_set_translation(world, body, launch.position, Bool_TRUE);
     rigid_body_set_linvel(world, body, launch.velocity, Bool_TRUE);
@@ -176,7 +176,7 @@ int main(void) {
     printf("report equal: %s\n",
            equal3(est.total_force, applied.total_force) ? "yes" : "no");
 
-    world_step(world, DT);        /* the force is cleared at the end of the step */
+    world_step(world, DT);        /* ⟦该力在步进结束时清除|the force is cleared at the end of the step⟧ */
     struct Vec3 p, v;
     rigid_body_get_translation_out(world, body, &p);
     rigid_body_get_linvel_out(world, body, &v);
@@ -194,7 +194,7 @@ int main(void) {
     return 0;
 }"##;
 
-const TJ_MAIN_JNI: &str = r##"// TrajectoryJni.java - the apply twin; the four formula entries have no JNI API.
+const TJ_MAIN_JNI: &str = r##"// ⟦TrajectoryJni.java - 施加侧的对应实现；四个公式入口没有 JNI API。|TrajectoryJni.java - the apply twin; the four formula entries have no JNI API.⟧
 package org.polaris2023.mps;
 
 import java.lang.foreign.Arena;
@@ -203,44 +203,44 @@ import java.lang.foreign.ValueLayout;
 
 import static org.polaris2023.mps.MPSNative.*;
 
-// MPSNative.java declares the one trajectory entry like this:
-// public static native boolean trajectoryApplyForcesToBody(
-//     long world, long body,
-//     double gravityX, double gravityY, double gravityZ,
-//     double flowX, double flowY, double flowZ,
-//     double mass, double area, double density, double cd, double cl,
-//     double liftX, double liftY, double liftZ,
-//     int wakeUp, long outReport);
+// ⟦MPSNative.java 这样声明唯一的轨迹入口：|MPSNative.java declares the one trajectory entry like this:⟧
+// ⟦public static native boolean trajectoryApplyForcesToBody(|public static native boolean trajectoryApplyForcesToBody(⟧
+//     ⟦long world, long body,|long world, long body,⟧
+//     ⟦double gravityX, double gravityY, double gravityZ,|double gravityX, double gravityY, double gravityZ,⟧
+//     ⟦double flowX, double flowY, double flowZ,|double flowX, double flowY, double flowZ,⟧
+//     ⟦double mass, double area, double density, double cd, double cl,|double mass, double area, double density, double cd, double cl,⟧
+//     ⟦double liftX, double liftY, double liftZ,|double liftX, double liftY, double liftZ,⟧
+//     ⟦int wakeUp, long outReport);|int wakeUp, long outReport);⟧
 
 public final class TrajectoryJni {
-    private static final int DYNAMIC = 0;          // BodyStatus_Dynamic
+    private static final int DYNAMIC = 0;          // ⟦BodyStatus_Dynamic|BodyStatus_Dynamic⟧
 
     public static void main(String[] args) {
-        System.load(args[0]);                      // the mps-jni cdylib (libmps)
+        System.load(args[0]);                      // ⟦mps-jni 动态库（libmps）|the mps-jni cdylib (libmps)⟧
 
-        long world = worldCreate(0, 0, 0);         // the environment owns gravity
+        long world = worldCreate(0, 0, 0);         // ⟦环境拥有重力|the environment owns gravity⟧
         long builder = rigidBodyBuilderCreate(DYNAMIC);
         rigidBodyBuilderSetAdditionalMass(builder, 2.0);
         rigidBodyBuilderSetTranslation(builder, 0, 0, 0);
         rigidBodyBuilderSetLinvel(builder, 30, 40, 0);
         long body = worldInsertRigidBody(world, rigidBodyBuilderBuild(builder));
 
-        worldStep(world, 0.001);                   // fold the additional mass
+        worldStep(world, 0.001);                   // ⟦并入附加质量|fold the additional mass⟧
         rigidBodySetTranslation(world, body, 0, 0, 0, 1);
         rigidBodySetLinvel(world, body, 30, 40, 0, 1);
 
         try (Arena arena = Arena.ofConfined()) {
-            MemorySegment report = arena.allocate(120);   // five Vec3, 15 doubles
+            MemorySegment report = arena.allocate(120);   // ⟦五个 Vec3，15 个 double|five Vec3, 15 doubles⟧
             if (!trajectoryApplyForcesToBody(world, body,
-                    0, -9.81, 0,        // gravity
-                    0, 0, 0,            // flow velocity
-                    2.0, 0.05, 1.225,   // mass, reference area, density
-                    0.47, 0.30,         // Cd, Cl
-                    0, 0, 1,            // lift direction
+                    0, -9.81, 0,        // ⟦gravity|gravity⟧
+                    0, 0, 0,            // ⟦流速|flow velocity⟧
+                    2.0, 0.05, 1.225,   // ⟦质量、参考面积、密度|mass, reference area, density⟧
+                    0.47, 0.30,         // ⟦Cd, Cl|Cd, Cl⟧
+                    0, 0, 1,            // ⟦升力方向|lift direction⟧
                     0, report.address())) {
                 throw new IllegalStateException("apply: " + abiLastErrorCode());
             }
-            // offsets: gravity 0, drag 24, lift 48, total 72, acceleration 96
+            // ⟦偏移：gravity 0、drag 24、lift 48、total 72、acceleration 96|offsets: gravity 0, drag 24, lift 48, total 72, acceleration 96⟧
             double fy = report.get(ValueLayout.JAVA_DOUBLE, 80L);
             System.out.printf("mass %.1f kg, total fy %.3f N%n",
                     rigidBodyGetMass(world, body), fy);
@@ -250,7 +250,7 @@ public final class TrajectoryJni {
     }
 }"##;
 
-const TJ_MAIN_FFM: &str = r##"// TrajectoryFfm.java - the same calls through the C ABI, no Java wrapper.
+const TJ_MAIN_FFM: &str = r##"// ⟦TrajectoryFfm.java - 通过 C ABI 的同样调用，无 Java 包装。|TrajectoryFfm.java - the same calls through the C ABI, no Java wrapper.⟧
 import java.lang.foreign.Arena;
 import java.lang.foreign.FunctionDescriptor;
 import java.lang.foreign.Linker;
@@ -265,30 +265,30 @@ public final class TrajectoryFfm {
     private static final Linker LINKER = Linker.nativeLinker();
     private static final MemoryLayout VEC3 =
             MemoryLayout.structLayout(JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE);
-    // struct Bool is one byte; the apply/wake arguments are JAVA_BYTE.
+    // ⟦struct Bool 是一字节；apply/wake 参数是 JAVA_BYTE。|struct Bool is one byte; the apply/wake arguments are JAVA_BYTE.⟧
     private static final MemoryLayout ENV = MemoryLayout.structLayout(
-            JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE,    // gravity
-            JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE,    // flow velocity
-            JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE,    // mass, area, density
-            JAVA_DOUBLE, JAVA_DOUBLE,                 // Cd, Cl
-            JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE);   // lift direction
+            JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE,    // ⟦gravity|gravity⟧
+            JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE,    // ⟦流速|flow velocity⟧
+            JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE,    // ⟦质量、面积、密度|mass, area, density⟧
+            JAVA_DOUBLE, JAVA_DOUBLE,                 // ⟦Cd, Cl|Cd, Cl⟧
+            JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE);   // ⟦升力方向|lift direction⟧
 
     private static MethodHandle fn(SymbolLookup lookup, String name, FunctionDescriptor fd) {
         return LINKER.downcallHandle(lookup.find(name).orElseThrow(), fd);
     }
 
     public static void main(String[] args) throws Throwable {
-        System.load(args[0]);                         // the mps-jni cdylib
+        System.load(args[0]);                         // ⟦mps-jni 动态库|the mps-jni cdylib⟧
         SymbolLookup lookup = SymbolLookup.loaderLookup();
 
-        // The probe ships with the mps-ffm layer, not with the C header.
+        // ⟦探测函数随 mps-ffm 层提供，而不是随 C 头文件提供。|The probe ships with the mps-ffm layer, not with the C header.⟧
         if ((byte) fn(lookup, "abi_supports_ffm", FunctionDescriptor.of(JAVA_BYTE))
                 .invokeExact() == 0)
             throw new IllegalStateException("this cdylib is not FFM-capable");
 
         try (Arena arena = Arena.ofConfined()) {
-            // zero gravity: struct Vec3 by value, and the environment owns it.
-            MemorySegment p = arena.allocate(VEC3);    // launch position (0, 0, 0)
+            // ⟦零重力：struct Vec3 按值传入，环境拥有重力。|zero gravity: struct Vec3 by value, and the environment owns it.⟧
+            MemorySegment p = arena.allocate(VEC3);    // ⟦发射位置 (0, 0, 0)|launch position (0, 0, 0)⟧
             MemorySegment world = (MemorySegment) fn(lookup, "world_create",
                     FunctionDescriptor.of(ADDRESS, VEC3)).invokeExact(p);
             MemorySegment builder = (MemorySegment) fn(lookup, "rigid_body_builder_create",
@@ -296,7 +296,7 @@ public final class TrajectoryFfm {
             fn(lookup, "rigid_body_builder_set_additional_mass",
                     FunctionDescriptor.ofVoid(ADDRESS, JAVA_DOUBLE)).invokeExact(builder, 2.0);
 
-            MemorySegment v = arena.allocate(VEC3);    // launch velocity (30, 40, 0)
+            MemorySegment v = arena.allocate(VEC3);    // ⟦发射速度 (30, 40, 0)|launch velocity (30, 40, 0)⟧
             v.set(JAVA_DOUBLE, 0L, 30.0);
             v.set(JAVA_DOUBLE, 8L, 40.0);
             v.set(JAVA_DOUBLE, 16L, 0.0);
@@ -310,7 +310,7 @@ public final class TrajectoryFfm {
             long body = (long) fn(lookup, "world_insert_rigid_body",
                     FunctionDescriptor.of(JAVA_LONG, ADDRESS, ADDRESS)).invokeExact(world, mem);
 
-            // Warm-up step folds the mass in; then re-pose at the launch state.
+            // ⟦预热步并入质量；然后重新摆到发射状态。|Warm-up step folds the mass in; then re-pose at the launch state.⟧
             fn(lookup, "world_step", FunctionDescriptor.ofVoid(ADDRESS, JAVA_DOUBLE))
                     .invokeExact(world, 0.001);
             fn(lookup, "rigid_body_set_translation",
@@ -321,13 +321,13 @@ public final class TrajectoryFfm {
                     .invokeExact(world, body, v, (byte) 1);
 
             MemorySegment env = arena.allocate(ENV);
-            env.set(JAVA_DOUBLE, 8L, -9.81);           // gravity y
-            env.set(JAVA_DOUBLE, 48L, 2.0);            // mass
-            env.set(JAVA_DOUBLE, 56L, 0.05);           // reference area
-            env.set(JAVA_DOUBLE, 64L, 1.225);          // density
-            env.set(JAVA_DOUBLE, 72L, 0.47);           // Cd
-            env.set(JAVA_DOUBLE, 80L, 0.30);           // Cl
-            env.set(JAVA_DOUBLE, 104L, 1.0);           // lift direction z
+            env.set(JAVA_DOUBLE, 8L, -9.81);           // ⟦重力 y|gravity y⟧
+            env.set(JAVA_DOUBLE, 48L, 2.0);            // ⟦质量|mass⟧
+            env.set(JAVA_DOUBLE, 56L, 0.05);           // ⟦参考面积|reference area⟧
+            env.set(JAVA_DOUBLE, 64L, 1.225);          // ⟦密度|density⟧
+            env.set(JAVA_DOUBLE, 72L, 0.47);           // ⟦Cd|Cd⟧
+            env.set(JAVA_DOUBLE, 80L, 0.30);           // ⟦Cl|Cl⟧
+            env.set(JAVA_DOUBLE, 104L, 1.0);           // ⟦升力方向 z|lift direction z⟧
 
             MemorySegment report = arena.allocate(120);
             byte ok = (byte) fn(lookup, "trajectory_apply_forces_to_body",
@@ -336,25 +336,25 @@ public final class TrajectoryFfm {
             if (ok == 0)
                 throw new IllegalStateException("apply rejected");
 
-            // total_force starts at offset 72: (fx, fy, fz) are 72, 80, 88.
+            // ⟦total_force 从偏移 72 开始：(fx, fy, fz) 分别是 72、80、88。|total_force starts at offset 72: (fx, fy, fz) are 72, 80, 88.⟧
             System.out.printf("total fy %.3f N%n", report.get(JAVA_DOUBLE, 80L));
             fn(lookup, "world_destroy", FunctionDescriptor.ofVoid(ADDRESS)).invokeExact(world);
         }
     }
 }"##;
 
-const TJ_MAIN_RUST: &str = r##"// trajectory.rs - the same run through the C ABI, with no binding layer.
-// Build: rustc trajectory.rs -L target/release
+const TJ_MAIN_RUST: &str = r##"// ⟦trajectory.rs - 通过 C ABI 的同一运行，无绑定层。|trajectory.rs - the same run through the C ABI, with no binding layer.⟧
+// ⟦构建：rustc trajectory.rs -L target/release|Build: rustc trajectory.rs -L target/release⟧
 #[repr(C)]
 #[derive(Clone, Copy, Default, PartialEq)]
 struct Vec3 { x: f64, y: f64, z: f64 }
 
-// struct Bool is one byte: a non-zero field is true.
+// ⟦struct Bool 是一字节：非零字段为 true。|struct Bool is one byte: a non-zero field is true.⟧
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct Bool { _0: u8 }
 
-// Handles stay opaque: only the pointer value crosses this boundary.
+// ⟦句柄保持不透明：只有指针值跨过此边界。|Handles stay opaque: only the pointer value crosses this boundary.⟧
 #[repr(C)]
 struct WorldHandle { _private: [u8; 0] }
 #[repr(C)]
@@ -429,8 +429,8 @@ fn near3(a: Vec3, b: Vec3, eps: f64) -> bool {
 }
 
 fn main() {
-    // SAFETY: the world cdylib is loaded for the process lifetime, and every
-    // handle below comes from a create call on this world in this function.
+    // ⟦SAFETY：world 动态库在进程生命周期内一直加载，且下面每个|SAFETY: the world cdylib is loaded for the process lifetime, and every⟧
+    // ⟦句柄都来自本函数中对此世界的创建调用。|handle below comes from a create call on this world in this function.⟧
     unsafe {
         let launch = TrajectoryState { position: v3(0.0, 0.0, 0.0),
                                        velocity: v3(30.0, 40.0, 0.0) };
@@ -446,7 +446,7 @@ fn main() {
         };
         let vacuum = TrajectoryEnvironment { reference_area: 0.0, ..env };
 
-        // 1. The forces at the launch point.
+        // ⟦1. 发射点处的力。|1. The forces at the launch point.⟧
         let mut est = TrajectoryForceReport::default();
         if trajectory_estimate_forces(launch, env, &mut est)._0 == 0 {
             eprintln!("estimate: {}", last_error_code());
@@ -458,7 +458,7 @@ fn main() {
                  est.total_force.x, est.total_force.y, est.total_force.z,
                  est.acceleration.x, est.acceleration.y, est.acceleration.z);
 
-        // 2. One step in vacuum (analytic) and one with air (same estimator).
+        // ⟦2. 真空中的一步（解析）和空气中的一步（同一估算器）。|2. One step in vacuum (analytic) and one with air (same estimator).⟧
         let (mut vacuum_step, mut drag_step) =
             (TrajectoryState::default(), TrajectoryState::default());
         let mut step_report = TrajectoryForceReport::default();
@@ -477,17 +477,17 @@ fn main() {
                  drag_step.velocity.x, drag_step.velocity.y, drag_step.velocity.z,
                  drag_step.position.x, drag_step.position.y, drag_step.position.z);
 
-        // 3. The same environment on a body; the world keeps zero gravity.
+        // ⟦3. 在刚体上施加同一环境；世界保持零重力。|3. The same environment on a body; the world keeps zero gravity.⟧
         let world = world_create(v3(0.0, 0.0, 0.0));
         if world.is_null() { return; }
-        let builder = rigid_body_builder_create(0);          // 0 = BodyStatus_Dynamic
+        let builder = rigid_body_builder_create(0);          // ⟦0 = BodyStatus_Dynamic|0 = BodyStatus_Dynamic⟧
         rigid_body_builder_set_additional_mass(builder, 2.0);
         rigid_body_builder_set_translation(builder, launch.position);
         rigid_body_builder_set_linvel(builder, launch.velocity);
         let body = world_insert_rigid_body(world, rigid_body_builder_build(builder));
         if body == 0 { world_destroy(world); return; }
 
-        // The first step folds the builder's additional mass into the body.
+        // ⟦第一步把构建器的附加质量并入刚体。|The first step folds the builder's additional mass into the body.⟧
         world_step(world, 0.001);
         rigid_body_set_translation(world, body, launch.position, Bool { _0: 1 });
         rigid_body_set_linvel(world, body, launch.velocity, Bool { _0: 1 });
@@ -501,7 +501,7 @@ fn main() {
         }
         println!("report equal: {}", est.total_force == applied.total_force);
 
-        world_step(world, 0.5);                 // the force acts for this step only
+        world_step(world, 0.5);                 // ⟦该力仅作用于这一步|the force acts for this step only⟧
         let (mut p, mut v) = (Vec3::default(), Vec3::default());
         rigid_body_get_translation_out(world, body, &mut p);
         rigid_body_get_linvel_out(world, body, &mut v);
@@ -637,7 +637,7 @@ pub fn TrajectoryTutorial() -> Element {
             }
             p { class: "p-muted", { t!("tj-s2-p2") } }
             div { class: "code-block",
-                pre { code { { TJ_S2_C } } }
+                pre { code { { crate::code_loc::loc(TJ_S2_C) } } }
             }
             p { class: "p-muted", { t!("tj-s2-p3") } }
         }
@@ -684,7 +684,7 @@ pub fn TrajectoryTutorial() -> Element {
             }
             p { class: "p-muted", { t!("tj-s3-p2") } }
             div { class: "code-block",
-                pre { code { { TJ_S3_C } } }
+                pre { code { { crate::code_loc::loc(TJ_S3_C) } } }
             }
             p { class: "p-muted", { t!("tj-s3-p3") } }
         }
@@ -751,7 +751,7 @@ pub fn TrajectoryTutorial() -> Element {
             }
             p { class: "p-muted", { t!("tj-s4-p2") } }
             div { class: "code-block",
-                pre { code { { TJ_S4_C } } }
+                pre { code { { crate::code_loc::loc(TJ_S4_C) } } }
             }
             p { class: "p-muted", { t!("tj-s4-p3") } }
         }
@@ -766,7 +766,7 @@ pub fn TrajectoryTutorial() -> Element {
             }
             p { class: "p-muted", { t!("tj-s5-p4") } }
             div { class: "code-block",
-                pre { code { { TJ_S5_C } } }
+                pre { code { { crate::code_loc::loc(TJ_S5_C) } } }
             }
             p { class: "p-muted", { t!("tj-s5-p5") } }
         }
@@ -776,10 +776,10 @@ pub fn TrajectoryTutorial() -> Element {
             h2 { class: "section-heading", { t!("tj-s6-title") } }
             p { class: "p-lead", { t!("tj-s6-p1") } }
             div { class: "code-lang-group",
-                pre { "data-lang": "c", code { { TJ_MAIN_C } } }
-                pre { "data-lang": "jni", code { { TJ_MAIN_JNI } } }
-                pre { "data-lang": "ffm", code { { TJ_MAIN_FFM } } }
-                pre { "data-lang": "rust", code { { TJ_MAIN_RUST } } }
+                pre { "data-lang": "c", code { { crate::code_loc::loc(TJ_MAIN_C) } } }
+                pre { "data-lang": "jni", code { { crate::code_loc::loc(TJ_MAIN_JNI) } } }
+                pre { "data-lang": "ffm", code { { crate::code_loc::loc(TJ_MAIN_FFM) } } }
+                pre { "data-lang": "rust", code { { crate::code_loc::loc(TJ_MAIN_RUST) } } }
             }
             p { class: "p-muted", { t!("tj-s6-p2") } }
             p { class: "p-muted", { t!("tj-s6-p3") } }

@@ -16,45 +16,45 @@ public static native int cosmosBodyLinvelOut(long world, long body, long outVelo
 public static native boolean cosmosWorldAddNBody(long world, long body, double mass);
 public static native double cosmosHillRadiusFor(long world, long body, double semiMajorAxis, double eccentricity);
 public static native int abiLastErrorCode();"##;
-const SOL_S2_C3: &str = r##"final double GM_SUN = 1.32712440018e20;          // m^3/s^2
-double[][] planets = {                            // a (m), e, mass (kg), radius (m)
-    {5.7909e10, 0.2056, 3.301e23, 2.44e6},        // Mercury
-    {1.08209e11, 0.0068, 4.867e24, 6.05e6},       // Venus
-    {1.49598e11, 0.0167, 5.972e24, 6.37e6},       // Earth
-    {2.27939e11, 0.0934, 6.417e23, 3.39e6},       // Mars
-    {7.7857e11, 0.0489, 1.898e27, 7.00e7},        // Jupiter
-    {1.43353e12, 0.0565, 5.683e26, 5.82e7},       // Saturn
-    {2.87246e12, 0.0457, 8.681e25, 2.54e7},       // Uranus
-    {4.49506e12, 0.0113, 1.024e26, 2.46e7},       // Neptune
+const SOL_S2_C3: &str = r##"final double GM_SUN = 1.32712440018e20;          // ⟦m^3/s^2|m^3/s^2⟧
+double[][] planets = {                            // ⟦a (m), e, mass (kg), radius (m)|a (m), e, mass (kg), radius (m)⟧
+    {5.7909e10, 0.2056, 3.301e23, 2.44e6},        // ⟦Mercury|Mercury⟧
+    {1.08209e11, 0.0068, 4.867e24, 6.05e6},       // ⟦Venus|Venus⟧
+    {1.49598e11, 0.0167, 5.972e24, 6.37e6},       // ⟦Earth|Earth⟧
+    {2.27939e11, 0.0934, 6.417e23, 3.39e6},       // ⟦Mars|Mars⟧
+    {7.7857e11, 0.0489, 1.898e27, 7.00e7},        // ⟦Jupiter|Jupiter⟧
+    {1.43353e12, 0.0565, 5.683e26, 5.82e7},       // ⟦Saturn|Saturn⟧
+    {2.87246e12, 0.0457, 8.681e25, 2.54e7},       // ⟦Uranus|Uranus⟧
+    {4.49506e12, 0.0113, 1.024e26, 2.46e7},       // ⟦Neptune|Neptune⟧
 };
 
-long world = cosmosWorldCreate(10.0, 8, 1, 2 /* Yoshida4 */, 1, 0.0);
+long world = cosmosWorldCreate(10.0, 8, 1, 2 /* ⟦Yoshida4|Yoshida4⟧ */, 1, 0.0);
 cosmosWorldSetCentralBody(world, 0);
 cosmosWorldAddCelestial(world, 0, 0);
 
 long[] bodies = new long[planets.length];
 for (int i = 0; i < planets.length; i++) {
     double a = planets[i][0], e = planets[i][1];
-    double rp = a * (1.0 - e);                      // perihelion distance
-    double vp = Math.sqrt(GM_SUN * (1.0 + e) / rp); // perihelion speed
+    double rp = a * (1.0 - e);                      // ⟦近日点距离|perihelion distance⟧
+    double vp = Math.sqrt(GM_SUN * (1.0 + e) / rp); // ⟦近日点速度|perihelion speed⟧
     bodies[i] = cosmosWorldInsertBody(world, cosmosSatelliteBuilder(
             planets[i][2], rp, 0, 0, 0, vp, 0, planets[i][3]));
 }
 
 long advancedMs = 0;
-for (int s = 0; s < 8640; s++) {                    // one day = 86400 s / 10 s
+for (int s = 0; s < 8640; s++) {                    // ⟦一天 = 86400 s / 10 s|one day = 86400 s / 10 s⟧
     int r = cosmosWorldStep(world, 10.0);
-    if (r < 0) {                                    // skipped: ask the error slot
+    if (r < 0) {                                    // ⟦跳过：查询错误槽|skipped: ask the error slot⟧
         System.out.println("skipped: " + r + " err=" + abiLastErrorCode());
         break;
     }
-    advancedMs += r;                                // success reports milliseconds
+    advancedMs += r;                                // ⟦成功时报告毫秒|success reports milliseconds⟧
 }
 System.out.printf("advanced %.2f hours%n", advancedMs / 3.6e6);
 
 String[] names = {"Mercury", "Venus", "Earth", "Mars", "Jupiter", "Saturn", "Uranus", "Neptune"};
 try (Arena arena = Arena.ofConfined()) {
-    MemorySegment p = arena.allocate(24);           // Vec3
+    MemorySegment p = arena.allocate(24);           // ⟦Vec3|Vec3⟧
     for (int i = 0; i < bodies.length; i++) {
         cosmosBodyTranslationOut(world, bodies[i], p.address());
         double x = p.get(ValueLayout.JAVA_DOUBLE, 0);
@@ -64,20 +64,20 @@ try (Arena arena = Arena.ofConfined()) {
     }
 }
 cosmosWorldDestroy(world);"##;
-const SOL_S3_C3: &str = r##"final double GM_EARTH = 3.986004418e14;             // m^3/s^2
+const SOL_S3_C3: &str = r##"final double GM_EARTH = 3.986004418e14;             // ⟦m^3/s^2|m^3/s^2⟧
 
-long world = cosmosWorldCreate(10.0, 8, 1, 2 /* Yoshida4 */, 1, 0.0);
-cosmosWorldSetCentralBody(world, 3);                // Earth at the origin
-cosmosWorldAddCelestial(world, 3, 4);               // Earth's field, degree 4
-if (cosmosWorldAddMoon(world, 0) < 0)               // the Moon as a gravity source
+long world = cosmosWorldCreate(10.0, 8, 1, 2 /* ⟦Yoshida4|Yoshida4⟧ */, 1, 0.0);
+cosmosWorldSetCentralBody(world, 3);                // ⟦地球位于原点|Earth at the origin⟧
+cosmosWorldAddCelestial(world, 3, 4);               // ⟦地球引力场，4 阶|Earth's field, degree 4⟧
+if (cosmosWorldAddMoon(world, 0) < 0)               // ⟦月球作为引力源|the Moon as a gravity source⟧
     throw new IllegalStateException("moon source: " + abiLastErrorCode());
 
 long moon = cosmosWorldInsertBody(world, cosmosSatelliteBuilder(
-        7.342e22, 3.844e8, 0, 0, 0, 1022.0, 0, 1.7374e6));   // 384 400 km, 1.022 km/s
+        7.342e22, 3.844e8, 0, 0, 0, 1022.0, 0, 1.7374e6));   // ⟦384 400 km, 1.022 km/s|384 400 km, 1.022 km/s⟧
 long geo = cosmosWorldInsertBody(world, cosmosSatelliteBuilder(
-        1000.0, 4.2164e7, 0, 0, 0, 3074.7, 0, 10.0));        // 42 164 km, 3.0747 km/s
+        1000.0, 4.2164e7, 0, 0, 0, 3074.7, 0, 10.0));        // ⟦42 164 km, 3.0747 km/s|42 164 km, 3.0747 km/s⟧
 
-for (int s = 0; s < 8640; s++) {                    // one day
+for (int s = 0; s < 8640; s++) {                    // ⟦一天|one day⟧
     if (cosmosWorldStep(world, 10.0) < 0) { System.out.println("skipped"); break; }
 }
 
@@ -89,7 +89,7 @@ try (Arena arena = Arena.ofConfined()) {
     System.out.printf("moon r = %.4e m, phase %6.2f deg%n",
             Math.hypot(mx, my), Math.toDegrees(Math.atan2(my, mx)));
 
-    // Same formula, mass ratios five orders of magnitude apart
+    // ⟦同一公式，质量比相差五个数量级|Same formula, mass ratios five orders of magnitude apart⟧
     System.out.printf("moon   Hill = %.3e m%n", cosmosHillRadiusFor(world, moon, 3.844e8, 0.0549));
     System.out.printf("GEO    Hill = %.3e m%n", cosmosHillRadiusFor(world, geo, 4.2164e7, 0.0));
 }
@@ -97,27 +97,27 @@ cosmosWorldDestroy(world);"##;
 const SOL_S4_C3: &str = r##"final double G = 6.6743e-11, M_SUN = 1.98892e30, AU = 1.495978707e11;
 
 double d = 0.2 * AU, r = d / 2.0;
-double vStar = Math.sqrt(G * M_SUN / (2.0 * d));          // 47.1 km/s
+double vStar = Math.sqrt(G * M_SUN / (2.0 * d));          // ⟦47.1 km/s|47.1 km/s⟧
 
-long world = cosmosWorldCreate(10.0, 8, 1, 2 /* Yoshida4 */, 1, (5.0e9) * (5.0e9));
+long world = cosmosWorldCreate(10.0, 8, 1, 2 /* ⟦Yoshida4|Yoshida4⟧ */, 1, (5.0e9) * (5.0e9));
 long starA = cosmosWorldInsertBody(world, cosmosSatelliteBuilder(
         M_SUN, -r, 0, 0, 0, -vStar, 0, 7.0e8));
 long starB = cosmosWorldInsertBody(world, cosmosSatelliteBuilder(
         M_SUN,  r, 0, 0, 0,  vStar, 0, 7.0e8));
-cosmosWorldAddNBody(world, starA, M_SUN);                  // pairwise attraction: one missing and it is not a binary
+cosmosWorldAddNBody(world, starA, M_SUN);                  // ⟦两两吸引：缺一个就不是双星|pairwise attraction: one missing and it is not a binary⟧
 cosmosWorldAddNBody(world, starB, M_SUN);
 
-// P-type planet: 1 AU, orbiting the barycentre as one 2 M_sun star
+// ⟦P 型行星：1 AU，像围绕一颗 2 M_sun 恒星一样绕质心运动|P-type planet: 1 AU, orbiting the barycentre as one 2 M_sun star⟧
 double rp = 1.0 * AU, vp = Math.sqrt(G * 2.0 * M_SUN / rp);
 long planet = cosmosWorldInsertBody(world, cosmosSatelliteBuilder(
         3.0e24, rp, 0, 0, 0, vp, 0, 7.0e7));
 
-// Slingshot: aim where starB will be after tEnc, plus a 4e9 m impact parameter
-double tEnc = 2.0e5;                                       // about 2.3 days
-double theta = vStar * tEnc / r;                           // angle the star sweeps
+// ⟦引力弹弓：瞄准 tEnc 后 starB 所在的位置，再加 4e9 m 的撞击参数|Slingshot: aim where starB will be after tEnc, plus a 4e9 m impact parameter⟧
+double tEnc = 2.0e5;                                       // ⟦约 2.3 天|about 2.3 days⟧
+double theta = vStar * tEnc / r;                           // ⟦恒星扫过的角度|angle the star sweeps⟧
 double bx = r * Math.cos(theta), by = r * Math.sin(theta);
-double sx = bx + 3.0e10, sy = by - 3.0e10;                 // launch point
-double ax = bx + 4.0e9,  ay = by + 4.0e9;                  // aim point
+double sx = bx + 3.0e10, sy = by - 3.0e10;                 // ⟦发射点|launch point⟧
+double ax = bx + 4.0e9,  ay = by + 4.0e9;                  // ⟦瞄准点|aim point⟧
 long probe = cosmosWorldInsertBody(world, cosmosSatelliteBuilder(
         1000.0, sx, sy, 0, (ax - sx) / tEnc, (ay - sy) / tEnc, 0, 10.0));
 
@@ -126,7 +126,7 @@ try (Arena arena = Arena.ofConfined()) {
     cosmosBodyLinvelOut(world, probe, v.address());
     double v0 = Math.hypot(v.get(ValueLayout.JAVA_DOUBLE, 0), v.get(ValueLayout.JAVA_DOUBLE, 8));
 
-    for (int s = 0; s < 20000; s++) {                      // 2e5 s, 10 s per step
+    for (int s = 0; s < 20000; s++) {                      // ⟦2e5 s，每步 10 s|2e5 s, 10 s per step⟧
         if (cosmosWorldStep(world, 10.0) < 0) break;
     }
 
@@ -146,19 +146,19 @@ try (Arena arena = Arena.ofConfined()) {
 cosmosWorldDestroy(world);"##;
 const SOL_S5_C3: &str = r##"final double G = 6.6743e-11, M_SUN = 1.98892e30, AU = 1.495978707e11;
 
-// inner binary: 0.2 AU, 1 M_sun + 1 M_sun
+// ⟦内双星：0.2 AU，1 M_sun + 1 M_sun|inner binary: 0.2 AU, 1 M_sun + 1 M_sun⟧
 double dIn = 0.2 * AU, rIn = dIn / 2.0;
 double vIn = Math.sqrt(G * M_SUN / (2.0 * dIn));
 
-// outer: a third 1 M_sun star at 5 AU; the whole system orbits the barycentre with zero net momentum
+// ⟦外层：第三颗 1 M_sun 恒星位于 5 AU；整个系统以零净动量绕质心运动|outer: a third 1 M_sun star at 5 AU; the whole system orbits the barycentre with zero net momentum⟧
 double dOut = 5.0 * AU, mTot = 3.0 * M_SUN;
 double vRel = Math.sqrt(G * mTot / dOut);
-double vAB = vRel * (M_SUN / mTot);            // the AB pair (2M) moves slower
+double vAB = vRel * (M_SUN / mTot);            // ⟦AB 对（2M）移动更慢|the AB pair (2M) moves slower⟧
 double vC  = vRel * (2.0 * M_SUN / mTot);
-double ab0 = -dOut * (M_SUN / mTot);           // where the AB barycentre sits
-double c0  =  dOut * (2.0 * M_SUN / mTot);     // where C sits
+double ab0 = -dOut * (M_SUN / mTot);           // ⟦AB 质心所在位置|where the AB barycentre sits⟧
+double c0  =  dOut * (2.0 * M_SUN / mTot);     // ⟦C 所在位置|where C sits⟧
 
-long world = cosmosWorldCreate(10.0, 8, 1, 2 /* Yoshida4 */, 1, (5.0e9) * (5.0e9));
+long world = cosmosWorldCreate(10.0, 8, 1, 2 /* ⟦Yoshida4|Yoshida4⟧ */, 1, (5.0e9) * (5.0e9));
 long starA = cosmosWorldInsertBody(world, cosmosSatelliteBuilder(
         M_SUN, ab0 - rIn, 0, 0, 0, vAB - vIn, 0, 7.0e8));
 long starB = cosmosWorldInsertBody(world, cosmosSatelliteBuilder(
@@ -167,9 +167,9 @@ long starC = cosmosWorldInsertBody(world, cosmosSatelliteBuilder(
         M_SUN, c0, 0, 0, 0, vC, 0, 7.0e8));
 cosmosWorldAddNBody(world, starA, M_SUN);
 cosmosWorldAddNBody(world, starB, M_SUN);
-cosmosWorldAddNBody(world, starC, M_SUN);       // without this one the third star is decoration
+cosmosWorldAddNBody(world, starC, M_SUN);       // ⟦没有这一项，第三颗恒星只是摆设|without this one the third star is decoration⟧
 
-// Slingshot: the outer star is slow, so aim at its position 1.6e5 s out plus a 3.5e9 m offset
+// ⟦引力弹弓：外层恒星较慢，因此瞄准它 1.6e5 s 后的位置并加上 3.5e9 m 的偏移|Slingshot: the outer star is slow, so aim at its position 1.6e5 s out plus a 3.5e9 m offset⟧
 double tEnc = 1.6e5;
 double cx = c0, cy = vC * tEnc;
 double sx = cx + 3.0e10, sy = cy - 3.0e10;
@@ -181,9 +181,9 @@ for (int s = 0; s < 16000; s++) {
     if (cosmosWorldStep(world, 10.0) < 0) break;
 }
 cosmosWorldDestroy(world);"##;
-const SOL_S6_C3: &str = r##"// CosmosBeltSpec is a 112-byte repr(C) record: parent@0, mu@8, a_min@16, a_max@24,
-// e_min@32, e_max@40, inc_min@48, inc_max@56, phase_min@64, phase_max@72,
-// radius_min@80, radius_max@88, count@96, seed@104
+const SOL_S6_C3: &str = r##"// ⟦CosmosBeltSpec 是 112 字节的 repr(C) 记录：parent@0、mu@8、a_min@16、a_max@24，|CosmosBeltSpec is a 112-byte repr(C) record: parent@0, mu@8, a_min@16, a_max@24,⟧
+// ⟦e_min@32, e_max@40, inc_min@48, inc_max@56, phase_min@64, phase_max@72,|e_min@32, e_max@40, inc_min@48, inc_max@56, phase_min@64, phase_max@72,⟧
+// ⟦radius_min@80, radius_max@88, count@96, seed@104|radius_min@80, radius_max@88, count@96, seed@104⟧
 public static native int cosmosBeltValidate(long spec);
 public static native int cosmosBeltParticle(long spec, long index, long outParticle);
 public static native int cosmosBeltParticlesNear(long spec, int frame, double x, double y, double z,
@@ -191,31 +191,31 @@ public static native int cosmosBeltParticlesNear(long spec, int frame, double x,
 
 final double G = 6.6743e-11, M_SUN = 1.98892e30, AU = 1.495978707e11;
 
-long world = cosmosWorldCreate(10.0, 8, 1, 2 /* Yoshida4 */, 1, 0.0);
-int root = cosmosFrameAddRoot(world);                      // the frame the belt hangs under
+long world = cosmosWorldCreate(10.0, 8, 1, 2 /* ⟦Yoshida4|Yoshida4⟧ */, 1, 0.0);
+int root = cosmosFrameAddRoot(world);                      // ⟦带所依附的坐标系|the frame the belt hangs under⟧
 
 try (Arena arena = Arena.ofConfined()) {
-    MemorySegment spec = arena.allocate(112, 8);           // CosmosBeltSpec
-    spec.set(ValueLayout.JAVA_INT, 0, root);               // parent
-    spec.set(ValueLayout.JAVA_DOUBLE, 8, G * M_SUN);       // mu: the Sun
-    spec.set(ValueLayout.JAVA_DOUBLE, 16, 2.2 * AU);       // a_min: inner edge of the main belt
-    spec.set(ValueLayout.JAVA_DOUBLE, 24, 3.3 * AU);       // a_max
-    spec.set(ValueLayout.JAVA_DOUBLE, 32, 0.0);            // e_min
-    spec.set(ValueLayout.JAVA_DOUBLE, 40, 0.2);            // e_max
-    spec.set(ValueLayout.JAVA_DOUBLE, 48, 0.0);            // inc_min
-    spec.set(ValueLayout.JAVA_DOUBLE, 56, 0.2);            // inc_max
-    spec.set(ValueLayout.JAVA_DOUBLE, 64, 0.0);            // phase_min
-    spec.set(ValueLayout.JAVA_DOUBLE, 72, 2 * Math.PI);    // phase_max
-    spec.set(ValueLayout.JAVA_DOUBLE, 80, 1.0e3);          // radius_min
-    spec.set(ValueLayout.JAVA_DOUBLE, 88, 5.0e5);          // radius_max
-    spec.set(ValueLayout.JAVA_LONG, 96, 100_000L);         // count: the nominal population
-    spec.set(ValueLayout.JAVA_LONG, 104, 42L);             // seed: change it for another belt
+    MemorySegment spec = arena.allocate(112, 8);           // ⟦CosmosBeltSpec|CosmosBeltSpec⟧
+    spec.set(ValueLayout.JAVA_INT, 0, root);               // ⟦parent|parent⟧
+    spec.set(ValueLayout.JAVA_DOUBLE, 8, G * M_SUN);       // ⟦mu：太阳|mu: the Sun⟧
+    spec.set(ValueLayout.JAVA_DOUBLE, 16, 2.2 * AU);       // ⟦a_min：主带内缘|a_min: inner edge of the main belt⟧
+    spec.set(ValueLayout.JAVA_DOUBLE, 24, 3.3 * AU);       // ⟦a_max|a_max⟧
+    spec.set(ValueLayout.JAVA_DOUBLE, 32, 0.0);            // ⟦e_min|e_min⟧
+    spec.set(ValueLayout.JAVA_DOUBLE, 40, 0.2);            // ⟦e_max|e_max⟧
+    spec.set(ValueLayout.JAVA_DOUBLE, 48, 0.0);            // ⟦inc_min|inc_min⟧
+    spec.set(ValueLayout.JAVA_DOUBLE, 56, 0.2);            // ⟦inc_max|inc_max⟧
+    spec.set(ValueLayout.JAVA_DOUBLE, 64, 0.0);            // ⟦phase_min|phase_min⟧
+    spec.set(ValueLayout.JAVA_DOUBLE, 72, 2 * Math.PI);    // ⟦phase_max|phase_max⟧
+    spec.set(ValueLayout.JAVA_DOUBLE, 80, 1.0e3);          // ⟦radius_min|radius_min⟧
+    spec.set(ValueLayout.JAVA_DOUBLE, 88, 5.0e5);          // ⟦radius_max|radius_max⟧
+    spec.set(ValueLayout.JAVA_LONG, 96, 100_000L);         // ⟦count：标称数量|count: the nominal population⟧
+    spec.set(ValueLayout.JAVA_LONG, 104, 42L);             // ⟦seed：改动它以得到另一条带|seed: change it for another belt⟧
 
     if (cosmosBeltValidate(spec.address()) != 0)
         throw new IllegalStateException("belt spec rejected: " + abiLastErrorCode());
 
-    // Derive body 7: its position is in the belt's parent frame, its radius in range
-    MemorySegment p = arena.allocate(40, 8);               // CosmosBeltParticle
+    // ⟦推导刚体 7：其位置在带的父坐标系中，半径在范围内|Derive body 7: its position is in the belt's parent frame, its radius in range⟧
+    MemorySegment p = arena.allocate(40, 8);               // ⟦CosmosBeltParticle|CosmosBeltParticle⟧
     cosmosBeltParticle(spec.address(), 7, p.address());
     System.out.printf("body 7: frame=%d  (%.3e, %.3e, %.3e) m, R=%.0f m%n",
             p.get(ValueLayout.JAVA_INT, 0),
@@ -224,7 +224,7 @@ try (Arena arena = Arena.ofConfined()) {
             p.get(ValueLayout.JAVA_DOUBLE, 24),
             p.get(ValueLayout.JAVA_DOUBLE, 32));
 
-    // Near-field sample for rendering: the cost is the budget, not the population
+    // ⟦用于渲染的近场采样：开销由预算而非粒子数量决定|Near-field sample for rendering: the cost is the budget, not the population⟧
     MemorySegment hits = arena.allocate(40L * 64, 8);
     MemorySegment written = arena.allocate(4);
     int status = cosmosBeltParticlesNear(spec.address(), root,
@@ -237,7 +237,7 @@ try (Arena arena = Arena.ofConfined()) {
 cosmosWorldDestroy(world);"##;
 const SOL_S7_C3: &str = r##"final double G = 6.6743e-11, M_SUN = 1.98892e30, AU = 1.495978707e11;
 
-// Compact hierarchical triple: 0.05 AU inner binary, 0.3 AU outer star (placed as in demo four)
+// ⟦紧凑分层三星：0.05 AU 内双星、0.3 AU 外层恒星（按演示四放置）|Compact hierarchical triple: 0.05 AU inner binary, 0.3 AU outer star (placed as in demo four)⟧
 double dIn = 0.05 * AU, rIn = dIn / 2.0;
 double vIn = Math.sqrt(G * M_SUN / (2.0 * dIn));
 double dOut = 0.3 * AU, mTot = 3.0 * M_SUN;
@@ -245,7 +245,7 @@ double vRel = Math.sqrt(G * mTot / dOut);
 double vAB = vRel * (M_SUN / mTot), vC = vRel * (2.0 * M_SUN / mTot);
 double ab0 = -dOut * (M_SUN / mTot), c0 = dOut * (2.0 * M_SUN / mTot);
 
-long world = cosmosWorldCreate(10.0, 8, 1, 2 /* Yoshida4 */, 1, (2.0e9) * (2.0e9));
+long world = cosmosWorldCreate(10.0, 8, 1, 2 /* ⟦Yoshida4|Yoshida4⟧ */, 1, (2.0e9) * (2.0e9));
 long starA = cosmosWorldInsertBody(world, cosmosSatelliteBuilder(
         M_SUN, ab0 - rIn, 0, 0, 0, vAB - vIn, 0, 7.0e8));
 long starB = cosmosWorldInsertBody(world, cosmosSatelliteBuilder(
@@ -256,7 +256,7 @@ cosmosWorldAddNBody(world, starA, M_SUN);
 cosmosWorldAddNBody(world, starB, M_SUN);
 cosmosWorldAddNBody(world, starC, M_SUN);
 
-// The probe: 3e10 m outside the outer star, along -x, with an 8e9 m offset in y
+// ⟦探测器：位于外层恒星外 3e10 m，沿 -x，并在 y 方向偏移 8e9 m|The probe: 3e10 m outside the outer star, along -x, with an 8e9 m offset in y⟧
 long probe = cosmosWorldInsertBody(world, cosmosSatelliteBuilder(
         1000.0, c0 + 3.0e10, 8.0e9, 0, -2.0e5, 0, 0, 10.0));
 
@@ -266,7 +266,7 @@ try (Arena arena = Arena.ofConfined()) {
     double v0 = Math.hypot(v.get(ValueLayout.JAVA_DOUBLE, 0), v.get(ValueLayout.JAVA_DOUBLE, 8));
 
     double minC = Double.POSITIVE_INFINITY, minAB = Double.POSITIVE_INFINITY;
-    for (int s = 0; s < 30000; s++) {                      // 3e5 s, 10 s per step
+    for (int s = 0; s < 30000; s++) {                      // ⟦3e5 s，每步 10 s|3e5 s, 10 s per step⟧
         if (cosmosWorldStep(world, 10.0) < 0) break;
 
         cosmosBodyTranslationOut(world, probe, p.address());
@@ -289,17 +289,17 @@ try (Arena arena = Arena.ofConfined()) {
     System.out.printf("speed %.1f -> %.1f km/s (%+.0f%%)%n", v0 / 1e3, v1 / 1e3, (v1 / v0 - 1.0) * 100.0);
 }
 cosmosWorldDestroy(world);"##;
-const SOL_S8_C3: &str = r##"// The correct circular speed for n equal stars on a ring
+const SOL_S8_C3: &str = r##"// ⟦n 颗等质量恒星在环上的正确圆轨道速度|The correct circular speed for n equal stars on a ring⟧
 static double ringSpeed(int n, double radius) {
     double sum = 0.0;
     for (int k = 1; k < n; k++) sum += 1.0 / Math.sin(Math.PI * k / n);
     return Math.sqrt(6.6743e-11 * 1.98892e30 * sum / (4.0 * radius));
 }
 
-// Run `crossings` crossing times and return the worst relative radius deviation
+// ⟦运行 `crossings` 次穿越并返回最差的相对半径偏差|Run `crossings` crossing times and return the worst relative radius deviation⟧
 static double preview(int n, double radius, double crossings) {
     final double M_SUN = 1.98892e30;
-    long world = cosmosWorldCreate(10.0, 8, 1, 2 /* Yoshida4 */, 1, (5.0e8) * (5.0e8));
+    long world = cosmosWorldCreate(10.0, 8, 1, 2 /* ⟦Yoshida4|Yoshida4⟧ */, 1, (5.0e8) * (5.0e8));
     double v = ringSpeed(n, radius);
 
     long[] stars = new long[n];
@@ -332,7 +332,7 @@ static double preview(int n, double radius, double crossings) {
     return worst;
 }
 
-// Preview three configurations
+// ⟦预览三种构型|Preview three configurations⟧
 double radius = 0.02 * 1.495978707e11;
 System.out.printf("N=2 %.1f%%   N=3 %.1f%%   N=5 %.1f%%%n",
         preview(2, radius, 6) * 100.0,
@@ -342,7 +342,7 @@ const SOL_S9_C5: &str = r##"final double G = 6.6743e-11, M_SUN = 1.98892e30, AU 
 final int N_SUNS = 10;
 final double RING_R = 0.05 * AU, PLANET_R = 0.3 * AU, PLANET_MASS = 5.972e24;
 
-// The correct ring speed: the centre's pull plus the ring neighbours'
+// ⟦正确的环速：中心引力加上环上邻居的引力|The correct ring speed: the centre's pull plus the ring neighbours'⟧
 static double ringSpeed(int ring, double radius) {
     double sum = 0.0;
     for (int k = 1; k < ring; k++) sum += 1.0 / Math.sin(Math.PI * k / ring);
@@ -355,28 +355,28 @@ static long sun(long world, double mass, double px, double py, double pz,
                 double vx, double vy, double vz) {
     long b = cosmosWorldInsertBody(world,
             cosmosSatelliteBuilder(mass, px, py, pz, vx, vy, vz, 7.0e8));
-    cosmosWorldAddNBody(world, b, mass);           // every sun needs its n-body mass
+    cosmosWorldAddNBody(world, b, mass);           // ⟦每颗太阳都需要其 n 体质量|every sun needs its n-body mass⟧
     return b;
 }
 
-// ── Phase one: ten suns ──
-long w1 = cosmosWorldCreate(10.0, 1 /* solver */, 0 /* ccd */, 2 /* Yoshida4 */, 1, (2.0e9) * (2.0e9));
-sun(w1, M_SUN, 0, 0, 0, 0, 0, 0);                  // the sun at the barycentre
+// ⟦── 第一阶段：十颗太阳 ──|── Phase one: ten suns ──⟧
+long w1 = cosmosWorldCreate(10.0, 1 /* ⟦solver|solver⟧ */, 0 /* ⟦ccd|ccd⟧ */, 2 /* ⟦Yoshida4|Yoshida4⟧ */, 1, (2.0e9) * (2.0e9));
+sun(w1, M_SUN, 0, 0, 0, 0, 0, 0);                  // ⟦位于质心的太阳|the sun at the barycentre⟧
 double vRing = ringSpeed(N_SUNS - 1, RING_R);
 for (int i = 0; i < N_SUNS - 1; i++) {
     double th = 2.0 * Math.PI * i / (N_SUNS - 1);
     sun(w1, M_SUN, RING_R * Math.cos(th), RING_R * Math.sin(th), 0,
             -vRing * Math.sin(th), vRing * Math.cos(th), 0);
 }
-double v10 = Math.sqrt(G * N_SUNS * M_SUN / PLANET_R);   // 172 km/s
+double v10 = Math.sqrt(G * N_SUNS * M_SUN / PLANET_R);   // ⟦172 km/s|172 km/s⟧
 long planet = cosmosWorldInsertBody(w1, cosmosSatelliteBuilder(
         PLANET_MASS, PLANET_R, 0, 0, 0, v10, 0, 7.0e7));
 
-for (int s = 0; s < 5000; s++) cosmosWorldStep(w1, 10.0);   // 5e4 s
-double[] state = readState(w1, planet);                     // {x, y, z, vx, vy, vz}
+for (int s = 0; s < 5000; s++) cosmosWorldStep(w1, 10.0);   // ⟦5e4 s|5e4 s⟧
+double[] state = readState(w1, planet);                     // ⟦{x, y, z, vx, vy, vz}|{x, y, z, vx, vy, vz}⟧
 cosmosWorldDestroy(w1);
 
-// ── The nine arrows: carry the state into a world that only has one sun ──
+// ⟦── 九支箭：把状态带入只有一颗太阳的世界 ──|── The nine arrows: carry the state into a world that only has one sun ──⟧
 long w2 = cosmosWorldCreate(10.0, 1, 0, 2, 1, (2.0e9) * (2.0e9));
 sun(w2, M_SUN, 0, 0, 0, 0, 0, 0);
 long survivor = cosmosWorldInsertBody(w2, cosmosSatelliteBuilder(PLANET_MASS,
@@ -393,12 +393,12 @@ System.out.printf("after 5e4 s: radius %.4e -> %.4e m (leaving)%n",
         r0, Math.hypot(drifting[0], drifting[1]));
 cosmosWorldDestroy(w2);
 
-// ── Phase three: the disc (or one more arrow) takes the excess energy away ──
+// ⟦── 第三阶段：圆盘（或多一支箭）带走多余能量 ──|── Phase three: the disc (or one more arrow) takes the excess energy away ──⟧
 long w3 = cosmosWorldCreate(10.0, 1, 0, 2, 1, (2.0e9) * (2.0e9));
 sun(w3, M_SUN, 0, 0, 0, 0, 0, 0);
 double r3 = Math.hypot(drifting[0], drifting[1]);
 double vCirc = Math.sqrt(G * M_SUN / r3);
-double k = vCirc / Math.hypot(drifting[3], drifting[4]);   // ~0.314
+double k = vCirc / Math.hypot(drifting[3], drifting[4]);   // ⟦~0.314|~0.314⟧
 long settled = cosmosWorldInsertBody(w3, cosmosSatelliteBuilder(PLANET_MASS,
         drifting[0], drifting[1], drifting[2],
         drifting[3] * k, drifting[4] * k, drifting[5] * k, 7.0e7));
@@ -409,7 +409,7 @@ System.out.printf("phase three: radius %.4e -> %.4e m, period %.1f days (Kepler 
         r3, Math.hypot(after[0], after[1]), 2 * Math.PI * r3 / vCirc / 86400.0);
 cosmosWorldDestroy(w3);"##;
 
-const SOL_S9_C5_C: &str = r##"/* SOL_S9_C5 in C: ten suns, the planet's escape, and the disc that catches it. */
+const SOL_S9_C5_C: &str = r##"/* ⟦C 中的 SOL_S9_C5：十颗太阳、行星的逃逸，以及捕获它的圆盘。|SOL_S9_C5 in C: ten suns, the planet's escape, and the disc that catches it.⟧ */
 #include "cosmos.h"
 #include <math.h>
 #include <stdio.h>
@@ -422,7 +422,7 @@ const SOL_S9_C5_C: &str = r##"/* SOL_S9_C5 in C: ten suns, the planet's escape, 
 #define PLANET_R    (0.3 * AU)
 #define PLANET_MASS 5.972e24
 
-/* The correct ring speed: the centre's pull plus the ring neighbours'. */
+/* ⟦正确的环速：中心引力加上环上邻居的引力。|The correct ring speed: the centre's pull plus the ring neighbours'.⟧ */
 static double ring_speed(int ring, double radius) {
     double sum = 0.0;
     for (int k = 1; k < ring; k++) sum += 1.0 / sin(3.141592653589793 * k / ring);
@@ -436,11 +436,11 @@ static uint64_t insert_sun(struct CosmosWorld *world, double mass,
                            double vx, double vy, double vz) {
     uint64_t b = cosmos_world_insert_body(world,
             cosmos_satellite_builder(mass, px, py, pz, vx, vy, vz, 7.0e8));
-    cosmos_world_add_n_body(world, b, mass);       /* every sun needs its n-body mass */
+    cosmos_world_add_n_body(world, b, mass);       /* ⟦每颗太阳都需要其 n 体质量|every sun needs its n-body mass⟧ */
     return b;
 }
 
-/* {x, y, z, vx, vy, vz}: two out entries, one call each. */
+/* ⟦{x, y, z, vx, vy, vz}：两个 out 参数，每次调用一个。|{x, y, z, vx, vy, vz}: two out entries, one call each.⟧ */
 static void read_state(struct CosmosWorld *world, uint64_t body, double state[6]) {
     struct Vec3 p, v;
     cosmos_body_translation_out(world, body, &p);
@@ -452,25 +452,25 @@ static void read_state(struct CosmosWorld *world, uint64_t body, double state[6]
 int main(void) {
     double state[6], drifting[6], after[6];
 
-    /* -- Phase one: ten suns -- */
-    struct CosmosWorld *w1 = cosmos_world_create(10.0, 1 /* solver */, 0 /* ccd */,
-            2 /* Yoshida4 */, 1, (2.0e9) * (2.0e9));
-    insert_sun(w1, M_SUN, 0, 0, 0, 0, 0, 0);       /* the sun at the barycentre */
+    /* ⟦-- 第一阶段：十颗太阳 --|-- Phase one: ten suns --⟧ */
+    struct CosmosWorld *w1 = cosmos_world_create(10.0, 1 /* ⟦solver|solver⟧ */, 0 /* ⟦ccd|ccd⟧ */,
+            2 /* ⟦Yoshida4|Yoshida4⟧ */, 1, (2.0e9) * (2.0e9));
+    insert_sun(w1, M_SUN, 0, 0, 0, 0, 0, 0);       /* ⟦位于质心的太阳|the sun at the barycentre⟧ */
     double v_ring = ring_speed(N_SUNS - 1, RING_R);
     for (int i = 0; i < N_SUNS - 1; i++) {
         double th = 2.0 * 3.141592653589793 * i / (N_SUNS - 1);
         insert_sun(w1, M_SUN, RING_R * cos(th), RING_R * sin(th), 0,
                    -v_ring * sin(th), v_ring * cos(th), 0);
     }
-    double v10 = sqrt(G * N_SUNS * M_SUN / PLANET_R);   /* 172 km/s */
+    double v10 = sqrt(G * N_SUNS * M_SUN / PLANET_R);   /* ⟦172 km/s|172 km/s⟧ */
     uint64_t planet = cosmos_world_insert_body(w1, cosmos_satellite_builder(
             PLANET_MASS, PLANET_R, 0, 0, 0, v10, 0, 7.0e7));
 
-    for (int s = 0; s < 5000; s++) cosmos_world_step(w1, 10.0);   /* 5e4 s */
+    for (int s = 0; s < 5000; s++) cosmos_world_step(w1, 10.0);   /* ⟦5e4 s|5e4 s⟧ */
     read_state(w1, planet, state);
     cosmos_world_destroy(w1);
 
-    /* -- The nine arrows: carry the state into a world that only has one sun -- */
+    /* ⟦-- 九支箭：把状态带入只有一颗太阳的世界 --|-- The nine arrows: carry the state into a world that only has one sun --⟧ */
     struct CosmosWorld *w2 = cosmos_world_create(10.0, 1, 0, 2, 1, (2.0e9) * (2.0e9));
     insert_sun(w2, M_SUN, 0, 0, 0, 0, 0, 0);
     uint64_t survivor = cosmos_world_insert_body(w2, cosmos_satellite_builder(PLANET_MASS,
@@ -487,12 +487,12 @@ int main(void) {
            r0, hypot(drifting[0], drifting[1]));
     cosmos_world_destroy(w2);
 
-    /* -- Phase three: the disc (or one more arrow) takes the excess energy away -- */
+    /* ⟦-- 第三阶段：圆盘（或多一支箭）带走多余能量 --|-- Phase three: the disc (or one more arrow) takes the excess energy away --⟧ */
     struct CosmosWorld *w3 = cosmos_world_create(10.0, 1, 0, 2, 1, (2.0e9) * (2.0e9));
     insert_sun(w3, M_SUN, 0, 0, 0, 0, 0, 0);
     double r3 = hypot(drifting[0], drifting[1]);
     double v_circ = sqrt(G * M_SUN / r3);
-    double k = v_circ / hypot(drifting[3], drifting[4]);   /* ~0.314 */
+    double k = v_circ / hypot(drifting[3], drifting[4]);   /* ⟦~0.314|~0.314⟧ */
     uint64_t settled = cosmos_world_insert_body(w3, cosmos_satellite_builder(PLANET_MASS,
             drifting[0], drifting[1], drifting[2],
             drifting[3] * k, drifting[4] * k, drifting[5] * k, 7.0e7));
@@ -505,8 +505,8 @@ int main(void) {
     return 0;
 }"##;
 
-const SOL_S9_C5_FFM: &str = r##"// SolarNineFfm.java -- the same three phases with no binding layer: every entry by
-// its C symbol name.
+const SOL_S9_C5_FFM: &str = r##"// ⟦SolarNineFfm.java -- 没有绑定层的同样三个阶段：每个入口都按|SolarNineFfm.java -- the same three phases with no binding layer: every entry by⟧
+// ⟦其 C 符号名调用。|its C symbol name.⟧
 package org.polaris2023.mps;
 
 import java.lang.foreign.Arena;
@@ -525,7 +525,7 @@ public final class SolarNineFfm {
     private static final double RING_R = 0.05 * AU, PLANET_R = 0.3 * AU, PLANET_MASS = 5.972e24;
 
     private static final MemoryLayout VEC3 = MemoryLayout.structLayout(C_DOUBLE, C_DOUBLE, C_DOUBLE);
-    // struct Bool is one byte, so a Bool return is a group, not a scalar.
+    // ⟦struct Bool 是一字节，因此 Bool 返回值是一个组，而非标量。|struct Bool is one byte, so a Bool return is a group, not a scalar.⟧
     private static final MemoryLayout BOOL = MemoryLayout.structLayout(JAVA_BYTE);
     private static final Linker LINKER = Linker.nativeLinker();
 
@@ -533,7 +533,7 @@ public final class SolarNineFfm {
         return LINKER.downcallHandle(lib.find(name).orElseThrow(), fd);
     }
 
-    // The correct ring speed: the centre's pull plus the ring neighbours'.
+    // ⟦正确的环速：中心引力加上环上邻居的引力。|The correct ring speed: the centre's pull plus the ring neighbours'.⟧
     private static double ringSpeed(int ring, double radius) {
         double sum = 0.0;
         for (int k = 1; k < ring; k++) sum += 1.0 / Math.sin(Math.PI * k / ring);
@@ -543,7 +543,7 @@ public final class SolarNineFfm {
     }
 
     public static void main(String[] args) throws Throwable {
-        System.load(args[0]);                        // the mps-jni cdylib
+        System.load(args[0]);                        // ⟦mps-jni 动态库|the mps-jni cdylib⟧
         SymbolLookup lib = SymbolLookup.loaderLookup();
 
         try (Arena arena = Arena.ofConfined()) {
@@ -572,7 +572,7 @@ public final class SolarNineFfm {
 
             MemorySegment p = arena.allocate(VEC3), v = arena.allocate(VEC3);
 
-            // -- Phase one: ten suns --
+            // ⟦-- 第一阶段：十颗太阳 --|-- Phase one: ten suns --⟧
             MemorySegment w1 = (MemorySegment) worldCreate.invokeExact(
                     10.0, 1, 0, 2, 1, 2.0e9 * 2.0e9);
             if (w1.address() == 0L) throw new IllegalStateException("world creation failed");
@@ -584,18 +584,18 @@ public final class SolarNineFfm {
                         RING_R * Math.cos(th), RING_R * Math.sin(th), 0.0,
                         -vRing * Math.sin(th), vRing * Math.cos(th), 0.0);
             }
-            double v10 = Math.sqrt(G * N_SUNS * M_SUN / PLANET_R);   // 172 km/s
+            double v10 = Math.sqrt(G * N_SUNS * M_SUN / PLANET_R);   // ⟦172 km/s|172 km/s⟧
             long planet = (long) insert.invokeExact(w1, (MemorySegment) satellite.invokeExact(
                     PLANET_MASS, PLANET_R, 0.0, 0.0, 0.0, v10, 0.0, 7.0e7));
             if (planet == 0L) throw new IllegalStateException("planet insert failed");
 
-            for (int s = 0; s < 5000; s++) {         // 5e4 s
+            for (int s = 0; s < 5000; s++) {         // ⟦5e4 s|5e4 s⟧
                 if ((int) step.invokeExact(w1, 10.0) < 0) break;
             }
             double[] state = readState(translation, linvel, w1, planet, p, v);
             worldDestroy.invokeExact(w1);
 
-            // -- The nine arrows: carry the state into a world that only has one sun --
+            // ⟦-- 九支箭：把状态带入只有一颗太阳的世界 --|-- The nine arrows: carry the state into a world that only has one sun --⟧
             MemorySegment w2 = (MemorySegment) worldCreate.invokeExact(
                     10.0, 1, 0, 2, 1, 2.0e9 * 2.0e9);
             if (w2.address() == 0L) throw new IllegalStateException("world creation failed");
@@ -618,14 +618,14 @@ public final class SolarNineFfm {
                     r0, Math.hypot(drifting[0], drifting[1]));
             worldDestroy.invokeExact(w2);
 
-            // -- Phase three: the disc (or one more arrow) takes the excess energy away --
+            // ⟦-- 第三阶段：圆盘（或多一支箭）带走多余能量 --|-- Phase three: the disc (or one more arrow) takes the excess energy away --⟧
             MemorySegment w3 = (MemorySegment) worldCreate.invokeExact(
                     10.0, 1, 0, 2, 1, 2.0e9 * 2.0e9);
             if (w3.address() == 0L) throw new IllegalStateException("world creation failed");
             insertSun(insert, satellite, addNBody, w3, M_SUN, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
             double r3 = Math.hypot(drifting[0], drifting[1]);
             double vCirc = Math.sqrt(G * M_SUN / r3);
-            double k = vCirc / Math.hypot(drifting[3], drifting[4]);   // ~0.314
+            double k = vCirc / Math.hypot(drifting[3], drifting[4]);   // ⟦~0.314|~0.314⟧
             long settled = (long) insert.invokeExact(w3, (MemorySegment) satellite.invokeExact(
                     PLANET_MASS, drifting[0], drifting[1], drifting[2],
                     drifting[3] * k, drifting[4] * k, drifting[5] * k, 7.0e7));
@@ -648,7 +648,7 @@ public final class SolarNineFfm {
                                   double vx, double vy, double vz) throws Throwable {
         long b = (long) insert.invokeExact(world,
                 (MemorySegment) satellite.invokeExact(mass, px, py, pz, vx, vy, vz, 7.0e8));
-        // Every sun needs its n-body mass, or the ring is decoration.
+        // ⟦每颗太阳都需要其 n 体质量，否则环只是摆设。|Every sun needs its n-body mass, or the ring is decoration.⟧
         byte added = (byte) addNBody.invokeExact(world, b, mass);
         if (b == 0L || added == 0) throw new IllegalStateException("sun insert failed");
     }
@@ -671,7 +671,7 @@ public final class SolarNineFfm {
 
 // The ten-sun scene from a Rust host: cosmos.h is the only contract, so the
 // opaque handles, the by-value Vec3 and every entry are declared here.
-const SOL_S9_C5_RUST: &str = r##"// solar_nine.rs -- the same three phases through the C ABI from a Rust host.
+const SOL_S9_C5_RUST: &str = r##"// ⟦solar_nine.rs -- 从 Rust 宿主通过 C ABI 执行同样的三个阶段。|solar_nine.rs -- the same three phases through the C ABI from a Rust host.⟧
 
 use std::f64::consts::PI;
 
@@ -683,8 +683,8 @@ struct Vec3 {
     z: f64,
 }
 
-// struct Bool is one byte in the header; this program passes none, but the
-// layout is declared so the mirror stays complete.
+// ⟦头文件中 struct Bool 是一字节；本程序不传入它，但|struct Bool is one byte in the header; this program passes none, but the⟧
+// ⟦仍声明其布局，以保持镜像完整。|layout is declared so the mirror stays complete.⟧
 #[repr(C)]
 struct Bool {
     _0: u8,
@@ -738,7 +738,7 @@ const RING_R: f64 = 0.05 * AU;
 const PLANET_R: f64 = 0.3 * AU;
 const PLANET_MASS: f64 = 5.972e24;
 
-// The correct ring speed: the centre's pull plus the ring neighbours'.
+// ⟦正确的环速：中心引力加上环上邻居的引力。|The correct ring speed: the centre's pull plus the ring neighbours'.⟧
 fn ring_speed(ring: usize, radius: f64) -> f64 {
     let mut sum = 0.0;
     for k in 1..ring {
@@ -749,7 +749,7 @@ fn ring_speed(ring: usize, radius: f64) -> f64 {
     (central + neighbours).sqrt()
 }
 
-// Every sun needs its n-body mass, or the ring is decoration.
+// ⟦每颗太阳都需要其 n 体质量，否则环只是摆设。|Every sun needs its n-body mass, or the ring is decoration.⟧
 unsafe fn insert_sun(
     world: *mut CosmosWorld,
     mass: f64,
@@ -775,7 +775,7 @@ unsafe fn insert_sun(
     }
 }
 
-// {x, y, z, vx, vy, vz}: two out entries, one call each.
+// ⟦{x, y, z, vx, vy, vz}：两个 out 参数，每次调用一个。|{x, y, z, vx, vy, vz}: two out entries, one call each.⟧
 unsafe fn read_state(world: *mut CosmosWorld, body: u64) -> [f64; 6] {
     unsafe {
         let mut p = Vec3::default();
@@ -788,10 +788,10 @@ unsafe fn read_state(world: *mut CosmosWorld, body: u64) -> [f64; 6] {
 
 fn main() {
     unsafe {
-        // ---- Phase one: ten suns -------------------------------------------
+        // ⟦---- 第一阶段：十颗太阳 -------------------------------------------|---- Phase one: ten suns -------------------------------------------⟧
         let w1 = cosmos_world_create(10.0, 1, 0, 2, 1, 2.0e9 * 2.0e9);
         assert!(!w1.is_null(), "world creation failed");
-        insert_sun(w1, M_SUN, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0); // at the barycentre
+        insert_sun(w1, M_SUN, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0); // ⟦位于质心|at the barycentre⟧
         let v_ring = ring_speed(N_SUNS - 1, RING_R);
         for i in 0..N_SUNS - 1 {
             let th = 2.0 * PI * i as f64 / (N_SUNS - 1) as f64;
@@ -806,7 +806,7 @@ fn main() {
                 0.0,
             );
         }
-        let v10 = (G * N_SUNS as f64 * M_SUN / PLANET_R).sqrt(); // 172 km/s
+        let v10 = (G * N_SUNS as f64 * M_SUN / PLANET_R).sqrt(); // ⟦172 km/s|172 km/s⟧
         let planet = cosmos_world_insert_body(
             w1,
             cosmos_satellite_builder(PLANET_MASS, PLANET_R, 0.0, 0.0, 0.0, v10, 0.0, 7.0e7),
@@ -814,7 +814,7 @@ fn main() {
         assert_ne!(planet, 0, "planet insert failed");
 
         for _ in 0..5000 {
-            // 5e4 s
+            // ⟦5e4 s|5e4 s⟧
             if cosmos_world_step(w1, 10.0) < 0 {
                 break;
             }
@@ -822,7 +822,7 @@ fn main() {
         let state = read_state(w1, planet);
         cosmos_world_destroy(w1);
 
-        // ---- The nine arrows: carry the state into a world with one sun -----
+        // ⟦---- 九支箭：把状态带入只有一颗太阳的世界 -----|---- The nine arrows: carry the state into a world with one sun -----⟧
         let w2 = cosmos_world_create(10.0, 1, 0, 2, 1, 2.0e9 * 2.0e9);
         assert!(!w2.is_null(), "world creation failed");
         insert_sun(w2, M_SUN, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
@@ -863,13 +863,13 @@ fn main() {
         );
         cosmos_world_destroy(w2);
 
-        // ---- Phase three: the disc takes the excess energy away -------------
+        // ⟦---- 第三阶段：圆盘带走多余能量 -------------|---- Phase three: the disc takes the excess energy away -------------⟧
         let w3 = cosmos_world_create(10.0, 1, 0, 2, 1, 2.0e9 * 2.0e9);
         assert!(!w3.is_null(), "world creation failed");
         insert_sun(w3, M_SUN, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
         let r3 = drifting[0].hypot(drifting[1]);
         let v_circ = (G * M_SUN / r3).sqrt();
-        let k = v_circ / drifting[3].hypot(drifting[4]); // ~0.314
+        let k = v_circ / drifting[3].hypot(drifting[4]); // ⟦~0.314|~0.314⟧
         let settled = cosmos_world_insert_body(
             w3,
             cosmos_satellite_builder(
@@ -922,7 +922,7 @@ pub fn SolarTutorial() -> Element {
                 p { class: "p-lead", { t!("sol-s1-p1") } }
                 p { class: "p-muted", { t!("sol-s1-p2") } }
                 div { class: "code-block",
-                    pre { code { { SOL_S1_C3 } } }
+                    pre { code { { crate::code_loc::loc(SOL_S1_C3) } } }
                 }
             }
 
@@ -936,7 +936,7 @@ pub fn SolarTutorial() -> Element {
                     li { { t!("sol-s2-ol2-4") } }
                 }
                 div { class: "code-block",
-                    pre { code { { SOL_S2_C3 } } }
+                    pre { code { { crate::code_loc::loc(SOL_S2_C3) } } }
                 }
                 p { class: "p-muted", { t!("sol-s2-p4") } }
                 p { class: "p-muted", { t!("sol-s2-p5") } }
@@ -952,7 +952,7 @@ pub fn SolarTutorial() -> Element {
                     li { { t!("sol-s3-ol2-4") } }
                 }
                 div { class: "code-block",
-                    pre { code { { SOL_S3_C3 } } }
+                    pre { code { { crate::code_loc::loc(SOL_S3_C3) } } }
                 }
                 p { class: "p-muted", { t!("sol-s3-p4") } }
                 p { class: "p-muted", { t!("sol-s3-p5") } }
@@ -969,7 +969,7 @@ pub fn SolarTutorial() -> Element {
                     li { { t!("sol-s4-ol2-5") } }
                 }
                 div { class: "code-block",
-                    pre { code { { SOL_S4_C3 } } }
+                    pre { code { { crate::code_loc::loc(SOL_S4_C3) } } }
                 }
                 p { class: "p-muted", { t!("sol-s4-p4") } }
                 p { class: "p-muted", { t!("sol-s4-p5") } }
@@ -985,7 +985,7 @@ pub fn SolarTutorial() -> Element {
                     li { { t!("sol-s5-ol2-4") } }
                 }
                 div { class: "code-block",
-                    pre { code { { SOL_S5_C3 } } }
+                    pre { code { { crate::code_loc::loc(SOL_S5_C3) } } }
                 }
                 p { class: "p-muted", { t!("sol-s5-p4") } }
                 p { class: "p-muted", { t!("sol-s5-p5") } }
@@ -1001,7 +1001,7 @@ pub fn SolarTutorial() -> Element {
                     li { { t!("sol-s6-ol2-4") } }
                 }
                 div { class: "code-block",
-                    pre { code { { SOL_S6_C3 } } }
+                    pre { code { { crate::code_loc::loc(SOL_S6_C3) } } }
                 }
                 p { class: "p-muted", { t!("sol-s6-p4") } }
                 p { class: "p-muted", { t!("sol-s6-p5") } }
@@ -1018,7 +1018,7 @@ pub fn SolarTutorial() -> Element {
                     li { { t!("sol-s7-ol2-5") } }
                 }
                 div { class: "code-block",
-                    pre { code { { SOL_S7_C3 } } }
+                    pre { code { { crate::code_loc::loc(SOL_S7_C3) } } }
                 }
                 p { class: "p-muted", { t!("sol-s7-p4") } }
                 p { class: "p-muted", { t!("sol-s7-p5") } }
@@ -1035,7 +1035,7 @@ pub fn SolarTutorial() -> Element {
                     li { { t!("sol-s8-ol2-5") } }
                 }
                 div { class: "code-block",
-                    pre { code { { SOL_S8_C3 } } }
+                    pre { code { { crate::code_loc::loc(SOL_S8_C3) } } }
                 }
                 p { class: "p-muted", { t!("sol-s8-p4") } }
             }
@@ -1054,10 +1054,10 @@ pub fn SolarTutorial() -> Element {
                     li { { t!("sol-s9-ol4-6") } }
                 }
                 div { class: "code-lang-group",
-                    pre { "data-lang": "c", code { { SOL_S9_C5_C } } }
-                    pre { "data-lang": "jni", code { { SOL_S9_C5 } } }
-                    pre { "data-lang": "ffm", code { { SOL_S9_C5_FFM } } }
-                    pre { "data-lang": "rust", code { { SOL_S9_C5_RUST } } }
+                    pre { "data-lang": "c", code { { crate::code_loc::loc(SOL_S9_C5_C) } } }
+                    pre { "data-lang": "jni", code { { crate::code_loc::loc(SOL_S9_C5) } } }
+                    pre { "data-lang": "ffm", code { { crate::code_loc::loc(SOL_S9_C5_FFM) } } }
+                    pre { "data-lang": "rust", code { { crate::code_loc::loc(SOL_S9_C5_RUST) } } }
                 }
                 p { class: "p-muted", { t!("sol-s9-p6") } }
                 p { class: "p-muted", { t!("sol-s9-p7") } }

@@ -2,27 +2,27 @@ use dioxus::prelude::*;
 use dioxus_i18n::t;
 
 const EX_S8_C1: &str = r##"long car = vehicleControllerCreate(world,
-        1 /* Cuboid */, 1.0, 0.3, 2.0, 0,                // chassis half-extents
-        0, 20, 0);                                       // spawn point
+        1 /* ⟦Cuboid|Cuboid⟧ */, 1.0, 0.3, 2.0, 0,                // ⟦底盘半尺寸|chassis half-extents⟧
+        0, 20, 0);                                       // ⟦生成点|spawn point⟧
 int vid = (int) car;
 
 for (double x : new double[] {-0.9, 0.9})
     for (double z : new double[] {-1.5, 1.5})
         vehicleControllerAddWheel(world, vid,
-                x, 0, z,          // suspension anchor in chassis space
-                0, -1, 0,         // suspension direction (down)
-                0, 0, -1,         // axle direction
-                0.3,              // suspension rest length
-                0.4,              // wheel radius
-                24.0, 0.8, 0.8,   // stiffness / compression damping / relaxation damping
-                1.5,              // side friction slip
-                0.3,              // max suspension travel
-                6000.0,           // max suspension force
-                0.5);             // side friction stiffness
+                x, 0, z,          // ⟦底盘空间中的悬挂锚点|suspension anchor in chassis space⟧
+                0, -1, 0,         // ⟦悬挂方向（向下）|suspension direction (down)⟧
+                0, 0, -1,         // ⟦车轴方向|axle direction⟧
+                0.3,              // ⟦悬挂静止长度|suspension rest length⟧
+                0.4,              // ⟦车轮半径|wheel radius⟧
+                24.0, 0.8, 0.8,   // ⟦刚度 / 压缩阻尼 / 回弹阻尼|stiffness / compression damping / relaxation damping⟧
+                1.5,              // ⟦侧向摩擦滑移|side friction slip⟧
+                0.3,              // ⟦最大悬挂行程|max suspension travel⟧
+                6000.0,           // ⟦最大悬挂力|max suspension force⟧
+                0.5);             // ⟦侧向摩擦刚度|side friction stiffness⟧
 
-vehicleControllerSetEngineForce(world, vid, 0, 1200);  // per wheel
+vehicleControllerSetEngineForce(world, vid, 0, 1200);  // ⟦每个车轮|per wheel⟧
 vehicleControllerSetSteering(world, vid, 0, Math.toRadians(6));
-vehicleControllerUpdate(world, vid, dt);               // inject suspension/tyre forces
+vehicleControllerUpdate(world, vid, dt);               // ⟦注入悬挂/轮胎力|inject suspension/tyre forces⟧
 worldStep(world, dt);"##;
 
 // The main example above is written against MPSNative, so it is the JNI surface
@@ -31,15 +31,15 @@ const EX_S8_C1_C: &str = r##"#include <stdio.h>
 
 #include "rigid_body.h"
 
-/* The same controller from C: one create, four wheels, then the per-step call.
-   Every vector travels by value as `struct Vec3`. */
+/* ⟦C 端的同一控制器：一次创建、四个车轮，然后每步调用。|The same controller from C: one create, four wheels, then the per-step call.⟧
+   ⟦每个向量都以 `struct Vec3` 按值传递。|Every vector travels by value as `struct Vec3`.⟧ */
 const double xs[2] = { -0.9, 0.9 };
 const double zs[2] = { -1.5, 1.5 };
 
 uint32_t car = vehicle_controller_create(
         world,
-        (struct ShapeDesc){ 1 /* ShapeType_Cuboid */, 1.0, 0.3, 2.0, 0.0 },
-        (struct Vec3){ 0.0, 20.0, 0.0 });                 /* spawn point */
+        (struct ShapeDesc){ 1 /* ⟦ShapeType_Cuboid|ShapeType_Cuboid⟧ */, 1.0, 0.3, 2.0, 0.0 },
+        (struct Vec3){ 0.0, 20.0, 0.0 });                 /* ⟦生成点|spawn point⟧ */
 if (car == UINT32_MAX) {
     fprintf(stderr, "vehicle: %s\n", last_error_message());
 }
@@ -47,35 +47,35 @@ if (car == UINT32_MAX) {
 for (int i = 0; i < 2; i++) {
     for (int j = 0; j < 2; j++) {
         vehicle_controller_add_wheel(world, car,
-                (struct Vec3){ xs[i], 0.0, zs[j] },       /* suspension anchor in chassis space */
-                (struct Vec3){ 0.0, -1.0, 0.0 },          /* suspension direction (down) */
-                (struct Vec3){ 0.0, 0.0, -1.0 },          /* axle direction */
-                0.3,                                       /* suspension rest length */
-                0.4,                                       /* wheel radius */
-                24.0, 0.8, 0.8,                            /* stiffness / compression / relaxation */
-                1.5,                                       /* side friction slip */
-                0.3,                                       /* max suspension travel */
-                6000.0,                                    /* max suspension force */
-                0.5);                                      /* side friction stiffness */
+                (struct Vec3){ xs[i], 0.0, zs[j] },       /* ⟦底盘空间中的悬挂锚点|suspension anchor in chassis space⟧ */
+                (struct Vec3){ 0.0, -1.0, 0.0 },          /* ⟦悬挂方向（向下）|suspension direction (down)⟧ */
+                (struct Vec3){ 0.0, 0.0, -1.0 },          /* ⟦车轴方向|axle direction⟧ */
+                0.3,                                       /* ⟦悬挂静止长度|suspension rest length⟧ */
+                0.4,                                       /* ⟦车轮半径|wheel radius⟧ */
+                24.0, 0.8, 0.8,                            /* ⟦刚度 / 压缩 / 回弹|stiffness / compression / relaxation⟧ */
+                1.5,                                       /* ⟦侧向摩擦滑移|side friction slip⟧ */
+                0.3,                                       /* ⟦最大悬挂行程|max suspension travel⟧ */
+                6000.0,                                    /* ⟦最大悬挂力|max suspension force⟧ */
+                0.5);                                      /* ⟦侧向摩擦刚度|side friction stiffness⟧ */
     }
 }
 
-vehicle_controller_set_engine_force(world, car, 0, 1200.0);           /* per wheel */
-vehicle_controller_set_steering(world, car, 0, 0.10471975511965977);  /* 6 deg */
-vehicle_controller_update(world, car, dt);                            /* inject suspension/tyre forces */
+vehicle_controller_set_engine_force(world, car, 0, 1200.0);           /* ⟦每个车轮|per wheel⟧ */
+vehicle_controller_set_steering(world, car, 0, 0.10471975511965977);  /* ⟦6 度|6 deg⟧ */
+vehicle_controller_update(world, car, dt);                            /* ⟦注入悬挂/轮胎力|inject suspension/tyre forces⟧ */
 world_step(world, dt);"##;
 
-const EX_S8_C1_FFM: &str = r##"// FFM carries no Java declaration: every entry is a symbol looked up at run
-// time. struct ShapeDesc and struct Vec3 travel by value, so each is a group
-// layout, and the one-byte struct Bool answer arrives as a segment.
+const EX_S8_C1_FFM: &str = r##"// ⟦FFM 没有 Java 声明：每个入口都是在运行|FFM carries no Java declaration: every entry is a symbol looked up at run⟧
+// ⟦时查找的符号。struct ShapeDesc 和 struct Vec3 按值传递，因此各自是一个分组|time. struct ShapeDesc and struct Vec3 travel by value, so each is a group⟧
+// ⟦布局，而单字节的 struct Bool 答复以 segment 形式到达。|layout, and the one-byte struct Bool answer arrives as a segment.⟧
 MemoryLayout VEC3 = MemoryLayout.structLayout(C_DOUBLE, C_DOUBLE, C_DOUBLE);
 MemoryLayout SHAPE = MemoryLayout.structLayout(JAVA_INT, MemoryLayout.paddingLayout(4),
-        C_DOUBLE, C_DOUBLE, C_DOUBLE, C_DOUBLE);           // ShapeDesc: u32 + four f64
-MemoryLayout BOOL = MemoryLayout.structLayout(JAVA_BYTE);  // struct Bool
+        C_DOUBLE, C_DOUBLE, C_DOUBLE, C_DOUBLE);           // ⟦ShapeDesc：u32 + 四个 f64|ShapeDesc: u32 + four f64⟧
+MemoryLayout BOOL = MemoryLayout.structLayout(JAVA_BYTE);  // ⟦struct Bool|struct Bool⟧
 Linker linker = Linker.nativeLinker();
 
 try (Arena arena = Arena.ofConfined()) {
-    // Probe first: it answers whether the loaded cdylib has an FFM surface.
+    // ⟦先探测：它回答已加载的 cdylib 是否具有 FFM 接口。|Probe first: it answers whether the loaded cdylib has an FFM surface.⟧
     SymbolLookup probe = SymbolLookup.libraryLookup(Path.of(probeLib), arena);
     MethodHandle supportsFfm = linker.downcallHandle(
             probe.find("abi_supports_ffm").orElseThrow(), FunctionDescriptor.of(BOOL));
@@ -86,7 +86,7 @@ try (Arena arena = Arena.ofConfined()) {
 
     MethodHandle create = linker.downcallHandle(
             lib.find("vehicle_controller_create").orElseThrow(),
-            FunctionDescriptor.of(JAVA_INT, ADDRESS, SHAPE, VEC3));   // struct by value in
+            FunctionDescriptor.of(JAVA_INT, ADDRESS, SHAPE, VEC3));   // ⟦按值传入的结构体|struct by value in⟧
     MethodHandle addWheel = linker.downcallHandle(
             lib.find("vehicle_controller_add_wheel").orElseThrow(),
             FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, VEC3, VEC3, VEC3,
@@ -105,20 +105,20 @@ try (Arena arena = Arena.ofConfined()) {
             FunctionDescriptor.ofVoid(ADDRESS, C_DOUBLE));
 
     int car = (int) create.invokeExact(world,
-            shape(arena, 1 /* ShapeType_Cuboid */, 1.0, 0.3, 2.0, 0.0),
-            vec(arena, 0.0, 20.0, 0.0));                    // spawn point
+            shape(arena, 1 /* ⟦ShapeType_Cuboid|ShapeType_Cuboid⟧ */, 1.0, 0.3, 2.0, 0.0),
+            vec(arena, 0.0, 20.0, 0.0));                    // ⟦生成点|spawn point⟧
     for (double x : new double[] { -0.9, 0.9 }) {
         for (double z : new double[] { -1.5, 1.5 }) {
             int wheel = (int) addWheel.invokeExact(world, car,
-                    vec(arena, x, 0.0, z),                  // suspension anchor in chassis space
-                    vec(arena, 0.0, -1.0, 0.0),             // suspension direction (down)
-                    vec(arena, 0.0, 0.0, -1.0),             // axle direction
+                    vec(arena, x, 0.0, z),                  // ⟦底盘空间中的悬挂锚点|suspension anchor in chassis space⟧
+                    vec(arena, 0.0, -1.0, 0.0),             // ⟦悬挂方向（向下）|suspension direction (down)⟧
+                    vec(arena, 0.0, 0.0, -1.0),             // ⟦车轴方向|axle direction⟧
                     0.3, 0.4, 24.0, 0.8, 0.8,
                     1.5, 0.3, 6000.0, 0.5);
         }
     }
 
-    // A Bool answer is one byte; a zero byte is the refusal.
+    // ⟦Bool 答复是一个字节；零字节表示拒绝。|A Bool answer is one byte; a zero byte is the refusal.⟧
     if (!ok((MemorySegment) engine.invokeExact(arena, world, car, 0, 1200.0)))
         throw new IllegalStateException("engine force refused");
     if (!ok((MemorySegment) steering.invokeExact(arena, world, car, 0, Math.toRadians(6.0))))
@@ -143,15 +143,15 @@ static MemorySegment vec(Arena arena, double x, double y, double z) {
 static MemorySegment shape(Arena arena, int type, double a, double b, double c, double d) {
     MemorySegment s = arena.allocate(SHAPE);
     s.set(JAVA_INT, 0L, type);
-    s.set(C_DOUBLE, 8L, a);       // a, after the padded u32
+    s.set(C_DOUBLE, 8L, a);       // ⟦a，位于填充后的 u32 之后|a, after the padded u32⟧
     s.set(C_DOUBLE, 16L, b);
     s.set(C_DOUBLE, 24L, c);
     s.set(C_DOUBLE, 32L, d);
     return s;
 }"##;
 
-const EX_S8_C1_RUST: &str = r##"// The same controller from a Rust host: ShapeDesc and Vec3 cross by value, and
-// the per-wheel calls answer with the header's one-byte struct Bool.
+const EX_S8_C1_RUST: &str = r##"// ⟦Rust 宿主的同一控制器：ShapeDesc 和 Vec3 按值传递，并且|The same controller from a Rust host: ShapeDesc and Vec3 cross by value, and⟧
+// ⟦每个车轮的调用以头文件中单字节的 struct Bool 作答。|the per-wheel calls answer with the header's one-byte struct Bool.⟧
 use std::ffi::{c_char, CStr};
 
 #[repr(C)]
@@ -162,7 +162,7 @@ struct Vec3 { x: f64, y: f64, z: f64 }
 #[derive(Clone, Copy)]
 struct Bool { _0: u8 }
 
-// struct ShapeDesc: u32 shape_type, four bytes of padding, then a..d.
+// ⟦struct ShapeDesc：u32 shape_type，四个字节填充，然后是 a..d。|struct ShapeDesc: u32 shape_type, four bytes of padding, then a..d.⟧
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct ShapeDesc { shape_type: u32, a: f64, b: f64, c: f64, d: f64 }
@@ -232,34 +232,34 @@ fn main() {
                 vehicle_controller_add_wheel(
                     world,
                     car,
-                    Vec3 { x, y: 0.0, z },                     // suspension anchor in chassis space
-                    Vec3 { x: 0.0, y: -1.0, z: 0.0 },          // suspension direction (down)
-                    Vec3 { x: 0.0, y: 0.0, z: -1.0 },          // axle direction
-                    0.3,                                       // suspension rest length
-                    0.4,                                       // wheel radius
-                    24.0, 0.8, 0.8,                            // stiffness / compression / relaxation
-                    1.5,                                       // side friction slip
-                    0.3,                                       // max suspension travel
-                    6000.0,                                    // max suspension force
-                    0.5,                                       // side friction stiffness
+                    Vec3 { x, y: 0.0, z },                     // ⟦底盘空间中的悬挂锚点|suspension anchor in chassis space⟧
+                    Vec3 { x: 0.0, y: -1.0, z: 0.0 },          // ⟦悬挂方向（向下）|suspension direction (down)⟧
+                    Vec3 { x: 0.0, y: 0.0, z: -1.0 },          // ⟦车轴方向|axle direction⟧
+                    0.3,                                       // ⟦悬挂静止长度|suspension rest length⟧
+                    0.4,                                       // ⟦车轮半径|wheel radius⟧
+                    24.0, 0.8, 0.8,                            // ⟦刚度 / 压缩 / 回弹|stiffness / compression / relaxation⟧
+                    1.5,                                       // ⟦侧向摩擦滑移|side friction slip⟧
+                    0.3,                                       // ⟦最大悬挂行程|max suspension travel⟧
+                    6000.0,                                    // ⟦最大悬挂力|max suspension force⟧
+                    0.5,                                       // ⟦侧向摩擦刚度|side friction stiffness⟧
                 );
             }
         }
 
         let dt = 1.0 / 60.0;
-        let driven = vehicle_controller_set_engine_force(world, car, 0, 1200.0);  // per wheel
+        let driven = vehicle_controller_set_engine_force(world, car, 0, 1200.0);  // ⟦每个车轮|per wheel⟧
         if driven._0 == 0 {
             eprintln!("engine force refused");
         }
-        vehicle_controller_set_steering(world, car, 0, 6.0_f64.to_radians());     // 6 deg
-        vehicle_controller_update(world, car, dt);             // inject suspension/tyre forces
+        vehicle_controller_set_steering(world, car, 0, 6.0_f64.to_radians());     // ⟦6 度|6 deg⟧
+        vehicle_controller_update(world, car, dt);             // ⟦注入悬挂/轮胎力|inject suspension/tyre forces⟧
         world_step(world, dt);
 
         world_destroy(world);
     }
 }
 
-// The slot is borrowed and the next FFI call invalidates it, so copy it out now.
+// ⟦该槽位是借用的，下一次 FFI 调用会使其失效，所以现在就复制出来。|The slot is borrowed and the next FFI call invalidates it, so copy it out now.⟧
 fn last_message() -> String {
     unsafe {
         let text = last_error_message();
@@ -271,18 +271,18 @@ fn last_message() -> String {
 }"##;
 
 const EX_S9_C1: &str = r##"long zone = sensorZoneCreate(world,
-        1 /* Cuboid */, 1.5, 1.0, 0.2, 0,                // a door-shaped volume
+        1 /* ⟦Cuboid|Cuboid⟧ */, 1.5, 1.0, 0.2, 0,                // ⟦门形体积|a door-shaped volume⟧
         0, 1, 0);
 int zid = (int) zone;
 
-sensorZoneSetEdge(world, zid, 1);        // fire only on the rising edge
+sensorZoneSetEdge(world, zid, 1);        // ⟦仅在上升沿触发|fire only on the rising edge⟧
 
-// each frame
+// ⟦每帧|each frame⟧
 worldStep(world, dt);
 if (sensorZonePoll(world, zid) && sensorZoneIsTriggered(world, zid)) {
     int n = sensorZoneContactCount(world, zid);
-    sensorZoneGetContacts(world, zid, contacts.address(), n);   // array of ColliderHandleRaw
-    sensorZoneConsume(world, zid);       // consume it so it cannot fire twice
+    sensorZoneGetContacts(world, zid, contacts.address(), n);   // ⟦ColliderHandleRaw 数组|array of ColliderHandleRaw⟧
+    sensorZoneConsume(world, zid);       // ⟦消费它，使其不能触发两次|consume it so it cannot fire twice⟧
 }"##;
 
 /// Vehicles and trigger zones — a focused tutorial split out of the old examples chapter.
@@ -303,10 +303,10 @@ pub fn VehicleTriggerTutorial() -> Element {
                 h2 { class: "section-heading", { t!("ex-s8-title") } }
                 // EX_S8_C1 is itself the JNI program, so it is the jni frame.
                 div { class: "code-lang-group",
-                    pre { "data-lang": "c", code { { EX_S8_C1_C } } }
-                    pre { "data-lang": "jni", code { { EX_S8_C1 } } }
-                    pre { "data-lang": "ffm", code { { EX_S8_C1_FFM } } }
-                    pre { "data-lang": "rust", code { { EX_S8_C1_RUST } } }
+                    pre { "data-lang": "c", code { { crate::code_loc::loc(EX_S8_C1_C) } } }
+                    pre { "data-lang": "jni", code { { crate::code_loc::loc(EX_S8_C1) } } }
+                    pre { "data-lang": "ffm", code { { crate::code_loc::loc(EX_S8_C1_FFM) } } }
+                    pre { "data-lang": "rust", code { { crate::code_loc::loc(EX_S8_C1_RUST) } } }
                 }
                 p { class: "p-muted", { t!("ex-s8-p2") } }
             }
@@ -314,7 +314,7 @@ pub fn VehicleTriggerTutorial() -> Element {
             div { class: "section-divider",
                 h2 { class: "section-heading", { t!("ex-s9-title") } }
                 div { class: "code-block",
-                    pre { code { { EX_S9_C1 } } }
+                    pre { code { { crate::code_loc::loc(EX_S9_C1) } } }
                 }
                 p { class: "p-muted", { t!("ex-s9-p2") } }
             }

@@ -8,40 +8,40 @@ use dioxus_i18n::t;
 // The arithmetic and the 400 m/s solver cap are the ones the engine actually
 // implements, not values copied from a design note.
 
-const CCD_S1_C1: &str = r##"// The arithmetic of one 1/60 s step at 900 m/s
+const CCD_S1_C1: &str = r##"// ⟦900 m/s 下 1/60 s 一步的算术|The arithmetic of one 1/60 s step at 900 m/s⟧
 #include <stdio.h>
 
 int main(void) {
-    double travel   = 900.0 / 60.0;    // 15.000 m
-    double walls    = travel / 0.02;   // 750 walls of 20 mm
-    double crossing = 0.02 / 900.0;    // 22.2 microseconds
+    double travel   = 900.0 / 60.0;    // ⟦15.000 m|15.000 m⟧
+    double walls    = travel / 0.02;   // ⟦750 面 20 mm 的墙|750 walls of 20 mm⟧
+    double crossing = 0.02 / 900.0;    // ⟦22.2 微秒|22.2 microseconds⟧
 
     printf("%.3f m per step, %.0f walls, %.1f us to cross\n",
            travel, walls, crossing * 1e6);
 
-    double realized = 400.0 / 60.0;    // the solver caps speed at 400 m/s
+    double realized = 400.0 / 60.0;    // ⟦求解器把速度限制在 400 m/s|the solver caps speed at 400 m/s⟧
     printf("%.4f m realized, %.0f wall thicknesses\n", realized, realized / 0.02);
     return 0;
 }
 
-// 15.000 m per step, 750 walls, 22.2 us to cross
-// 6.6667 m realized, 333 wall thicknesses"##;
+// ⟦每步 15.000 m，750 面墙，穿越需 22.2 us|15.000 m per step, 750 walls, 22.2 us to cross⟧
+// ⟦实际为 6.6667 m，333 个墙厚|6.6667 m realized, 333 wall thicknesses⟧"##;
 
-const CCD_S2_C1: &str = r##"// The C entries behind the Java names: a struct Bool and a byte twin
+const CCD_S2_C1: &str = r##"// ⟦Java 名称背后的 C 入口：struct Bool 与一个字节副本|The C entries behind the Java names: a struct Bool and a byte twin⟧
 struct Bool enabled = rigid_body_enable_ccd(world, body, Bool_TRUE);
-if (!enabled._0) { /* last_error_code() */ }
+if (!enabled._0) { /* ⟦last_error_code()|last_error_code()⟧ */ }
 
-if (!rigid_body_enable_ccd_flag(world, body, Bool_TRUE)) { /* same call, byte result */ }
+if (!rigid_body_enable_ccd_flag(world, body, Bool_TRUE)) { /* ⟦同一调用，字节结果|same call, byte result⟧ */ }
 
-uint8_t ccd = rigid_body_ccd_enabled(world, body);   // 0 = off, or the query failed
-if (!ccd) { /* a real off still leaves the error slot clear */ }
+uint8_t ccd = rigid_body_ccd_enabled(world, body);   // ⟦0 = 关闭，或查询失败|0 = off, or the query failed⟧
+if (!ccd) { /* ⟦真正关闭时错误槽仍保持为空|a real off still leaves the error slot clear⟧ */ }
 
-// The budget belongs to the world, not to the body
-// dt = 1/60 s, 4 solver iterations, 4 CCD substeps
+// ⟦预算属于世界，不属于刚体|The budget belongs to the world, not to the body⟧
+// ⟦dt = 1/60 s，4 次求解器迭代，4 个 CCD 子步|dt = 1/60 s, 4 solver iterations, 4 CCD substeps⟧
 struct Bool budget = world_set_integration_parameters(world, 1.0 / 60.0, 4, 4);
-if (!budget._0) { /* last_error_code() */ }"##;
+if (!budget._0) { /* ⟦last_error_code()|last_error_code()⟧ */ }"##;
 
-const CCD_S3_C1: &str = r##"// Java: the budget first, then the body flag; read both back after writing
+const CCD_S3_C1: &str = r##"// ⟦Java：先设预算，再设刚体标志；写入后再读回两者|Java: the budget first, then the body flag; read both back after writing⟧
 if (!worldSetIntegrationParameters(world, 1.0 / 60.0, 4, 4))
     throw new IllegalStateException("substeps: " + abiLastErrorCode());
 if (!rigidBodyEnableCcd(world, bullet, 1))
@@ -49,11 +49,11 @@ if (!rigidBodyEnableCcd(world, bullet, 1))
 if (!rigidBodyGetCcdEnabled(world, bullet))
     throw new IllegalStateException("readback: " + abiLastErrorCode());
 
-// Budget off, body flag untouched; put the budget back to restore the sweep
+// ⟦关闭预算，刚体标志不动；恢复预算即可恢复扫掠|Budget off, body flag untouched; put the budget back to restore the sweep⟧
 worldSetIntegrationParameters(world, 1.0 / 60.0, 4, 0);
 worldSetIntegrationParameters(world, 1.0 / 60.0, 4, 4);"##;
 
-const CCD_S4_C1: &str = r##"// Time only worldStep; the per-frame reset stands outside the measured region
+const CCD_S4_C1: &str = r##"// ⟦只计时 worldStep；每帧重置放在测量区域之外|Time only worldStep; the per-frame reset stands outside the measured region⟧
 static long timeSteps(long world, long bullet, int frames) {
     long ns = 0;
     for (int f = 0; f < frames; f++) {
@@ -66,16 +66,16 @@ static long timeSteps(long world, long bullet, int frames) {
     return ns;
 }
 
-long on  = timeSteps(worldOn,  bulletOn,  600);   // ccd_substeps = 4
-long off = timeSteps(worldOff, bulletOff, 600);   // ccd_substeps = 0
+long on  = timeSteps(worldOn,  bulletOn,  600);   // ⟦ccd_substeps = 4|ccd_substeps = 4⟧
+long off = timeSteps(worldOff, bulletOff, 600);   // ⟦ccd_substeps = 0|ccd_substeps = 0⟧
 System.out.printf("ccd on : %.3f ms/step%n", on  / 6.0e8);
 System.out.printf("ccd off: %.3f ms/step%n", off / 6.0e8);"##;
 
-const CCD_S6_C1: &str = r##"// Complete scene: a 900 m/s bullet against a 20 mm wall, CCD on then off
+const CCD_S6_C1: &str = r##"// ⟦完整场景：900 m/s 的子弹射向 20 mm 的墙，先开 CCD 再关|Complete scene: a 900 m/s bullet against a 20 mm wall, CCD on then off⟧
 long world = worldCreate(0, 0, 0);
 try (Arena arena = Arena.ofConfined()) {
-    // 1. The bullet: dynamic, 10 mm diameter
-    long builder = rigidBodyBuilderCreate(0);            // BodyStatus_Dynamic
+    // ⟦1. 子弹：动态，直径 10 mm|1. The bullet: dynamic, 10 mm diameter⟧
+    long builder = rigidBodyBuilderCreate(0);            // ⟦BodyStatus_Dynamic|BodyStatus_Dynamic⟧
     rigidBodyBuilderSetTranslation(builder, 0, 0, 0);
     rigidBodyBuilderSetLinvel(builder, 900, 0, 0);
     long bullet = worldInsertRigidBody(world, rigidBodyBuilderBuild(builder));
@@ -84,18 +84,18 @@ try (Arena arena = Arena.ofConfined()) {
             colliderBuilderCreateSphere(0, 0, 0, 0.005)), bullet) < 0)
         throw new IllegalStateException("bullet collider: " + abiLastErrorCode());
 
-    // 2. The wall: 20 mm thick, parentless, so it never moves
+    // ⟦2. 墙：厚 20 mm，无父级，因此永不移动|2. The wall: 20 mm thick, parentless, so it never moves⟧
     if (worldInsertCollider(world, colliderBuilderBuild(
             colliderBuilderCreateObb(4, 0, 0, 0.01, 1, 1, 0, 0, 0, 1))) < 0)
         throw new IllegalStateException("wall: " + abiLastErrorCode());
 
-    // 3. CCD: four substeps and the bullet flag
+    // ⟦3. CCD：四个子步和子弹标志|3. CCD: four substeps and the bullet flag⟧
     if (!worldSetIntegrationParameters(world, 1.0 / 60.0, 4, 4))
         throw new IllegalStateException("substeps: " + abiLastErrorCode());
     if (!rigidBodyEnableCcd(world, bullet, 1))
         throw new IllegalStateException("enable: " + abiLastErrorCode());
 
-    // 4. One shot with CCD, then the same shot with the budget at zero
+    // ⟦4. 先开 CCD 射击一次，再把预算设为零重复同一发射|4. One shot with CCD, then the same shot with the budget at zero⟧
     MemorySegment x = arena.allocate(24);
     worldStep(world, 1.0 / 60.0);
     rigidBodyGetTranslationOut(world, bullet, x.address());
@@ -111,8 +111,8 @@ try (Arena arena = Arena.ofConfined()) {
     worldDestroy(world);
 }"##;
 
-const CCD_S6_MAIN_C: &str = r##"// Complete scene, C surface: a 900 m/s bullet against a 20 mm wall, CCD on then off.
-// build: cc ccd.c -I crates/mps-core/include -L target/release -lmps
+const CCD_S6_MAIN_C: &str = r##"// ⟦完整场景，C 接口：900 m/s 的子弹射向 20 mm 的墙，先开 CCD 再关。|Complete scene, C surface: a 900 m/s bullet against a 20 mm wall, CCD on then off.⟧
+// ⟦构建：cc ccd.c -I crates/mps-core/include -L target/release -lmps|build: cc ccd.c -I crates/mps-core/include -L target/release -lmps⟧
 #include <stdio.h>
 
 #include "rigid_body.h"
@@ -121,7 +121,7 @@ int main(void) {
     struct WorldHandle *world = world_create((struct Vec3){ 0.0, 0.0, 0.0 });
     if (world == NULL) return 1;
 
-    /* 1. The bullet: dynamic, 10 mm diameter. */
+    /* ⟦1. 子弹：动态，直径 10 mm。|1. The bullet: dynamic, 10 mm diameter.⟧ */
     struct RigidBodyBuilderHandle *builder =
         rigid_body_builder_create(BodyStatus_Dynamic);
     rigid_body_builder_set_translation(builder, (struct Vec3){ 0.0, 0.0, 0.0 });
@@ -133,17 +133,17 @@ int main(void) {
             collider_builder_build(collider_builder_create_sphere(
                 (struct Sphere){ { 0.0, 0.0, 0.0 }, 0.005 })), bullet) == 0) return 3;
 
-    /* 2. The wall: 20 mm thick, parentless, so it never moves. */
+    /* ⟦2. 墙：厚 20 mm，无父级，因此永不移动。|2. The wall: 20 mm thick, parentless, so it never moves.⟧ */
     struct ColliderMemHandle *wall = collider_builder_build(
         collider_builder_create_obb((struct Obb){
             { 4.0, 0.0, 0.0 }, { 0.01, 1.0, 1.0 }, { 0.0, 0.0, 0.0, 1.0 } }));
     if (world_insert_collider(world, wall) == 0) return 4;
 
-    /* 3. CCD: four substeps and the bullet flag. */
+    /* ⟦3. CCD：四个子步和子弹标志。|3. CCD: four substeps and the bullet flag.⟧ */
     if (!world_set_integration_parameters(world, 1.0 / 60.0, 4, 4)._0) return 5;
     if (!rigid_body_enable_ccd(world, bullet, Bool_TRUE)._0) return 6;
 
-    /* 4. One shot with CCD, then the same shot with the budget at zero. */
+    /* ⟦4. 先开 CCD 射击一次，再把预算设为零重复同一发射。|4. One shot with CCD, then the same shot with the budget at zero.⟧ */
     struct Vec3 x;
     world_step(world, 1.0 / 60.0);
     rigid_body_get_translation_out(world, bullet, &x);
@@ -160,8 +160,8 @@ int main(void) {
     return 0;
 }"##;
 
-const CCD_S6_MAIN_FFM: &str = r##"// The same shot through java.lang.foreign. Every entry is a C symbol here; the
-// only declaration is the layout of each by-value struct.
+const CCD_S6_MAIN_FFM: &str = r##"// ⟦通过 java.lang.foreign 的同一发射。这里每个入口都是 C 符号；|The same shot through java.lang.foreign. Every entry is a C symbol here; the⟧
+// ⟦唯一的声明是每个按值结构体的布局。|only declaration is the layout of each by-value struct.⟧
 import java.lang.foreign.*;
 import java.lang.invoke.MethodHandle;
 import java.nio.file.Path;
@@ -172,17 +172,17 @@ public final class CcdFfm {
     static final MemoryLayout BOOL   = MemoryLayout.structLayout(JAVA_BYTE);
     static final MemoryLayout VEC3   = MemoryLayout.structLayout(C_DOUBLE, C_DOUBLE, C_DOUBLE);
     static final MemoryLayout QUAT   = MemoryLayout.structLayout(C_DOUBLE, C_DOUBLE, C_DOUBLE, C_DOUBLE);
-    static final MemoryLayout OBB    = MemoryLayout.structLayout(VEC3, VEC3, QUAT);    // 80 bytes
-    static final MemoryLayout SPHERE = MemoryLayout.structLayout(VEC3, C_DOUBLE);      // 32 bytes
+    static final MemoryLayout OBB    = MemoryLayout.structLayout(VEC3, VEC3, QUAT);    // ⟦80 字节|80 bytes⟧
+    static final MemoryLayout SPHERE = MemoryLayout.structLayout(VEC3, C_DOUBLE);      // ⟦32 字节|32 bytes⟧
 
     public static void main(String[] args) throws Throwable {
         Linker linker = Linker.nativeLinker();
         try (Arena arena = Arena.ofConfined()) {
-            // A struct return makes the handle take a SegmentAllocator first;
-            // invokeExact matches the static type, so bind it as that type.
+            // ⟦结构体返回值让句柄首先接收一个 SegmentAllocator；|A struct return makes the handle take a SegmentAllocator first;⟧
+            // ⟦invokeExact 匹配静态类型，因此要按该类型绑定。|invokeExact matches the static type, so bind it as that type.⟧
             SegmentAllocator alloc = arena;
-            SymbolLookup probe = SymbolLookup.libraryLookup(Path.of(args[0]), arena);  // mps_ffm
-            SymbolLookup lib = SymbolLookup.libraryLookup(Path.of(args[1]), arena);    // libmps
+            SymbolLookup probe = SymbolLookup.libraryLookup(Path.of(args[0]), arena);  // ⟦mps_ffm|mps_ffm⟧
+            SymbolLookup lib = SymbolLookup.libraryLookup(Path.of(args[1]), arena);    // ⟦libmps|libmps⟧
 
             MethodHandle supportsFfm = down(linker, probe, "abi_supports_ffm",
                     FunctionDescriptor.of(BOOL));
@@ -230,8 +230,8 @@ public final class CcdFfm {
             MemorySegment yes = bool(arena, true);
             MemorySegment world = (MemorySegment) worldCreate.invokeExact(vec(arena, 0.0, 0.0, 0.0));
 
-            // 1. The bullet: dynamic, 10 mm diameter.
-            MemorySegment builder = (MemorySegment) builderCreate.invokeExact(0);  // Dynamic
+            // ⟦1. 子弹：动态，直径 10 mm。|1. The bullet: dynamic, 10 mm diameter.⟧
+            MemorySegment builder = (MemorySegment) builderCreate.invokeExact(0);  // ⟦动态|Dynamic⟧
             setTranslation.invokeExact(builder, vec(arena, 0.0, 0.0, 0.0));
             setLinvel.invokeExact(builder, vec(arena, 900.0, 0.0, 0.0));
             long bullet = (long) insertBody.invokeExact(world,
@@ -244,7 +244,7 @@ public final class CcdFfm {
                 throw new IllegalStateException("bullet collider refused");
             }
 
-            // 2. The wall: 20 mm thick, parentless, so it never moves.
+            // ⟦2. 墙：厚 20 mm，无父级，因此永不移动。|2. The wall: 20 mm thick, parentless, so it never moves.⟧
             MemorySegment wall = (MemorySegment) createObb.invokeExact(
                     obb(arena, 4.0, 0.0, 0.0, 0.01, 1.0, 1.0));
             if ((long) insertCollider.invokeExact(world,
@@ -252,13 +252,13 @@ public final class CcdFfm {
                 throw new IllegalStateException("wall refused");
             }
 
-            // 3. CCD: four substeps and the bullet flag.
+            // ⟦3. CCD：四个子步和子弹标志。|3. CCD: four substeps and the bullet flag.⟧
             if (((MemorySegment) setParams.invokeExact(alloc, world, 1.0 / 60.0, 4, 4))
                     .get(JAVA_BYTE, 0L) == 0) throw new IllegalStateException("substeps refused");
             if (((MemorySegment) enableCcd.invokeExact(alloc, world, bullet, yes))
                     .get(JAVA_BYTE, 0L) == 0) throw new IllegalStateException("enable refused");
 
-            // 4. One shot with CCD, then the same shot with the budget at zero.
+            // ⟦4. 先开 CCD 射击一次，再把预算设为零重复同一发射。|4. One shot with CCD, then the same shot with the budget at zero.⟧
             MemorySegment x = arena.allocate(VEC3, 8);
             worldStep.invokeExact(world, 1.0 / 60.0);
             readOut.invokeExact(world, bullet, x);
@@ -305,7 +305,7 @@ public final class CcdFfm {
         o.set(C_DOUBLE, 24L, hx);
         o.set(C_DOUBLE, 32L, hy);
         o.set(C_DOUBLE, 40L, hz);
-        o.set(C_DOUBLE, 72L, 1.0);              // quat w; i/j/k stay zero
+        o.set(C_DOUBLE, 72L, 1.0);              // ⟦quat w；i/j/k 保持为零|quat w; i/j/k stay zero⟧
         return o;
     }
 
@@ -316,8 +316,8 @@ public final class CcdFfm {
     }
 }"##;
 
-const CCD_S6_MAIN_RUST: &str = r##"// The same shot from a Rust host. `enable_ccd` answers a struct Bool, so the
-// one-byte return value is read through its field, never as a bool.
+const CCD_S6_MAIN_RUST: &str = r##"// ⟦从 Rust 宿主实现的同一发射。`enable_ccd` 返回 struct Bool，因此|The same shot from a Rust host. `enable_ccd` answers a struct Bool, so the⟧
+// ⟦单字节返回值通过其字段读取，绝不当作 bool。|one-byte return value is read through its field, never as a bool.⟧
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct Bool {
@@ -440,7 +440,7 @@ fn main() {
             return;
         }
 
-        // 1. The bullet: dynamic, 10 mm diameter.
+        // ⟦1. 子弹：动态，直径 10 mm。|1. The bullet: dynamic, 10 mm diameter.⟧
         let builder = rigid_body_builder_create(DYNAMIC);
         rigid_body_builder_set_translation(
             builder,
@@ -475,7 +475,7 @@ fn main() {
             return;
         }
 
-        // 2. The wall: 20 mm thick, parentless, so it never moves.
+        // ⟦2. 墙：厚 20 mm，无父级，因此永不移动。|2. The wall: 20 mm thick, parentless, so it never moves.⟧
         let wall = collider_builder_create_obb(Obb {
             center: Vec3 {
                 x: 4.0,
@@ -498,7 +498,7 @@ fn main() {
             return;
         }
 
-        // 3. CCD: four substeps and the bullet flag.
+        // ⟦3. CCD：四个子步和子弹标志。|3. CCD: four substeps and the bullet flag.⟧
         if world_set_integration_parameters(world, 1.0 / 60.0, 4, 4)._0 == 0 {
             return;
         }
@@ -506,7 +506,7 @@ fn main() {
             return;
         }
 
-        // 4. One shot with CCD, then the same shot with the budget at zero.
+        // ⟦4. 先开 CCD 射击一次，再把预算设为零重复同一发射。|4. One shot with CCD, then the same shot with the budget at zero.⟧
         let mut x = Vec3 {
             x: 0.0,
             y: 0.0,
@@ -544,8 +544,8 @@ fn main() {
         world_destroy(world);
     }
 }
-// build: cargo build --release -p mps-jni
-//        rustc ccd.rs --edition 2024 -L target/release -lmps"##;
+// ⟦构建：cargo build --release -p mps-jni|build: cargo build --release -p mps-jni⟧
+//        ⟦rustc ccd.rs --edition 2024 -L target/release -lmps|rustc ccd.rs --edition 2024 -L target/release -lmps⟧"##;
 
 /// CCD and fast projectiles — the arithmetic of tunnelling, the two switches,
 /// the measured cost, and one complete bullet-versus-thin-wall scene.
@@ -577,7 +577,7 @@ pub fn CcdTutorial() -> Element {
             p { class: "p-muted", { t!("ccd-s1-p2") } }
             p { class: "p-muted", { t!("ccd-s1-p3") } }
             div { class: "code-block",
-                pre { code { { CCD_S1_C1 } } }
+                pre { code { { crate::code_loc::loc(CCD_S1_C1) } } }
             }
             p { class: "p-muted", { t!("ccd-s1-p4") } }
         }
@@ -617,7 +617,7 @@ pub fn CcdTutorial() -> Element {
                 }
             }
             div { class: "code-block",
-                pre { code { { CCD_S2_C1 } } }
+                pre { code { { crate::code_loc::loc(CCD_S2_C1) } } }
             }
             p { class: "p-muted", { t!("ccd-s2-p2") } }
             p { class: "p-muted", { t!("ccd-s2-p3") } }
@@ -628,7 +628,7 @@ pub fn CcdTutorial() -> Element {
             h2 { class: "section-heading", { t!("ccd-s3-title") } }
             p { class: "p-lead", { t!("ccd-s3-p1") } }
             div { class: "code-block",
-                pre { code { { CCD_S3_C1 } } }
+                pre { code { { crate::code_loc::loc(CCD_S3_C1) } } }
             }
             p { class: "p-muted", { t!("ccd-s3-p2") } }
             p { class: "p-muted", { t!("ccd-s3-p3") } }
@@ -639,7 +639,7 @@ pub fn CcdTutorial() -> Element {
             h2 { class: "section-heading", { t!("ccd-s4-title") } }
             p { class: "p-lead", { t!("ccd-s4-p1") } }
             div { class: "code-block",
-                pre { code { { CCD_S4_C1 } } }
+                pre { code { { crate::code_loc::loc(CCD_S4_C1) } } }
             }
             p { class: "p-muted", { t!("ccd-s4-p2") } }
             p { class: "p-muted", { t!("ccd-s4-p3") } }
@@ -664,10 +664,10 @@ pub fn CcdTutorial() -> Element {
             p { class: "p-lead", { t!("ccd-s6-p1") } }
             p { class: "p-muted", { t!("ccd-s6-p2") } }
             div { class: "code-lang-group",
-                pre { "data-lang": "c", code { { CCD_S6_MAIN_C } } }
-                pre { "data-lang": "jni", code { { CCD_S6_C1 } } }
-                pre { "data-lang": "ffm", code { { CCD_S6_MAIN_FFM } } }
-                pre { "data-lang": "rust", code { { CCD_S6_MAIN_RUST } } }
+                pre { "data-lang": "c", code { { crate::code_loc::loc(CCD_S6_MAIN_C) } } }
+                pre { "data-lang": "jni", code { { crate::code_loc::loc(CCD_S6_C1) } } }
+                pre { "data-lang": "ffm", code { { crate::code_loc::loc(CCD_S6_MAIN_FFM) } } }
+                pre { "data-lang": "rust", code { { crate::code_loc::loc(CCD_S6_MAIN_RUST) } } }
             }
         }
 

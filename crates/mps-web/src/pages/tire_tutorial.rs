@@ -5,8 +5,8 @@ use dioxus_i18n::t;
 // parsed as an interpolation, and Java is full of braces. Interpolating a
 // constant renders the text verbatim.
 
-const TI_MAIN_C: &str = r##"// tire_test.c -- one tire model, a corner and a braking test.
-// Build: cc tire_test.c -I crates/mps-core/include -L target/release -lmps -o tire_test
+const TI_MAIN_C: &str = r##"// ⟦tire_test.c——一个轮胎模型、一次过弯和一次制动测试。|tire_test.c -- one tire model, a corner and a braking test.⟧
+// ⟦构建：cc tire_test.c -I crates/mps-core/include -L target/release -lmps -o tire_test|Build: cc tire_test.c -I crates/mps-core/include -L target/release -lmps -o tire_test⟧
 #include <stdint.h>
 #include <stdio.h>
 #include "rigid_body.h"
@@ -20,7 +20,7 @@ static struct Vec3 v3(double x, double y, double z) {
 
 static int ok(struct Bool b) { return b._0 != 0; }
 
-// One frame in the header's order: step, then the controller, then the tires.
+// ⟦按头文件顺序执行一帧：步进，然后控制器，然后轮胎。|One frame in the header's order: step, then the controller, then the tires.⟧
 static void frame(struct WorldHandle *world, uint32_t car, uint32_t tire) {
     world_step(world, DT);
     vehicle_controller_update(world, car, DT);
@@ -31,7 +31,7 @@ int main(void) {
     struct WorldHandle *world = world_create(v3(0.0, -9.81, 0.0));
     if (!world) return 1;
 
-    // Fixed ground with its top face at y = 0.
+    // ⟦固定地面，其顶面在 y = 0。|Fixed ground with its top face at y = 0.⟧
     struct RigidBodyBuilderHandle *gb = rigid_body_builder_create(BodyStatus_Fixed);
     rigid_body_builder_set_translation(gb, v3(0.0, -0.1, 0.0));
     RigidBodyHandleRaw ground = world_insert_rigid_body(world, rigid_body_builder_build(gb));
@@ -39,8 +39,8 @@ int main(void) {
             collider_builder_create(ShapeType_Cuboid, v3(50.0, 0.1, 50.0));
     world_insert_collider_with_parent(world, collider_builder_build(gc), ground);
 
-    // Chassis and four wheels. With axle -Z, up x axle points along -X, so the
-    // two wheels at x = -0.9 are the front pair.
+    // ⟦底盘和四个车轮。车轴为 -Z 时，up x axle 沿 -X 方向，因此|Chassis and four wheels. With axle -Z, up x axle points along -X, so the⟧
+    // ⟦x = -0.9 处的两个车轮是前轮对。|two wheels at x = -0.9 are the front pair.⟧
     struct ShapeDesc chassis = { ShapeType_Cuboid, 1.0, 0.3, 2.0, 0.0 };
     uint32_t car = vehicle_controller_create(world, chassis, v3(0.0, 1.0, 0.0));
     if (car == UINT32_MAX) return 1;
@@ -54,7 +54,7 @@ int main(void) {
         if (wheel == UINT32_MAX) return 1;
     }
 
-    // One tire per wheel; parameters are per wheel, not merged.
+    // ⟦每个车轮一个轮胎；参数按车轮分别设置，不合并。|One tire per wheel; parameters are per wheel, not merged.⟧
     uint32_t tire = tire_model_create(world, car, 4);
     if (tire == UINT32_MAX) return 1;
     for (uint32_t w = 0; w < 4; ++w) {
@@ -62,9 +62,9 @@ int main(void) {
                 1.4, 1.3, 0.12, 0.15, 0.85, 1.2))) return 1;
     }
 
-    for (int i = 0; i < 90; ++i) frame(world, car, tire);   // settle on the ground
+    for (int i = 0; i < 90; ++i) frame(world, car, tire);   // ⟦在地面上静置|settle on the ground⟧
 
-    // Corner: steer the front pair, drive the rear pair, let the slips build.
+    // ⟦过弯：转动前轮对，驱动后轮对，让滑移逐渐建立。|Corner: steer the front pair, drive the rear pair, let the slips build.⟧
     for (uint32_t w = 0; w < 2; ++w)
         vehicle_controller_set_steering(world, car, w, 0.12);
     for (uint32_t w = 2; w < 4; ++w)
@@ -72,12 +72,12 @@ int main(void) {
     for (int i = 0; i < 180; ++i) frame(world, car, tire);
 
     double fx, fy;
-    tire_model_get_forces(world, tire, 0, &fx, &fy);       // steered front wheel
+    tire_model_get_forces(world, tire, 0, &fx, &fy);       // ⟦被转向的前轮|steered front wheel⟧
     printf("corner front: fx=%8.1f N fy=%8.1f N\n", fx, fy);
-    tire_model_get_forces(world, tire, 2, &fx, &fy);       // driven rear wheel
+    tire_model_get_forces(world, tire, 2, &fx, &fy);       // ⟦被驱动的后轮|driven rear wheel⟧
     printf("corner rear:  fx=%8.1f N fy=%8.1f N\n", fx, fy);
 
-    // Braking test: lock all four, read once while rolling and once at rest.
+    // ⟦制动测试：锁住四个车轮，在滚动时和静止时各读取一次。|Braking test: lock all four, read once while rolling and once at rest.⟧
     for (uint32_t w = 0; w < 4; ++w) {
         vehicle_controller_set_engine_force(world, car, w, 0.0);
         vehicle_controller_set_steering(world, car, w, 0.0);
@@ -96,7 +96,7 @@ int main(void) {
     return 0;
 }"##;
 
-const TI_MAIN_JNI: &str = r##"// MPSNative.java (package org.polaris2023.mps) -- the five tire declarations.
+const TI_MAIN_JNI: &str = r##"// ⟦MPSNative.java（包 org.polaris2023.mps）——五个轮胎声明。|MPSNative.java (package org.polaris2023.mps) -- the five tire declarations.⟧
 public static native long tireModelCreate(long world, int vehicle_id, int wheel_count);
 public static native boolean tireModelSetParams(long world, int id, int wheel_index,
         double peak_mu_long, double peak_mu_lat, double peak_slip_ratio,
@@ -106,19 +106,19 @@ public static native boolean tireModelGetForces(long world, int id, int wheel_in
         long out_fx, long out_fy);
 public static native boolean tireModelRemove(long world, int id);
 
-// MPSTest.java -- import static org.polaris2023.mps.MPSNative.*;
-// `world` comes from worldCreate; the rest is the same rig.
+// ⟦MPSTest.java——import static org.polaris2023.mps.MPSNative.*;|MPSTest.java -- import static org.polaris2023.mps.MPSNative.*;⟧
+// ⟦`world` 来自 worldCreate；其余是同一套装置。|`world` comes from worldCreate; the rest is the same rig.⟧
 static final double DT = 1.0 / 60.0;
 
-long gb = rigidBodyBuilderCreate(1);                    // BodyStatus_Fixed
+long gb = rigidBodyBuilderCreate(1);                    // ⟦BodyStatus_Fixed|BodyStatus_Fixed⟧
 rigidBodyBuilderSetTranslation(gb, 0, -0.1, 0);
 long ground = worldInsertRigidBody(world, rigidBodyBuilderBuild(gb));
-long gc = colliderBuilderCreate(1, 50, 0.1, 50);        // cuboid half extents
+long gc = colliderBuilderCreate(1, 50, 0.1, 50);        // ⟦长方体半尺寸|cuboid half extents⟧
 worldInsertColliderWithParent(world, colliderBuilderBuild(gc), ground);
 
 long car = vehicleControllerCreate(world, 1, 1.0, 0.3, 2.0, 0, 0, 1.0, 0);
 if (car == 4294967295L) throw new IllegalStateException("vehicle failed");
-int vid = car < 0 ? 0 : (int) car;   // dense id 0 is reported as -1
+int vid = car < 0 ? 0 : (int) car;   // ⟦稠密 id 0 会报告为 -1|dense id 0 is reported as -1⟧
 for (int i = 0; i < 4; i++) {
     int wheel = vehicleControllerAddWheel(world, vid,
             i < 2 ? -0.9 : 0.9, 0, i % 2 == 0 ? -1.5 : 1.5,
@@ -128,7 +128,7 @@ for (int i = 0; i < 4; i++) {
 
 long tire = tireModelCreate(world, vid, 4);
 if (tire == 4294967295L) throw new IllegalStateException("tire failed");
-int tid = tire < 0 ? 0 : (int) tire;  // same dense-id sentinel collision as vid
+int tid = tire < 0 ? 0 : (int) tire;  // ⟦与 vid 相同的稠密 id 哨兵碰撞|same dense-id sentinel collision as vid⟧
 for (int w = 0; w < 4; w++)
     if (!tireModelSetParams(world, tid, w, 1.4, 1.3, 0.12, 0.15, 0.85, 1.2))
         throw new IllegalStateException("params: " + abiLastErrorCode());
@@ -137,7 +137,7 @@ try (Arena arena = Arena.ofConfined()) {
     MemorySegment fx = arena.allocate(ValueLayout.JAVA_DOUBLE);
     MemorySegment fy = arena.allocate(ValueLayout.JAVA_DOUBLE);
 
-    for (int i = 0; i < 90; i++) {                      // settle
+    for (int i = 0; i < 90; i++) {                      // ⟦静置|settle⟧
         worldStep(world, DT);
         vehicleControllerUpdate(world, vid, DT);
         tireModelUpdate(world, tid, DT);
@@ -145,7 +145,7 @@ try (Arena arena = Arena.ofConfined()) {
 
     for (int w = 0; w < 2; w++) vehicleControllerSetSteering(world, vid, w, 0.12);
     for (int w = 2; w < 4; w++) vehicleControllerSetEngineForce(world, vid, w, 1200);
-    for (int i = 0; i < 180; i++) {                     // corner
+    for (int i = 0; i < 180; i++) {                     // ⟦过弯|corner⟧
         worldStep(world, DT);
         vehicleControllerUpdate(world, vid, DT);
         tireModelUpdate(world, tid, DT);
@@ -161,14 +161,14 @@ try (Arena arena = Arena.ofConfined()) {
         vehicleControllerSetSteering(world, vid, w, 0);
         vehicleControllerSetBrake(world, vid, w, 1.0e9);
     }
-    for (int i = 0; i < 10; i++) {                      // still rolling
+    for (int i = 0; i < 10; i++) {                      // ⟦仍在滚动|still rolling⟧
         worldStep(world, DT);
         vehicleControllerUpdate(world, vid, DT);
         tireModelUpdate(world, tid, DT);
     }
     tireModelGetForces(world, tid, 2, fx.address(), fy.address());
     System.out.printf("brake rolling: fx=%.1f N%n", fx.get(ValueLayout.JAVA_DOUBLE, 0));
-    for (int i = 0; i < 180; i++) {                     // stopped
+    for (int i = 0; i < 180; i++) {                     // ⟦已停止|stopped⟧
         worldStep(world, DT);
         vehicleControllerUpdate(world, vid, DT);
         tireModelUpdate(world, tid, DT);
@@ -180,12 +180,12 @@ tireModelRemove(world, tid);
 vehicleControllerDestroy(world, vid);
 worldDestroy(world);"##;
 
-const TI_MAIN_FFM: &str = r##"// The host already owns `MemorySegment world` and `int vid` from T·6, plus its
-// downcall handles for world_step / vehicle_controller_update / the controls.
+const TI_MAIN_FFM: &str = r##"// ⟦宿主已经从 T·6 拥有 `MemorySegment world` 和 `int vid`，以及|The host already owns `MemorySegment world` and `int vid` from T·6, plus its⟧
+// ⟦world_step / vehicle_controller_update / 控制接口的 downcall 句柄。|downcall handles for world_step / vehicle_controller_update / the controls.⟧
 Linker linker = Linker.nativeLinker();
-SymbolLookup lib = SymbolLookup.libraryLookup(args[0], arena);   // same cdylib
+SymbolLookup lib = SymbolLookup.libraryLookup(args[0], arena);   // ⟦同一个 cdylib|same cdylib⟧
 
-// struct Bool is one byte, returned by value; mirror it as a group layout.
+// ⟦struct Bool 是一个字节，按值返回；将其镜像为分组布局。|struct Bool is one byte, returned by value; mirror it as a group layout.⟧
 MemoryLayout BOOL = MemoryLayout.structLayout(ValueLayout.JAVA_BYTE);
 
 MethodHandle supportsFfm = linker.downcallHandle(lib.find("abi_supports_ffm").orElseThrow(),
@@ -222,8 +222,8 @@ for (int w = 0; w < 4; w++) {
 MemorySegment fx = arena.allocate(ValueLayout.JAVA_DOUBLE);
 MemorySegment fy = arena.allocate(ValueLayout.JAVA_DOUBLE);
 
-// The host steers the front pair and drives the rear pair, then steps the car;
-// stepCar is its existing world_step + vehicle_controller_update pair.
+// ⟦宿主转动前轮对并驱动后轮对，然后步进汽车；|The host steers the front pair and drives the rear pair, then steps the car;⟧
+// ⟦stepCar 是已有的 world_step + vehicle_controller_update 组合。|stepCar is its existing world_step + vehicle_controller_update pair.⟧
 for (int i = 0; i < 180; i++) {
     stepCar(world, vid);
     ((MemorySegment) update.invokeExact(world, tire, 1.0 / 60.0))
@@ -235,7 +235,7 @@ if (((MemorySegment) getForces.invokeExact(world, tire, 0, fx, fy))
 System.out.printf("corner front: fx=%.1f N fy=%.1f N%n",
         fx.get(ValueLayout.JAVA_DOUBLE, 0), fy.get(ValueLayout.JAVA_DOUBLE, 0));
 
-// After the host sets engine 0 and brake 1e9 on every wheel, read again.
+// ⟦宿主将每个车轮的 engine 设为 0、brake 设为 1e9 后，再次读取。|After the host sets engine 0 and brake 1e9 on every wheel, read again.⟧
 for (int i = 0; i < 10; i++) {
     stepCar(world, vid);
     MemorySegment updated = (MemorySegment) update.invokeExact(world, tire, 1.0 / 60.0);
@@ -246,13 +246,13 @@ if (((MemorySegment) getForces.invokeExact(world, tire, 2, fx, fy))
 
 MemorySegment removed = (MemorySegment) remove.invokeExact(world, tire);"##;
 
-const TI_MAIN_RUST: &str = r##"// tire.rs - one tire model, a corner and a braking test through the C ABI.
-// Build: rustc tire.rs -L target/release
+const TI_MAIN_RUST: &str = r##"// ⟦tire.rs——通过 C ABI 的一个轮胎模型、一次过弯和一次制动测试。|tire.rs - one tire model, a corner and a braking test through the C ABI.⟧
+// ⟦构建：rustc tire.rs -L target/release|Build: rustc tire.rs -L target/release⟧
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 struct Vec3 { x: f64, y: f64, z: f64 }
 
-// struct Bool is one byte: a non-zero field is true.
+// ⟦struct Bool 是一个字节：非零字段为真。|struct Bool is one byte: a non-zero field is true.⟧
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct Bool { _0: u8 }
@@ -265,7 +265,7 @@ impl Bool {
 #[derive(Clone, Copy, Default)]
 struct ShapeDesc { shape_type: u32, a: f64, b: f64, c: f64, d: f64 }
 
-// Handles stay opaque: only the pointer value crosses this boundary.
+// ⟦句柄保持不透明：只有指针值跨越这个边界。|Handles stay opaque: only the pointer value crosses this boundary.⟧
 #[repr(C)]
 struct WorldHandle { _private: [u8; 0] }
 #[repr(C)]
@@ -325,9 +325,9 @@ const DT: f64 = 1.0 / 60.0;
 
 fn v3(x: f64, y: f64, z: f64) -> Vec3 { Vec3 { x, y, z } }
 
-// One frame in the header's order: step, then the controller, then the tires.
+// ⟦按头文件顺序执行一帧：步进，然后控制器，然后轮胎。|One frame in the header's order: step, then the controller, then the tires.⟧
 unsafe fn frame(world: *mut WorldHandle, car: u32, tire: u32) {
-    // SAFETY: car and tire are live on this world for the whole run.
+    // ⟦SAFETY：汽车和轮胎在整个运行期间都在这个世上存活。|SAFETY: car and tire are live on this world for the whole run.⟧
     unsafe {
         world_step(world, DT);
         vehicle_controller_update(world, car, DT);
@@ -336,21 +336,21 @@ unsafe fn frame(world: *mut WorldHandle, car: u32, tire: u32) {
 }
 
 fn main() {
-    // SAFETY: the world cdylib is loaded for the process lifetime, and every
-    // handle below comes from a create call on this world in this function.
+    // ⟦SAFETY：世界 cdylib 在整个进程生命周期内已加载，并且|SAFETY: the world cdylib is loaded for the process lifetime, and every⟧
+    // ⟦下面的每个句柄都来自此函数中对该世界的创建调用。|handle below comes from a create call on this world in this function.⟧
     unsafe {
         let world = world_create(v3(0.0, -9.81, 0.0));
         if world.is_null() { return; }
 
-        // Fixed ground with its top face at y = 0.
-        let gb = rigid_body_builder_create(1);              // BodyStatus_Fixed
+        // ⟦固定地面，其顶面在 y = 0。|Fixed ground with its top face at y = 0.⟧
+        let gb = rigid_body_builder_create(1);              // ⟦BodyStatus_Fixed|BodyStatus_Fixed⟧
         rigid_body_builder_set_translation(gb, v3(0.0, -0.1, 0.0));
         let ground = world_insert_rigid_body(world, rigid_body_builder_build(gb));
-        let gc = collider_builder_create(1, v3(50.0, 0.1, 50.0));  // ShapeType_Cuboid
+        let gc = collider_builder_create(1, v3(50.0, 0.1, 50.0));  // ⟦ShapeType_Cuboid|ShapeType_Cuboid⟧
         world_insert_collider_with_parent(world, collider_builder_build(gc), ground);
 
-        // Chassis and four wheels. With axle -Z, up x axle points along -X, so
-        // the two wheels at x = -0.9 are the front pair.
+        // ⟦底盘和四个车轮。车轴为 -Z 时，up x axle 沿 -X 方向，因此|Chassis and four wheels. With axle -Z, up x axle points along -X, so⟧
+        // ⟦x = -0.9 处的两个车轮是前轮对。|the two wheels at x = -0.9 are the front pair.⟧
         let chassis = ShapeDesc { shape_type: 1, a: 1.0, b: 0.3, c: 2.0, d: 0.0 };
         let car = vehicle_controller_create(world, chassis, v3(0.0, 1.0, 0.0));
         if car == u32::MAX { world_destroy(world); return; }
@@ -366,7 +366,7 @@ fn main() {
             if wheel == u32::MAX { world_destroy(world); return; }
         }
 
-        // One tire per wheel; parameters are per wheel, not merged.
+        // ⟦每个车轮一个轮胎；参数按车轮分别设置，不合并。|One tire per wheel; parameters are per wheel, not merged.⟧
         let tire = tire_model_create(world, car, 4);
         if tire == u32::MAX { world_destroy(world); return; }
         for w in 0..4u32 {
@@ -377,20 +377,20 @@ fn main() {
             }
         }
 
-        for _ in 0..90 { frame(world, car, tire); }         // settle on the ground
+        for _ in 0..90 { frame(world, car, tire); }         // ⟦在地面上静置|settle on the ground⟧
 
-        // Corner: steer the front pair, drive the rear pair, let the slips build.
+        // ⟦过弯：转动前轮对，驱动后轮对，让滑移逐渐建立。|Corner: steer the front pair, drive the rear pair, let the slips build.⟧
         for w in 0..2u32 { vehicle_controller_set_steering(world, car, w, 0.12); }
         for w in 2..4u32 { vehicle_controller_set_engine_force(world, car, w, 1200.0); }
         for _ in 0..180 { frame(world, car, tire); }
 
         let (mut fx, mut fy) = (0.0, 0.0);
-        tire_model_get_forces(world, tire, 0, &mut fx, &mut fy);     // steered front wheel
+        tire_model_get_forces(world, tire, 0, &mut fx, &mut fy);     // ⟦被转向的前轮|steered front wheel⟧
         println!("corner front: fx={:8.1} N fy={:8.1} N", fx, fy);
-        tire_model_get_forces(world, tire, 2, &mut fx, &mut fy);     // driven rear wheel
+        tire_model_get_forces(world, tire, 2, &mut fx, &mut fy);     // ⟦被驱动的后轮|driven rear wheel⟧
         println!("corner rear:  fx={:8.1} N fy={:8.1} N", fx, fy);
 
-        // Braking test: lock all four, read once while rolling and once at rest.
+        // ⟦制动测试：锁住四个车轮，在滚动时和静止时各读取一次。|Braking test: lock all four, read once while rolling and once at rest.⟧
         for w in 0..4u32 {
             vehicle_controller_set_engine_force(world, car, w, 0.0);
             vehicle_controller_set_steering(world, car, w, 0.0);
@@ -453,10 +453,10 @@ pub fn TireTutorial() -> Element {
             p { class: "p-muted", { t!("ti-s3-p3") } }
 
             div { class: "code-lang-group",
-                pre { "data-lang": "c", code { { TI_MAIN_C } } }
-                pre { "data-lang": "jni", code { { TI_MAIN_JNI } } }
-                pre { "data-lang": "ffm", code { { TI_MAIN_FFM } } }
-                pre { "data-lang": "rust", code { { TI_MAIN_RUST } } }
+                pre { "data-lang": "c", code { { crate::code_loc::loc(TI_MAIN_C) } } }
+                pre { "data-lang": "jni", code { { crate::code_loc::loc(TI_MAIN_JNI) } } }
+                pre { "data-lang": "ffm", code { { crate::code_loc::loc(TI_MAIN_FFM) } } }
+                pre { "data-lang": "rust", code { { crate::code_loc::loc(TI_MAIN_RUST) } } }
             }
 
             p { class: "p-note", { t!("ti-s3-p4") } }

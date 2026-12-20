@@ -9,21 +9,21 @@ use dioxus_i18n::t;
 const BM_S1_RS: &str = r##"use mps_formula::constants::{C, G, M_SUN};
 use mps_formula::relativity::chirp_mass;
 
-// 36 + 29 solar masses: the two horizons are 106.320 km and 85.647 km in radius.
+// ⟦36 + 29 个太阳质量：两个视界的半径分别为 106.320 km 和 85.647 km。|36 + 29 solar masses: the two horizons are 106.320 km and 85.647 km in radius.⟧
 let m1 = 36.0 * M_SUN;
 let m2 = 29.0 * M_SUN;
 let mc = chirp_mass(m1, m2).expect("both masses positive");
 
-// M_c = (m1 m2)^(3/5) / (m1 + m2)^(1/5), which is the same as M_c = M eta^(3/5).
+// ⟦M_c = (m1 m2)^(3/5) / (m1 + m2)^(1/5)，等同于 M_c = M eta^(3/5)。|M_c = (m1 m2)^(3/5) / (m1 + m2)^(1/5), which is the same as M_c = M eta^(3/5).⟧
 println!("M_c {:.6e} kg = {:.4} Msun", mc, mc / M_SUN);
 println!("eta {:.5}", m1 * m2 / ((m1 + m2) * (m1 + m2)));
 println!("G M_c / c^3 {:.6e} s", G * mc / (C * C * C));
-// M_c 5.586717e31 kg = 28.0956 Msun, eta 0.24710, G M_c / c^3 1.383886e-4 s"##;
+// ⟦M_c 5.586717e31 kg = 28.0956 Msun, eta 0.24710, G M_c / c^3 1.383886e-4 s|M_c 5.586717e31 kg = 28.0956 Msun, eta 0.24710, G M_c / c^3 1.383886e-4 s⟧"##;
 
 const BM_S2_RS: &str = r##"use mps_formula::constants::{C, G, M_SUN};
 
-// No entry in the formula layer turns f_gw into a separation, so the page uses
-// Kepler's third law: f_gw = 2 f_orb = (1 / pi) sqrt(G M / a^3).
+// ⟦公式层没有入口将 f_gw 转换为间距，因此本页使用|No entry in the formula layer turns f_gw into a separation, so the page uses⟧
+// ⟦开普勒第三定律：f_gw = 2 f_orb = (1 / pi) sqrt(G M / a^3)。|Kepler's third law: f_gw = 2 f_orb = (1 / pi) sqrt(G M / a^3).⟧
 let m1 = 36.0 * M_SUN;
 let m2 = 29.0 * M_SUN;
 let m_tot = m1 + m2;
@@ -32,13 +32,13 @@ let pi_f = std::f64::consts::PI * f_gw;
 let a = (G * m_tot / (pi_f * pi_f)).cbrt();
 let v = (G * m_tot / a).sqrt();
 
-// The barycentre splits the separation in the inverse mass ratio.
+// ⟦质心按质量反比分割间距。|The barycentre splits the separation in the inverse mass ratio.⟧
 println!("a {:.3} km, v_rel {:.3} km/s = {:.5} c", a / 1e3, v / 1e3, v / C);
 println!("r1 {:.3} km, r2 {:.3} km", a * m2 / m_tot / 1e3, a * m1 / m_tot / 1e3);
 println!("v1 {:.3} km/s, v2 {:.3} km/s, P {:.4} s",
          v * m2 / m_tot / 1e3, v * m1 / m_tot / 1e3, 2.0 / f_gw);
-// a 1297.656 km, v_rel 81534.109 km/s = 0.27197 c
-// r1 578.954 km, r2 718.702 km, v1 36376.756 km/s, v2 45157.353 km/s, P 0.1000 s"##;
+// ⟦a 1297.656 km, v_rel 81534.109 km/s = 0.27197 c|a 1297.656 km, v_rel 81534.109 km/s = 0.27197 c⟧
+// ⟦r1 578.954 km, r2 718.702 km, v1 36376.756 km/s, v2 45157.353 km/s, P 0.1000 s|r1 578.954 km, r2 718.702 km, v1 36376.756 km/s, v2 45157.353 km/s, P 0.1000 s⟧"##;
 
 const BM_S3_RS: &str = r##"use mps_formula::constants::M_SUN;
 use mps_formula::relativity::{
@@ -53,41 +53,41 @@ let tc_isco = gw_inspiral_time_to_coalescence(mc, 67.6468).expect("positive f an
 println!("df/dt {:.4} Hz/s", dfdt);
 println!("t_c {:.6} s, at the ISCO {:.6} s", tc, tc_isco);
 println!("cycles (8/5) f t_c {:.4}", 1.6 * 20.0 * tc);
-// df/dt 8.8711 Hz/s, t_c 0.845441 s, at the ISCO 0.032797 s
-// cycles 27.0541, which is 13.5271 orbits at twice the GW period"##;
+// ⟦df/dt 8.8711 Hz/s，t_c 0.845441 s，在 ISCO 处 0.032797 s|df/dt 8.8711 Hz/s, t_c 0.845441 s, at the ISCO 0.032797 s⟧
+// ⟦周期数 27.0541，即引力波周期两倍下的 13.5271 圈轨道|cycles 27.0541, which is 13.5271 orbits at twice the GW period⟧"##;
 
 const BM_S4_RS: &str = r##"use mps_formula::constants::{C, M_SUN, PARSEC};
 use mps_formula::relativity::{chirp_mass, gw_inspiral_snr, gw_strain_amplitude};
 
 let mc = chirp_mass(36.0 * M_SUN, 29.0 * M_SUN).expect("positive masses");
-let d = 410.0e6 * PARSEC;                        // 410 Mpc in metres
+let d = 410.0e6 * PARSEC;                        // ⟦410 Mpc 换算为米|410 Mpc in metres⟧
 
-// h = (4 / d) (G M_c / c^2)^(5/3) (pi f)^(2/3)
+// ⟦h = (4 / d) (G M_c / c^2)^(5/3) (pi f)^(2/3)|h = (4 / d) (G M_c / c^2)^(5/3) (pi f)^(2/3)⟧
 let h = gw_strain_amplitude(d, mc, 20.0).expect("positive inputs");
 
-// The detector convention puts the 2/3 power on pi f / c, not on pi f, so the
-// literature strain is this entry divided by c^(2/3) = 447933.766.
+// ⟦探测器约定将 2/3 次幂放在 pi f / c 上，而不是 pi f 上，因此|The detector convention puts the 2/3 power on pi f / c, not on pi f, so the⟧
+// ⟦文献中的应变是该入口除以 c^(2/3) = 447933.766。|literature strain is this entry divided by c^(2/3) = 447933.766.⟧
 let h_det = h / (C * C).cbrt();
 let rho = gw_inspiral_snr(h_det, 20.0, 400.0, 1.0e-46).expect("valid band");
 
 println!("h {:.6e}, divided by c^(2/3) {:.6e}", h, h_det);
 println!("rho {:.2} at 410 Mpc, {:.2} at 820 Mpc", rho, rho / 2.0);
-// h 2.484547e-16, divided by c^(2/3) 5.546683e-22
-// rho 1081.25 at 410 Mpc, 540.62 at 820 Mpc"##;
+// ⟦h 2.484547e-16，除以 c^(2/3) 后为 5.546683e-22|h 2.484547e-16, divided by c^(2/3) 5.546683e-22⟧
+// ⟦410 Mpc 处 rho 1081.25，820 Mpc 处 540.62|rho 1081.25 at 410 Mpc, 540.62 at 820 Mpc⟧"##;
 
-const BM_WORLD_C: &str = r##"/* Both holes are n-body sources, so the pair pulls on itself and the engine
-   integrates the two-body problem with the monopole force it already has. */
+const BM_WORLD_C: &str = r##"/* ⟦两个黑洞都是 n 体源，因此这一对会相互吸引，引擎|Both holes are n-body sources, so the pair pulls on itself and the engine⟧
+   ⟦用已有的单极力积分二体问题。|integrates the two-body problem with the monopole force it already has.⟧ */
 struct CosmosWorld *world = cosmos_world_create(1.0e-3, 8, 0, 2, 1, 0.0);
 if (world == NULL) { printf("world failed\n"); return 1; }
 
-/* radius only sets the inertia (2/5 m r^2): no collider is created */
+/* ⟦半径只设置惯量（2/5 m r^2）：不创建碰撞体|radius only sets the inertia (2/5 m r^2): no collider is created⟧ */
 uint64_t bh1 = cosmos_world_insert_body_as_gravity_source(world,
     cosmos_satellite_builder(M1, r1, 0.0, 0.0, 0.0, v1, 0.0, rs1), M1);
 uint64_t bh2 = cosmos_world_insert_body_as_gravity_source(world,
     cosmos_satellite_builder(M2, -r2, 0.0, 0.0, 0.0, -v2, 0.0, rs2), M2);
 if (bh1 == 0 || bh2 == 0) { printf("insert failed\n"); return 1; }
 
-/* 400 steps of 1 ms: 100 steps per 0.1 s orbit, four orbits. */
+/* ⟦400 步、每步 1 ms：0.1 s 轨道每圈 100 步，共四圈。|400 steps of 1 ms: 100 steps per 0.1 s orbit, four orbits.⟧ */
 for (int step = 1; step <= 400; step++) {
     if (cosmos_world_step(world, DT) < 0) { printf("step failed\n"); return 1; }
     if (step % 100 != 0) continue;
@@ -103,10 +103,10 @@ for (int step = 1; step <= 400; step++) {
            step, sqrt(dx * dx + dy * dy + dz * dz) / 1e3,
            sqrt(wx * wx + wy * wy + wz * wz) / 1e3, bx);
 }
-/* expected at every print: sep 1297.656 km, v_rel 81534.109 km/s, bx 0 m to roundoff */"##;
+/* ⟦每次打印的期望值：sep 1297.656 km、v_rel 81534.109 km/s、bx 在舍入误差内为 0 m|expected at every print: sep 1297.656 km, v_rel 81534.109 km/s, bx 0 m to roundoff⟧ */"##;
 
-const BM_MAIN_C: &str = r##"/* binary_merger.c - two black holes as n-body sources, four orbits at 20 Hz.
-   Build: cc binary_merger.c -lm -l:libmps.so  (the mps-jni cdylib) */
+const BM_MAIN_C: &str = r##"/* ⟦binary_merger.c——两个黑洞作为 n 体源，20 Hz 下四圈轨道。|binary_merger.c - two black holes as n-body sources, four orbits at 20 Hz.⟧
+   ⟦构建：cc binary_merger.c -lm -l:libmps.so（mps-jni cdylib）|Build: cc binary_merger.c -lm -l:libmps.so  (the mps-jni cdylib)⟧ */
 #include "cosmos.h"
 #include <math.h>
 #include <stdio.h>
@@ -122,32 +122,32 @@ const BM_MAIN_C: &str = r##"/* binary_merger.c - two black holes as n-body sourc
 #define PI_C  3.14159265358979323846
 
 int main(void) {
-    /* No formula entry turns f_gw into a separation, so Kepler's third law does
-       it here: f_gw = 2 f_orb = (1 / pi) sqrt(G M / a^3). */
+    /* ⟦公式层没有入口将 f_gw 转换为间距，因此这里由开普勒第三定律|No formula entry turns f_gw into a separation, so Kepler's third law does⟧
+       ⟦完成：f_gw = 2 f_orb = (1 / pi) sqrt(G M / a^3)。|it here: f_gw = 2 f_orb = (1 / pi) sqrt(G M / a^3).⟧ */
     double pi_f = PI_C * F_GW;
     double a = cbrt(G_C * M_TOT / (pi_f * pi_f));
     double v = sqrt(G_C * M_TOT / a);
     double rs1 = 2.0 * G_C * M1 / (C_C * C_C);
     double rs2 = 2.0 * G_C * M2 / (C_C * C_C);
-    double r1 = a * M2 / M_TOT;         /* barycentre split, inverse mass ratio */
+    double r1 = a * M2 / M_TOT;         /* ⟦质心分割，质量反比|barycentre split, inverse mass ratio⟧ */
     double r2 = a * M1 / M_TOT;
     double v1 = v * M2 / M_TOT;
     double v2 = v * M1 / M_TOT;
     printf("a %.3f km = %.4f horizon radii, v_rel %.3f km/s = %.5f c\n",
            a / 1e3, a / (rs1 + rs2), v / 1e3, v / C_C);
 
-    /* dt, solver iterations, ccd substeps, 2 = Yoshida4, verlet substeps, softening */
+    /* ⟦dt、求解器迭代次数、ccd 子步、2 = Yoshida4、verlet 子步、软化|dt, solver iterations, ccd substeps, 2 = Yoshida4, verlet substeps, softening⟧ */
     struct CosmosWorld *world = cosmos_world_create(DT, 8, 0, 2, 1, 0.0);
     if (world == NULL) { printf("world failed\n"); return 1; }
 
-    /* The radius only sets the inertia (2/5 m r^2): no collider is created. */
+    /* ⟦半径只设置惯量（2/5 m r^2）：不创建碰撞体。|The radius only sets the inertia (2/5 m r^2): no collider is created.⟧ */
     uint64_t bh1 = cosmos_world_insert_body_as_gravity_source(world,
         cosmos_satellite_builder(M1, r1, 0.0, 0.0, 0.0, v1, 0.0, rs1), M1);
     uint64_t bh2 = cosmos_world_insert_body_as_gravity_source(world,
         cosmos_satellite_builder(M2, -r2, 0.0, 0.0, 0.0, -v2, 0.0, rs2), M2);
     if (bh1 == 0 || bh2 == 0) { printf("insert failed\n"); return 1; }
 
-    /* 400 steps of 1 ms: 100 steps per 0.1 s orbit, four orbits. */
+    /* ⟦400 步、每步 1 ms：0.1 s 轨道每圈 100 步，共四圈。|400 steps of 1 ms: 100 steps per 0.1 s orbit, four orbits.⟧ */
     for (int step = 1; step <= 400; step++) {
         if (cosmos_world_step(world, DT) < 0) { printf("step failed\n"); return 1; }
         if (step % 100 != 0) continue;
@@ -167,7 +167,7 @@ int main(void) {
     return 0;
 }"##;
 
-const BM_MAIN_JNI: &str = r##"// BinaryJni.java - the same world through the published JNI surface.
+const BM_MAIN_JNI: &str = r##"// ⟦BinaryJni.java——通过已发布的 JNI 接口运行同一个世界。|BinaryJni.java - the same world through the published JNI surface.⟧
 package org.polaris2023.mps;
 
 import java.lang.foreign.Arena;
@@ -191,10 +191,10 @@ public final class BinaryJni {
     }
 
     public static void main(String[] args) {
-        System.load(args[0]);                      // libmps.so / mps.dll
+        System.load(args[0]);                      // ⟦libmps.so / mps.dll|libmps.so / mps.dll⟧
 
-        // No JNI method reaches the five GW entries, so the one closed form this
-        // program needs (the Kepler conversion) is written out here.
+        // ⟦没有 JNI 方法能访问这五个引力波入口，因此这个程序所需的|No JNI method reaches the five GW entries, so the one closed form this⟧
+        // ⟦唯一闭式（开普勒转换）在这里写出。|program needs (the Kepler conversion) is written out here.⟧
         double piF = Math.PI * F_GW;
         double a = Math.cbrt(G_C * M_TOT / (piF * piF));
         double v = Math.sqrt(G_C * M_TOT / a);
@@ -242,7 +242,7 @@ public final class BinaryJni {
     }
 }"##;
 
-const BM_MAIN_FFM: &str = r##"// BinaryFfm.java - the same world through Linker, SymbolLookup and MemorySegment.
+const BM_MAIN_FFM: &str = r##"// ⟦BinaryFfm.java——通过 Linker、SymbolLookup 和 MemorySegment 运行同一个世界。|BinaryFfm.java - the same world through Linker, SymbolLookup and MemorySegment.⟧
 import java.lang.foreign.Arena;
 import java.lang.foreign.FunctionDescriptor;
 import java.lang.foreign.Linker;
@@ -275,7 +275,7 @@ public final class BinaryFfm {
     }
 
     public static void main(String[] args) throws Throwable {
-        System.load(args[0]);                        // the same cdylib as the JNI host
+        System.load(args[0]);                        // ⟦与 JNI 宿主相同的 cdylib|the same cdylib as the JNI host⟧
         SymbolLookup lookup = SymbolLookup.loaderLookup();
         if ((byte) fn(lookup, "abi_supports_ffm", FunctionDescriptor.of(JAVA_BYTE))
                 .invokeExact() == 0)
@@ -298,8 +298,8 @@ public final class BinaryFfm {
                 FunctionDescriptor.of(JAVA_LONG, ADDRESS, ADDRESS, JAVA_DOUBLE));
 
         try (Arena arena = Arena.ofConfined()) {
-            // dt, solver iterations, ccd substeps, 2 = Yoshida4, verlet substeps,
-            // softening: six scalars, no struct by value.
+            // ⟦dt、求解器迭代次数、ccd 子步、2 = Yoshida4、verlet 子步、|dt, solver iterations, ccd substeps, 2 = Yoshida4, verlet substeps,⟧
+            // ⟦软化：六个标量，没有按值传递的结构体。|softening: six scalars, no struct by value.⟧
             MemorySegment world = (MemorySegment) fn(lookup, "cosmos_world_create",
                     FunctionDescriptor.of(ADDRESS, JAVA_DOUBLE, JAVA_INT, JAVA_INT,
                             JAVA_INT, JAVA_INT, JAVA_DOUBLE))
@@ -325,7 +325,7 @@ public final class BinaryFfm {
                 if ((int) st.invokeExact(world, DT) < 0)
                     throw new IllegalStateException("step " + step);
                 if (step % 100 != 0) continue;
-                // struct Vec3 is written through a pointer: one address per out param.
+                // ⟦struct Vec3 通过指针写出：每个输出参数一个地址。|struct Vec3 is written through a pointer: one address per out param.⟧
                 tr.invokeExact(world, bh1, p1);
                 tr.invokeExact(world, bh2, p2);
                 lv.invokeExact(world, bh1, u1);
@@ -346,18 +346,18 @@ public final class BinaryFfm {
     }
 }"##;
 
-const BM_MAIN_RUST: &str = r##"// binary_merger.rs - two black holes as n-body sources, four orbits at 20 Hz,
-// through the cosmos C ABI.  Build: rustc binary_merger.rs -L target/release
+const BM_MAIN_RUST: &str = r##"// ⟦binary_merger.rs——两个黑洞作为 n 体源，20 Hz 下四圈轨道，|binary_merger.rs - two black holes as n-body sources, four orbits at 20 Hz,⟧
+// ⟦通过 cosmos C ABI。  构建：rustc binary_merger.rs -L target/release|through the cosmos C ABI.  Build: rustc binary_merger.rs -L target/release⟧
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 struct Vec3 { x: f64, y: f64, z: f64 }
 
-// cosmos.h publishes struct Bool beside Vec3; no entry below takes a flag.
+// ⟦cosmos.h 在 Vec3 旁发布 struct Bool；下面没有入口接收标志。|cosmos.h publishes struct Bool beside Vec3; no entry below takes a flag.⟧
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct Bool { _0: u8 }
 
-// Handles stay opaque: only the pointer value crosses this boundary.
+// ⟦句柄保持不透明：只有指针值跨越这个边界。|Handles stay opaque: only the pointer value crosses this boundary.⟧
 #[repr(C)]
 struct CosmosWorld { _private: [u8; 0] }
 #[repr(C)]
@@ -390,28 +390,28 @@ const F_GW: f64 = 20.0;
 const DT: f64 = 1.0e-3;
 
 fn main() {
-    // SAFETY: the world cdylib is loaded for the process lifetime, and every
-    // handle below comes from a create call on this world in this function.
+    // ⟦SAFETY：世界 cdylib 在整个进程生命周期内已加载，并且|SAFETY: the world cdylib is loaded for the process lifetime, and every⟧
+    // ⟦下面的每个句柄都来自此函数中对该世界的创建调用。|handle below comes from a create call on this world in this function.⟧
     unsafe {
-        // No formula entry turns f_gw into a separation, so Kepler's third law
-        // does it here: f_gw = 2 f_orb = (1 / pi) sqrt(G M / a^3).
+        // ⟦公式层没有入口将 f_gw 转换为间距，因此开普勒第三定律|No formula entry turns f_gw into a separation, so Kepler's third law⟧
+        // ⟦在这里完成：f_gw = 2 f_orb = (1 / pi) sqrt(G M / a^3)。|does it here: f_gw = 2 f_orb = (1 / pi) sqrt(G M / a^3).⟧
         let pi_f = std::f64::consts::PI * F_GW;
         let a = (G_C * M_TOT / (pi_f * pi_f)).cbrt();
         let v = (G_C * M_TOT / a).sqrt();
         let rs1 = 2.0 * G_C * M1 / (C_C * C_C);
         let rs2 = 2.0 * G_C * M2 / (C_C * C_C);
-        let r1 = a * M2 / M_TOT;            // barycentre split, inverse mass ratio
+        let r1 = a * M2 / M_TOT;            // ⟦质心分割，质量反比|barycentre split, inverse mass ratio⟧
         let r2 = a * M1 / M_TOT;
         let v1 = v * M2 / M_TOT;
         let v2 = v * M1 / M_TOT;
         println!("a {:.3} km = {:.4} horizon radii, v_rel {:.3} km/s = {:.5} c",
                  a / 1e3, a / (rs1 + rs2), v / 1e3, v / C_C);
 
-        // dt, solver iterations, ccd substeps, 2 = Yoshida4, verlet substeps, softening
+        // ⟦dt、求解器迭代次数、ccd 子步、2 = Yoshida4、verlet 子步、软化|dt, solver iterations, ccd substeps, 2 = Yoshida4, verlet substeps, softening⟧
         let world = cosmos_world_create(DT, 8, 0, 2, 1, 0.0);
         if world.is_null() { println!("world failed"); return; }
 
-        // The radius only sets the inertia (2/5 m r^2): no collider is created.
+        // ⟦半径只设置惯量（2/5 m r^2）：不创建碰撞体。|The radius only sets the inertia (2/5 m r^2): no collider is created.⟧
         let bh1 = cosmos_world_insert_body_as_gravity_source(
             world, cosmos_satellite_builder(M1, r1, 0.0, 0.0, 0.0, v1, 0.0, rs1), M1);
         let bh2 = cosmos_world_insert_body_as_gravity_source(
@@ -425,7 +425,7 @@ fn main() {
         let (mut p1, mut p2) = (Vec3::default(), Vec3::default());
         let (mut u1, mut u2) = (Vec3::default(), Vec3::default());
 
-        // 400 steps of 1 ms: 100 steps per 0.1 s orbit, four orbits.
+        // ⟦400 步、每步 1 ms：0.1 s 轨道每圈 100 步，共四圈。|400 steps of 1 ms: 100 steps per 0.1 s orbit, four orbits.⟧
         for step in 1..=400 {
             if cosmos_world_step(world, DT) < 0 { println!("step failed"); break; }
             if step % 100 != 0 { continue; }
@@ -474,7 +474,7 @@ pub fn BlackHoleMergerTutorial() -> Element {
         div { class: "section-divider",
             h2 { class: "section-heading", { t!("bm-s1-title") } }
             p { { t!("bm-s1-p1") } }
-            pre { code { { BM_S1_RS } } }
+            pre { code { { crate::code_loc::loc(BM_S1_RS) } } }
             p { class: "p-muted", { t!("bm-s1-p2") } }
             div { class: "table-wrap",
                 table {
@@ -524,7 +524,7 @@ pub fn BlackHoleMergerTutorial() -> Element {
         div { class: "section-divider",
             h2 { class: "section-heading", { t!("bm-s2-title") } }
             p { { t!("bm-s2-p1") } }
-            pre { code { { BM_S2_RS } } }
+            pre { code { { crate::code_loc::loc(BM_S2_RS) } } }
             p { class: "p-muted", { t!("bm-s2-p2") } }
             div { class: "table-wrap",
                 table {
@@ -569,7 +569,7 @@ pub fn BlackHoleMergerTutorial() -> Element {
         div { class: "section-divider",
             h2 { class: "section-heading", { t!("bm-s3-title") } }
             p { { t!("bm-s3-p1") } }
-            pre { code { { BM_S3_RS } } }
+            pre { code { { crate::code_loc::loc(BM_S3_RS) } } }
             p { class: "p-muted", { t!("bm-s3-p2") } }
             div { class: "table-wrap",
                 table {
@@ -614,7 +614,7 @@ pub fn BlackHoleMergerTutorial() -> Element {
         div { class: "section-divider",
             h2 { class: "section-heading", { t!("bm-s4-title") } }
             p { { t!("bm-s4-p1") } }
-            pre { code { { BM_S4_RS } } }
+            pre { code { { crate::code_loc::loc(BM_S4_RS) } } }
             p { class: "p-muted", { t!("bm-s4-p2") } }
             div { class: "table-wrap",
                 table {
@@ -661,7 +661,7 @@ pub fn BlackHoleMergerTutorial() -> Element {
             p { { t!("bm-s5-p1") } }
             p { class: "p-muted", { t!("bm-s5-p2") } }
             div { class: "code-block",
-                pre { code { { BM_WORLD_C } } }
+                pre { code { { crate::code_loc::loc(BM_WORLD_C) } } }
             }
             p { class: "p-muted", { t!("bm-s5-p3") } }
             aside { class: "callout callout-warn", { t!("bm-s5-note") } }
@@ -672,10 +672,10 @@ pub fn BlackHoleMergerTutorial() -> Element {
             h2 { class: "section-heading", { t!("bm-s6-title") } }
             p { class: "p-lead", { t!("bm-s6-p1") } }
             div { class: "code-lang-group",
-                pre { "data-lang": "c", code { { BM_MAIN_C } } }
-                pre { "data-lang": "jni", code { { BM_MAIN_JNI } } }
-                pre { "data-lang": "ffm", code { { BM_MAIN_FFM } } }
-                pre { "data-lang": "rust", code { { BM_MAIN_RUST } } }
+                pre { "data-lang": "c", code { { crate::code_loc::loc(BM_MAIN_C) } } }
+                pre { "data-lang": "jni", code { { crate::code_loc::loc(BM_MAIN_JNI) } } }
+                pre { "data-lang": "ffm", code { { crate::code_loc::loc(BM_MAIN_FFM) } } }
+                pre { "data-lang": "rust", code { { crate::code_loc::loc(BM_MAIN_RUST) } } }
             }
             p { class: "p-muted", { t!("bm-s6-p2") } }
             p { class: "p-muted", { t!("bm-s6-p3") } }

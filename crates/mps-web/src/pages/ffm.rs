@@ -1,12 +1,12 @@
 use dioxus::prelude::*;
 use dioxus_i18n::t;
 
-const FFM_CODE_1: &str = r##"// mps-ffm/src/lib.rs -- ABI probing + version negotiation
-// `ABI_VERSION` is currently 5. The breaking bumps:
-//   v3: Cosmos cosmic-domain levels 0..=7, arena slot stride 160 -> 256
-//   v4: command protocol v3, 64-byte command slot, flags bits 16..32
-//   v5: segmented arenas (1 GiB segments, capacities to 1e8, 1 TiB total,
-//       header flag bit 0)
+const FFM_CODE_1: &str = r##"// ⟦mps-ffm/src/lib.rs -- ABI 探测 + 版本协商|mps-ffm/src/lib.rs -- ABI probing + version negotiation⟧
+// ⟦`ABI_VERSION` 当前为 5。破坏性升级：|`ABI_VERSION` is currently 5. The breaking bumps:⟧
+//   ⟦v3：Cosmos 宇宙域层级 0..=7，arena slot 步长 160 -> 256|v3: Cosmos cosmic-domain levels 0..=7, arena slot stride 160 -> 256⟧
+//   ⟦v4：命令协议 v3，64 字节命令 slot，flags 位 16..32|v4: command protocol v3, 64-byte command slot, flags bits 16..32⟧
+//   ⟦v5：分段 arena（1 GiB 段，容量至 1e8，总计 1 TiB，|v5: segmented arenas (1 GiB segments, capacities to 1e8, 1 TiB total,⟧
+//       ⟦头部 flag 位 0）|header flag bit 0)⟧
 #[unsafe(no_mangle)]
 pub extern "C" fn abi_version() -> u32 { ABI_VERSION }
 
@@ -16,11 +16,11 @@ pub extern "C" fn abi_supports_ffm() -> Bool { Bool::TRUE }
 #[unsafe(no_mangle)]
 pub extern "C" fn abi_supports_jni() -> Bool { Bool::FALSE }
 
-// Added in v2: whether the formula-layer error slot is readable from here.
+// ⟦v2 新增：公式层错误槽是否可从此处读取。|Added in v2: whether the formula-layer error slot is readable from here.⟧
 #[unsafe(no_mangle)]
 pub extern "C" fn abi_supports_formula_ffi() -> Bool { Bool::TRUE }
 
-// Additive: the arena compiled in, and the per-cdylib error-slot rule as text.
+// ⟦新增：arena 是否已编译进来，以及按 cdylib 的错误槽规则（文本）。|Additive: the arena compiled in, and the per-cdylib error-slot rule as text.⟧
 #[unsafe(no_mangle)]
 pub extern "C" fn abi_supports_arena() -> Bool {
     er::ffi_guard(Bool::FALSE, || {
@@ -34,8 +34,8 @@ pub extern "C" fn abi_error_slot_note() -> *const std::os::raw::c_char {
         c"errors are thread-local per cdylib; read last_error_* from the same library".as_ptr()
     })
 }"##;
-const FFM_CODE_2: &str = r##"// world_create takes struct Vec3 by value: the descriptor carries one struct
-// layout of three C_DOUBLE fields, not three separate double parameters.
+const FFM_CODE_2: &str = r##"// ⟦world_create 按值接收 struct Vec3：描述符携带一个结构体|world_create takes struct Vec3 by value: the descriptor carries one struct⟧
+// ⟦布局，包含三个 C_DOUBLE 字段，而不是三个独立的 double 参数。|layout of three C_DOUBLE fields, not three separate double parameters.⟧
 MemoryLayout VEC3 = MemoryLayout.structLayout(C_DOUBLE, C_DOUBLE, C_DOUBLE);
 MemorySegment gravity = arena.allocate(VEC3);
 gravity.set(C_DOUBLE, 0L, gravityX);
@@ -46,7 +46,6 @@ MethodHandle h = LINKER.downcallHandle(
     FunctionDescriptor.of(ADDRESS, VEC3)
 );
 MemorySegment world = (MemorySegment) h.invokeExact(gravity);"##;
-
 
 /// Java FFM Bindings — Foreign Function & Memory API (JEP 454) metadata
 /// surface for Java 25+ callers via the `mps-ffm` crate.
@@ -76,7 +75,7 @@ pub fn Ffm() -> Element {
             p { class: "p-lead", { t!("ffm-surface-lead") } }
             div { class: "code-block",
                 pre { code {
-                    { FFM_CODE_1 }
+                    { crate::code_loc::loc(FFM_CODE_1) }
                 } }
             }
             p { class: "p-note", { t!("ffm-surface-note") } }
@@ -109,7 +108,7 @@ pub fn Ffm() -> Element {
             p { class: "p-muted", { t!("ffm-layout-desc") } }
             div { class: "code-block",
                 pre { code {
-                    { FFM_CODE_2 }
+                    { crate::code_loc::loc(FFM_CODE_2) }
                 } }
             }
         }

@@ -2,13 +2,13 @@ use dioxus::prelude::*;
 use dioxus_i18n::t;
 
 const EX_S5_C1: &str = r##"softPipelineSetPushPop(world, 1);
-softPipelineSetStrainLimit(world, 1.05, 0.9, 4);       // limit / omega / iterations
-softPipelineSetBudget(world, 200_000, 600_000);        // per-step particle / edge caps
+softPipelineSetStrainLimit(world, 1.05, 0.9, 4);       // ⟦上限 / omega / 迭代次数|limit / omega / iterations⟧
+softPipelineSetBudget(world, 200_000, 600_000);        // ⟦每步粒子上限 / 边上限|per-step particle / edge caps⟧
 
 long rope = softBodyBuildRope(world,
-        0, 0, 5, 0, 0, 0,     // start / end
-        8, 1.0, 1e-5, 4,      // particles / particle mass / compliance / iterations
-        1, 1, 0, 1);          // pin_start / pin_end / closed / bending
+        0, 0, 5, 0, 0, 0,     // ⟦起点 / 终点|start / end⟧
+        8, 1.0, 1e-5, 4,      // ⟦粒子数 / 粒子质量 / 柔度 / 迭代次数|particles / particle mass / compliance / iterations⟧
+        1, 1, 0, 1);          // ⟦pin_start / pin_end / closed / bending|pin_start / pin_end / closed / bending⟧
 
 worldStep(world, 1.0 / 60.0);"##;
 
@@ -27,13 +27,13 @@ int main(void) {
     if (soft_pipeline_set_push_pop(world, Bool_TRUE)._0 == 0) {
         fprintf(stderr, "push-pop: %s\n", last_error_message());
     }
-    soft_pipeline_set_strain_limit(world, 1.05, 0.9, 4);  /* limit / omega / iterations */
-    soft_pipeline_set_budget(world, 200000, 600000);       /* per-step particle / edge caps */
+    soft_pipeline_set_strain_limit(world, 1.05, 0.9, 4);  /* ⟦上限 / omega / 迭代次数|limit / omega / iterations⟧ */
+    soft_pipeline_set_budget(world, 200000, 600000);       /* ⟦每步粒子上限 / 边上限|per-step particle / edge caps⟧ */
 
     uint32_t rope = soft_body_build_rope(world,
-            0.0, 0.0, 5.0, 0.0, 0.0, 0.0,   /* start / end */
-            8, 1.0, 1e-5, 4,               /* particles / particle mass / compliance / iterations */
-            1, 1, 0, 1);                   /* pin_start / pin_end / closed / bending */
+            0.0, 0.0, 5.0, 0.0, 0.0, 0.0,   /* ⟦起点 / 终点|start / end⟧ */
+            8, 1.0, 1e-5, 4,               /* ⟦粒子数 / 粒子质量 / 柔度 / 迭代次数|particles / particle mass / compliance / iterations⟧ */
+            1, 1, 0, 1);                   /* ⟦pin_start / pin_end / closed / bending|pin_start / pin_end / closed / bending⟧ */
     if (rope == UINT32_MAX) {
         fprintf(stderr, "rope: %s\n", last_error_message());
         world_destroy(world);
@@ -58,8 +58,8 @@ import java.nio.file.Path;
 
 import static java.lang.foreign.ValueLayout.*;
 
-// The same switches and rope through Linker/SymbolLookup. The pipeline setters
-// take and return struct Bool, so the one-byte group layout appears on both sides.
+// ⟦通过 Linker/SymbolLookup 的同一组开关和绳索。管线设置函数|The same switches and rope through Linker/SymbolLookup. The pipeline setters⟧
+// ⟦接收并返回 struct Bool，因此单字节分组布局出现在调用两侧。|take and return struct Bool, so the one-byte group layout appears on both sides.⟧
 MemoryLayout VEC3 = MemoryLayout.structLayout(C_DOUBLE, C_DOUBLE, C_DOUBLE);
 MemoryLayout BOOL = MemoryLayout.structLayout(JAVA_BYTE);
 Linker linker = Linker.nativeLinker();
@@ -77,7 +77,7 @@ try (Arena arena = Arena.ofConfined()) {
             FunctionDescriptor.of(ADDRESS, VEC3));
     MethodHandle setPushPop = linker.downcallHandle(
             lib.find("soft_pipeline_set_push_pop").orElseThrow(),
-            FunctionDescriptor.of(BOOL, ADDRESS, BOOL));         // struct Bool in and out
+            FunctionDescriptor.of(BOOL, ADDRESS, BOOL));         // ⟦struct Bool 传入和返回|struct Bool in and out⟧
     MethodHandle setStrainLimit = linker.downcallHandle(
             lib.find("soft_pipeline_set_strain_limit").orElseThrow(),
             FunctionDescriptor.of(BOOL, ADDRESS, C_DOUBLE, C_DOUBLE, JAVA_INT));
@@ -116,7 +116,7 @@ try (Arena arena = Arena.ofConfined()) {
             0.0, 0.0, 5.0, 0.0, 0.0, 0.0,
             8, 1.0, 1e-5, 4,
             (byte) 1, (byte) 1, (byte) 0, (byte) 1);
-    if (rope == -1) {                          // uint32_t UINT32_MAX as a signed int
+    if (rope == -1) {                          // ⟦uint32_t UINT32_MAX 作为有符号 int|uint32_t UINT32_MAX as a signed int⟧
         throw new IllegalStateException("rope refused: " + (int) lastCode.invokeExact());
     }
 
@@ -127,9 +127,9 @@ try (Arena arena = Arena.ofConfined()) {
     destroy.invokeExact(world);
 }"##;
 
-const EX_S5_C1_RUST: &str = r##"// The same switches and rope from a Rust host: the pipeline setters take and
-// return the header's one-byte struct Bool, so that type appears on both sides
-// of every call.
+const EX_S5_C1_RUST: &str = r##"// ⟦来自 Rust 宿主的同一组开关和绳索：管线设置函数接收并|The same switches and rope from a Rust host: the pipeline setters take and⟧
+// ⟦返回头文件中的单字节 struct Bool，因此该类型出现在每次调用|return the header's one-byte struct Bool, so that type appears on both sides⟧
+// ⟦的两侧。|of every call.⟧
 use std::ffi::{c_char, CStr};
 
 #[repr(C)]
@@ -189,14 +189,14 @@ fn main() {
         if soft_pipeline_set_push_pop(world, TRUE)._0 == 0 {
             eprintln!("push-pop: {}", last_message());
         }
-        soft_pipeline_set_strain_limit(world, 1.05, 0.9, 4);   // limit / omega / iterations
-        soft_pipeline_set_budget(world, 200_000, 600_000);     // per-step particle / edge caps
+        soft_pipeline_set_strain_limit(world, 1.05, 0.9, 4);   // ⟦上限 / omega / 迭代次数|limit / omega / iterations⟧
+        soft_pipeline_set_budget(world, 200_000, 600_000);     // ⟦每步粒子上限 / 边上限|per-step particle / edge caps⟧
 
         let rope = soft_body_build_rope(
             world,
-            0.0, 0.0, 5.0, 0.0, 0.0, 0.0,                      // start / end
-            8, 1.0, 1e-5, 4,                                   // particles / mass / compliance / iterations
-            1, 1, 0, 1,                                        // pin_start / pin_end / closed / bending
+            0.0, 0.0, 5.0, 0.0, 0.0, 0.0,                      // ⟦起点 / 终点|start / end⟧
+            8, 1.0, 1e-5, 4,                                   // ⟦粒子数 / 质量 / 柔度 / 迭代次数|particles / mass / compliance / iterations⟧
+            1, 1, 0, 1,                                        // ⟦pin_start / pin_end / closed / bending|pin_start / pin_end / closed / bending⟧
         );
         if rope == u32::MAX {
             eprintln!("rope: {}", last_message());
@@ -216,7 +216,7 @@ fn main() {
     }
 }
 
-// The slot is borrowed and the next FFI call invalidates it, so copy it out now.
+// ⟦该槽位是借用的，下一次 FFI 调用会使其失效，所以现在就复制出来。|The slot is borrowed and the next FFI call invalidates it, so copy it out now.⟧
 fn last_message() -> String {
     unsafe {
         let text = last_error_message();
@@ -244,10 +244,10 @@ pub fn PipelineTutorial() -> Element {
             div { class: "section-card",
                 h2 { class: "section-heading", { t!("ex-s5-title") } }
                 div { class: "code-lang-group",
-                    pre { "data-lang": "c", code { { EX_S5_C1_C } } }
-                    pre { "data-lang": "jni", code { { EX_S5_C1 } } }
-                    pre { "data-lang": "ffm", code { { EX_S5_C1_FFM } } }
-                    pre { "data-lang": "rust", code { { EX_S5_C1_RUST } } }
+                    pre { "data-lang": "c", code { { crate::code_loc::loc(EX_S5_C1_C) } } }
+                    pre { "data-lang": "jni", code { { crate::code_loc::loc(EX_S5_C1) } } }
+                    pre { "data-lang": "ffm", code { { crate::code_loc::loc(EX_S5_C1_FFM) } } }
+                    pre { "data-lang": "rust", code { { crate::code_loc::loc(EX_S5_C1_RUST) } } }
                 }
                 p { class: "p-muted", { t!("ex-s5-p2") } }
             }

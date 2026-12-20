@@ -77,7 +77,7 @@ pub fn Gravity() -> Element {
             p { class: "p-muted", { t!("grav-api-desc") } }
             div { class: "code-block",
                 pre { code {
-                    "// C ABI — mps-core\nworld_set_gravity(world, gravity);\nworld_set_newton_gravity_law(world, law);\nworld_set_cross_validate_gravity(world, config);\nworld_register_terrain_gravity_mascon(world);"
+                    { crate::code_loc::loc("// ⟦C ABI — mps-core|C ABI — mps-core⟧\nworld_set_gravity(world, gravity);\nworld_set_newton_gravity_law(world, law);\nworld_set_cross_validate_gravity(world, config);\nworld_register_terrain_gravity_mascon(world);") }
                 } }
             }
         }

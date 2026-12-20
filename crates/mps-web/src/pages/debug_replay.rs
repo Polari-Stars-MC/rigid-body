@@ -377,14 +377,14 @@ pub fn DebugReplay() -> Element {
             p { class: "p-lead", { t!("replay-lifecycle-lead") } }
             div { class: "code-block",
                 pre { code {
-                    r#"// Recording ring buffer: overflow overwrites the oldest frame (Jolt Viewer semantics)
-debugRecordingStart(world, 600);          // ring capacity = 600 frames (10 s @60Hz)
-// capture after every frame advance (a silent no-op when not recording, so the hot path may call it unconditionally):
+                    { crate::code_loc::loc(r#"// ⟦录制环形缓冲区：溢出时覆盖最旧的帧（Jolt Viewer 语义）|Recording ring buffer: overflow overwrites the oldest frame (Jolt Viewer semantics)⟧
+debugRecordingStart(world, 600);          // ⟦环形容量 = 600 帧（10 s @60Hz）|ring capacity = 600 frames (10 s @60Hz)⟧
+// ⟦在每次帧推进后捕获（未录制时是静默空操作，因此热路径可以无条件调用）：|capture after every frame advance (a silent no-op when not recording, so the hot path may call it unconditionally):⟧
 worldStep(world, dt);
 debugRecordingCapture(world);
-// read back after stopping:
-int frames = debugRecordingStop(world);   // returns the number of retained frames
-debugRecordingDrop(world);                // free the memory (optional)"#
+// ⟦停止后读回：|read back after stopping:⟧
+int frames = debugRecordingStop(world);   // ⟦返回保留的帧数|returns the number of retained frames⟧
+debugRecordingDrop(world);                // ⟦释放内存（可选）|free the memory (optional)⟧"#) }
                 } }
             }
             p { class: "p-note", { t!("replay-lifecycle-note") } }
@@ -425,45 +425,45 @@ debugRecordingDrop(world);                // free the memory (optional)"#
             p { class: "p-lead", { t!("replay-java-lead") } }
             div { class: "code-block",
                 pre { code {
-                    r#"// two-stage export: query the size first, then allocate and fill the native buffer
+                    { crate::code_loc::loc(r#"// ⟦两阶段导出：先查询大小，再分配并填充原生缓冲区|two-stage export: query the size first, then allocate and fill the native buffer⟧
 int slots = debugRecordingExport(world, 0, 0);
 MemorySegment blob = Arena.ofAuto().allocate(8L * slots, 8);
 debugRecordingExport(world, blob.address(), slots);
 static double slot(MemorySegment blob, long i) {{ return blob.get(JAVA_DOUBLE, 8L * i); }}
 
-// frame magics: v1 has no tail, v2 events, v3 scopes+attaches, v4 sector, v5 domain
+// ⟦帧魔数：v1 无尾部，v2 事件，v3 scope+attach，v4 扇区，v5 域|frame magics: v1 has no tail, v2 events, v3 scopes+attaches, v4 sector, v5 domain⟧
 long v1 = 0x4D50534452303131L, v2 = 0x4D50534452303231L, v3 = 0x4D50534452303331L;
 long v4 = 0x4D50534452303431L, v5 = 0x4D50534452303531L;
 
-// per-frame decode (13 lanes: pos3 + quat4 + linvel3 + angvel3, then the versioned tail)
+// ⟦逐帧解码（13 条 lane：pos3 + quat4 + linvel3 + angvel3，然后是带版本的尾部）|per-frame decode (13 lanes: pos3 + quat4 + linvel3 + angvel3, then the versioned tail)⟧
 int frameCount = (int) slot(blob, 0);
-int cursor = 2;                          // skip [frame_count, dropped]
+int cursor = 2;                          // ⟦跳过 [frame_count, dropped]|skip [frame_count, dropped]⟧
 for (int f = 0; f < frameCount; f++) {{
-    long magic = Double.doubleToRawLongBits(slot(blob, cursor++));   // MPSDR01..MPSDR05
+    long magic = Double.doubleToRawLongBits(slot(blob, cursor++));   // ⟦MPSDR01..MPSDR05|MPSDR01..MPSDR05⟧
     int bodies = (int) slot(blob, cursor++);
     double dt  = slot(blob, cursor++);
     for (int b = 0; b < bodies; b++) {{
         long handle = Double.doubleToRawLongBits(slot(blob, cursor++));
         double x = slot(blob, cursor++), y = slot(blob, cursor++), z = slot(blob, cursor++);
-        // quat(i,j,k,w) lives in lanes 3..7 -- skip it if rendering only needs the pose
-        cursor += 10;                    // quat4 + linvel3 + angvel3
-        render(handle, x, y, z);         // orthographic projection onto the Canvas, drawn frame by frame
+        // ⟦quat(i,j,k,w) 位于 lane 3..7 —— 如果渲染只需要位姿就跳过它|quat(i,j,k,w) lives in lanes 3..7 -- skip it if rendering only needs the pose⟧
+        cursor += 10;                    // ⟦quat4 + linvel3 + angvel3|quat4 + linvel3 + angvel3⟧
+        render(handle, x, y, z);         // ⟦正交投影到 Canvas 上，逐帧绘制|orthographic projection onto the Canvas, drawn frame by frame⟧
     }}
-    if (magic != v1) {{                   // v2+: event section (v3+ always writes the count, even 0)
+    if (magic != v1) {{                   // ⟦v2+：事件段（v3+ 总是写入计数，即使为 0）|v2+: event section (v3+ always writes the count, even 0)⟧
         long events = (long) slot(blob, cursor++);
-        cursor += events * 5;            // kind, colliderA, colliderB, force, maxForce
+        cursor += events * 5;            // ⟦kind、colliderA、colliderB、force、maxForce|kind, colliderA, colliderB, force, maxForce⟧
     }}
     if (magic == v3 || magic == v4 || magic == v5) {{
         long scopes = (long) slot(blob, cursor++);
-        cursor += scopes * 16;           // 16 slots per frame scope (12 state + 4 sector)
+        cursor += scopes * 16;           // ⟦每个帧 scope 16 个 slot（12 个状态 + 4 个扇区）|16 slots per frame scope (12 state + 4 sector)⟧
         long attaches = (long) slot(blob, cursor++);
-        cursor += attaches * 8;          // handle, frame id, in-frame position and velocity
+        cursor += attaches * 8;          // ⟦handle、帧 id、帧内位置与速度|handle, frame id, in-frame position and velocity⟧
     }}
     if (magic == v5) {{
         long domains = (long) slot(blob, cursor++);
-        cursor += domains * 27;          // frame id, edge exponent, has-index, 96-byte index
+        cursor += domains * 27;          // ⟦帧 id、edge 指数、has-index、96 字节索引|frame id, edge exponent, has-index, 96-byte index⟧
     }}
-}}"#
+}}"#) }
                 } }
             }
             p { class: "p-muted", { t!("replay-java-note") } }
@@ -540,12 +540,12 @@ for (int f = 0; f < frameCount; f++) {{
             p { class: "p-lead", { t!("replay-recenter-lead") } }
             div { class: "code-block",
                 pre { code {
-                    r#"// floating origin: once a long-haul coordinate exceeds 1e7 m, recentre on the main ship as the pivot
+                    { crate::code_loc::loc(r#"// ⟦浮动原点：当长距离坐标超过 1e7 m 时，以主舰为枢轴重新居中|floating origin: once a long-haul coordinate exceeds 1e7 m, recentre on the main ship as the pivot⟧
 int ok = cosmosWorldRecenter(world, shipX, shipY, shipZ, offsetPtr);
-// 1 = offsetPtr received the applied translation (-pivot, 3x f64) and every position += offset.
-// 0 = nothing moved: a zero or non-finite pivot, or a world that has a frame graph (offset written as zero).
-// call it between two cosmosWorldStep calls; recorded frame coordinates then jump,
-// and a replayer that aligns by in-frame handle and renders cross-frame position differences joins up naturally."#
+// ⟦1 = offsetPtr 收到应用的平移（-pivot，3×f64），并且每个 position += offset。|1 = offsetPtr received the applied translation (-pivot, 3x f64) and every position += offset.⟧
+// ⟦0 = 什么都没移动：枢轴为零或非有限值，或世界拥有帧图（offset 写入为零）。|0 = nothing moved: a zero or non-finite pivot, or a world that has a frame graph (offset written as zero).⟧
+// ⟦在两次 cosmosWorldStep 调用之间调用它；随后录制的帧坐标会跳变，|call it between two cosmosWorldStep calls; recorded frame coordinates then jump,⟧
+// ⟦而按帧内 handle 对齐、渲染跨帧位置差的重放器就会自然衔接。|and a replayer that aligns by in-frame handle and renders cross-frame position differences joins up naturally.⟧"#) }
                 } }
             }
             p { class: "p-note", { t!("replay-recenter-note") } }
@@ -557,26 +557,26 @@ int ok = cosmosWorldRecenter(world, shipX, shipY, shipZ, offsetPtr);
             p { class: "p-lead", { t!("replay-events-lead") } }
             div { class: "code-block",
                 pre { code {
-                    r#"// v2: an event segment at the frame tail (collision started/stopped + contact force)
+                    { crate::code_loc::loc(r#"// ⟦v2：帧尾部的事件段（碰撞开始/停止 + 接触力）|v2: an event segment at the frame tail (collision started/stopped + contact force)⟧
 debugRecordingStart(world, 600);
-debugRecordingEnableEvents(world, 1);      // enable the event segment (the frame magic becomes MPSDR02)
+debugRecordingEnableEvents(world, 1);      // ⟦启用事件段（帧魔数变为 MPSDR02）|enable the event segment (the frame magic becomes MPSDR02)⟧
 worldStep(world, dt);
 debugRecordingCapture(world);
-// v2 frame decode: after the body table, if magic == MPSDR02 the frame tail also holds
-// [event_count, per event (kind, colliderA, colliderB, force, maxForce)]
-// kind: 1=collision-start, 2=collision-stop, 3=contact-force, 4=cross-frame reparent (handleB = new frame id + 1)
-// an old viewer stops at the end of the body table when it sees MPSDR01 and never misreads the event segment.
+// ⟦v2 帧解码：在刚体表之后，若 magic == MPSDR02，帧尾部还包含|v2 frame decode: after the body table, if magic == MPSDR02 the frame tail also holds⟧
+// ⟦[event_count，每个事件 (kind, colliderA, colliderB, force, maxForce)]|[event_count, per event (kind, colliderA, colliderB, force, maxForce)]⟧
+// ⟦kind：1=碰撞开始，2=碰撞停止，3=接触力，4=跨帧重新归属（handleB = 新帧 id + 1）|kind: 1=collision-start, 2=collision-stop, 3=contact-force, 4=cross-frame reparent (handleB = new frame id + 1)⟧
+// ⟦旧查看器看到 MPSDR01 时停在刚体表末尾，绝不会误读事件段。|an old viewer stops at the end of the body table when it sees MPSDR01 and never misreads the event segment.⟧
 
-// v3-v5: the world side pushes frame state before every capture; each section only appends
-debugRecordingClearFrameScopes(world);     // per-frame state does not accumulate across captures
-debugRecordingPushFrameScope(world, id, parent, ox, oy, oz, qi, qj, qk, qw, wx, wy, wz); // MPSDR03
-debugRecordingPushFrameSector(world, id, edge_exp, x, y, z);        // raises the frame to MPSDR04
-debugRecordingPushFrameAttach(world, handle, id, lx, ly, lz, vx, vy, vz); // in-frame coordinates
-debugRecordingPushFrameDomain(world, id, edge_exp, index96);        // raises the frame to MPSDR05
+// ⟦v3-v5：世界侧在每次捕获前推送帧状态；每个段只追加|v3-v5: the world side pushes frame state before every capture; each section only appends⟧
+debugRecordingClearFrameScopes(world);     // ⟦每帧状态不会跨捕获累积|per-frame state does not accumulate across captures⟧
+debugRecordingPushFrameScope(world, id, parent, ox, oy, oz, qi, qj, qk, qw, wx, wy, wz); // ⟦MPSDR03|MPSDR03⟧
+debugRecordingPushFrameSector(world, id, edge_exp, x, y, z);        // ⟦将帧提升为 MPSDR04|raises the frame to MPSDR04⟧
+debugRecordingPushFrameAttach(world, handle, id, lx, ly, lz, vx, vy, vz); // ⟦帧内坐标|in-frame coordinates⟧
+debugRecordingPushFrameDomain(world, id, edge_exp, index96);        // ⟦将帧提升为 MPSDR05|raises the frame to MPSDR05⟧
 debugRecordingCapture(world);
-// tail order after the body table: event_count, events, scope_count, scopes, attach_count,
-// attaches, domain_count, domains (v5 only).
-// a scope entry is 16 f64 slots (12 of state + 4 of star-sector metadata), an attach 8, a domain 27."#
+// ⟦刚体表之后的尾部顺序：event_count、events、scope_count、scopes、attach_count、|tail order after the body table: event_count, events, scope_count, scopes, attach_count,⟧
+// ⟦attaches、domain_count、domains（仅 v5）。|attaches, domain_count, domains (v5 only).⟧
+// ⟦一个 scope 条目是 16 个 f64 slot（12 个状态 + 4 个星扇区元数据），attach 为 8 个，domain 为 27 个。|a scope entry is 16 f64 slots (12 of state + 4 of star-sector metadata), an attach 8, a domain 27.⟧"#) }
                 } }
             }
             p { class: "p-muted", { t!("replay-events-note") } }
@@ -588,11 +588,11 @@ debugRecordingCapture(world);
             p { class: "p-lead", { t!("replay-auto-lead") } }
             div { class: "code-block",
                 pre { code {
-                    r#"// automatic recenter: one call per frame after step; it only translates once the threshold is exceeded
+                    { crate::code_loc::loc(r#"// ⟦自动重新居中：步进后每帧调用一次；只有超过阈值时才会平移|automatic recenter: one call per frame after step; it only translates once the threshold is exceeded⟧
 int fired = cosmosWorldAutoRecenter(world, shipHandle, 1.0e7, offsetPtr);
-// returns 1 = a recentre ran this call (offsetPtr received the translation); 0 = nothing moved:
-// the distance did not exceed the threshold, the threshold was zero/negative/non-finite, or the pivot is unknown.
-// threshold is in monotonic metres; MC servers should use 1e7 (f64 coordinate precision gets tight beyond 1e7 m)."#
+// ⟦返回 1 = 本次调用执行了重新居中（offsetPtr 收到平移）；0 = 什么都没移动：|returns 1 = a recentre ran this call (offsetPtr received the translation); 0 = nothing moved:⟧
+// ⟦距离未超过阈值、阈值为零/负数/非有限值，或枢轴未知。|the distance did not exceed the threshold, the threshold was zero/negative/non-finite, or the pivot is unknown.⟧
+// ⟦阈值单位为单调米；MC 服务器应使用 1e7（超过 1e7 m 后 f64 坐标精度会变紧）。|threshold is in monotonic metres; MC servers should use 1e7 (f64 coordinate precision gets tight beyond 1e7 m).⟧"#) }
                 } }
             }
             p { class: "p-note", { t!("replay-auto-note") } }

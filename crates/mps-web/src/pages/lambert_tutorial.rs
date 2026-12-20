@@ -15,31 +15,31 @@ const LB_PLAN_RUST: &str = r##"use mps_formula::celestial_data::EARTH_GM;
 use mps_formula::ffi::Vec3;
 use mps_formula::spaceflight::lambert_universal_variable;
 
-// The geometry the C program below flies: a target on the 7 000 km circle and
-// an interceptor 20 deg behind it on the same circle, with 1 800 s to intercept.
+// ⟦下面 C 程序飞行的几何：7 000 km 圆上的一个目标，以及|The geometry the C program below flies: a target on the 7 000 km circle and⟧
+// ⟦同一圆上落后它 20 deg 的拦截器，要在 1 800 s 内拦截。|an interceptor 20 deg behind it on the same circle, with 1 800 s to intercept.⟧
 let r_t = 7.0e6;
 let behind = 20.0_f64.to_radians();
 let tof = 1800.0;
 
-// The aim point is analytic: the target's circle advances by n_t tof, so the
-// arc ends at 111.1775 deg and spans 131.1775 deg.
+// ⟦瞄准点是解析的：目标所在圆前进 n_t tof，所以|The aim point is analytic: the target's circle advances by n_t tof, so the⟧
+// ⟦弧线终止于 111.1775 deg，跨度为 131.1775 deg。|arc ends at 111.1775 deg and spans 131.1775 deg.⟧
 let n_t = (EARTH_GM / (r_t * r_t * r_t)).sqrt();
 let theta = n_t * tof;
 let r1 = Vec3 { x: r_t * behind.cos(), y: -r_t * behind.sin(), z: 0.0 };
 let r2 = Vec3 { x: r_t * theta.cos(), y: r_t * theta.sin(), z: 0.0 };
 let v_circ = (EARTH_GM / r_t).sqrt();
 
-// The solve: two position vectors, one time of flight, one mu. Prograde true
-// takes the short way (131.1775 deg); false takes the long way (228.8225 deg)
-// through the same two points, which is a different and far more expensive arc.
+// ⟦求解：两个位置向量、一个飞行时间、一个 mu。Prograde true|The solve: two position vectors, one time of flight, one mu. Prograde true⟧
+// ⟦走短弧（131.1775 deg）；false 走长弧（228.8225 deg）|takes the short way (131.1775 deg); false takes the long way (228.8225 deg)⟧
+// ⟦经过同样的两个点，这是一条不同且昂贵得多的弧。|through the same two points, which is a different and far more expensive arc.⟧
 let (v1, v2) = lambert_universal_variable(r1, r2, tof, EARTH_GM, true)
     .expect("the short-way arc converges");
 let (v1_long, _) = lambert_universal_variable(r1, r2, tof, EARTH_GM, false)
     .expect("the long-way arc converges too");
 
-// Vec3 is a plain repr(C) struct, so the arithmetic is written out. The impulse
-// is v1 minus the circular velocity the interceptor already owns; the speed
-// change alone is only the along-track part of it.
+// ⟦Vec3 是普通的 repr(C) 结构体，所以算术直接写出。这个冲量|Vec3 is a plain repr(C) struct, so the arithmetic is written out. The impulse⟧
+// ⟦是 v1 减去拦截器已有的圆轨道速度；速度差|is v1 minus the circular velocity the interceptor already owns; the speed⟧
+// ⟦本身只是其中的沿迹分量。|change alone is only the along-track part of it.⟧
 let speed = |v: Vec3| (v.x * v.x + v.y * v.y + v.z * v.z).sqrt();
 let dvx = v1.x - v_circ * behind.sin();
 let dvy = v1.y - v_circ * behind.cos();
@@ -53,50 +53,50 @@ println!("v2 ({:.4}, {:.4}) m/s, |v2| {:.4}", v2.x, v2.y, speed(v2));
 println!("impulse {dv:.4} m/s, speed-only {:.4} m/s", speed(v2) - v_circ);
 println!("long way {dv_long:.4} m/s");
 
-// n_t 1.0780076125e-3 rad/s, target travel 111.1775 deg
-// v1 (1499.2994, 7793.8783) m/s, |v1| 7936.7775
-// v2 (-7761.4217, -1659.1476) m/s, |v2| 7936.7775
-// impulse 1289.9395 m/s, speed-only 390.7242 m/s
-// long way 14837.6362 m/s
+// ⟦n_t 1.0780076125e-3 rad/s，目标行进 111.1775 deg|n_t 1.0780076125e-3 rad/s, target travel 111.1775 deg⟧
+// ⟦v1 (1499.2994, 7793.8783) m/s，/v1/ 7936.7775|v1 (1499.2994, 7793.8783) m/s, /v1/ 7936.7775⟧
+// ⟦v2 (-7761.4217, -1659.1476) m/s，/v2/ 7936.7775|v2 (-7761.4217, -1659.1476) m/s, /v2/ 7936.7775⟧
+// ⟦冲量 1289.9395 m/s，仅速度变化 390.7242 m/s|impulse 1289.9395 m/s, speed-only 390.7242 m/s⟧
+// ⟦长弧 14837.6362 m/s|long way 14837.6362 m/s⟧
 "##;
 
-const LB_MAIN_C: &str = r##"/* lambert.c - a Lambert interceptor: one impulse puts the interceptor on the
-   transfer arc a two-body solve planned, and the arrival is measured rather
-   than assumed. Build: cc lambert.c -lm -l:libmps.so
-
-   cosmos.h only: rigid_body.h typedefs struct Bool as well, so the two
-   published headers cannot share a translation unit. The solve is the Rust
-   block on this page; this program flies the arc it printed. */
+const LB_MAIN_C: &str = r##"/* ⟦lambert.c —— 一个 Lambert 拦截器：一次冲量把拦截器送上|lambert.c - a Lambert interceptor: one impulse puts the interceptor on the⟧
+   ⟦二体解规划出的转移弧，到达是测量得到的，而不是|transfer arc a two-body solve planned, and the arrival is measured rather⟧
+   ⟦假设的。构建：cc lambert.c -lm -l:libmps.so|than assumed. Build: cc lambert.c -lm -l:libmps.so⟧
+⟦|⟧
+   ⟦仅包含 cosmos.h：rigid_body.h 也 typedef struct Bool，所以两个|cosmos.h only: rigid_body.h typedefs struct Bool as well, so the two⟧
+   ⟦已发布的头文件不能共用一个翻译单元。求解是本页|published headers cannot share a translation unit. The solve is the Rust⟧
+   ⟦的 Rust 代码块；本程序飞行它打印出的弧。|block on this page; this program flies the arc it printed.⟧ */
 #include "cosmos.h"
 #include <math.h>
 #include <stdio.h>
 
-#define MU        3.986004415e14       /* m^3/s^2, EARTH_GM */
-#define R_T       7.0e6                /* m, the target's circle */
-#define BEHIND    0.34906585039886590  /* rad, 20 deg behind the target */
-#define TOF       1800.0               /* s, the planned time of flight */
-#define DT        1.0                  /* s, one world step and one burn step */
-#define ISP       300.0                /* s */
-#define G0        9.80665              /* m/s^2, standard gravity */
-#define M_DRY     600.0                /* kg */
-#define M_PROP    900.0                /* kg */
-#define M_TGT     4000.0               /* kg */
-#define MISS_MAX  100.0                /* m, the arrival check */
+#define MU        3.986004415e14       /* ⟦m^3/s^2，EARTH_GM|m^3/s^2, EARTH_GM⟧ */
+#define R_T       7.0e6                /* ⟦m，目标所在圆|m, the target's circle⟧ */
+#define BEHIND    0.34906585039886590  /* ⟦rad，落后目标 20 deg|rad, 20 deg behind the target⟧ */
+#define TOF       1800.0               /* ⟦s，规划的飞行时间|s, the planned time of flight⟧ */
+#define DT        1.0                  /* ⟦s，一次世界步和一次点火步|s, one world step and one burn step⟧ */
+#define ISP       300.0                /* ⟦s|s⟧ */
+#define G0        9.80665              /* ⟦m/s^2，标准重力|m/s^2, standard gravity⟧ */
+#define M_DRY     600.0                /* ⟦kg|kg⟧ */
+#define M_PROP    900.0                /* ⟦kg|kg⟧ */
+#define M_TGT     4000.0               /* ⟦kg|kg⟧ */
+#define MISS_MAX  100.0                /* ⟦m，到达检查|m, the arrival check⟧ */
 
-/* The plan: the Lambert departure velocity at the interceptor's start point,
-   printed by the formula block on this page for this exact geometry. */
+/* ⟦规划：拦截器起点处的 Lambert 出发速度，|The plan: the Lambert departure velocity at the interceptor's start point,⟧
+   ⟦由本页的公式代码块针对这一确切几何打印。|printed by the formula block on this page for this exact geometry.⟧ */
 #define V1X 1499.299417
 #define V1Y 7793.878289
 #define V1Z 0.0
 
-/* One impulse of (dvx, dvy, dvz). The burn step is inverted so that its
-   average-mass rule buys exactly this delta-v: consumed = m dv / (Isp g0 +
-   dv / 2), and the mass flow over one step is that consumption over dt. */
+/* ⟦一次冲量 (dvx, dvy, dvz)。对点火步求逆，使其|One impulse of (dvx, dvy, dvz). The burn step is inverted so that its⟧
+   ⟦平均质量规则恰好产生这个 delta-v：consumed = m dv / (Isp g0 +|average-mass rule buys exactly this delta-v: consumed = m dv / (Isp g0 +⟧
+   ⟦dv / 2)，一步内的质量流就是该消耗量除以 dt。|dv / 2), and the mass flow over one step is that consumption over dt.⟧ */
 static int burn(struct CosmosWorld *w, uint64_t body, double dvx, double dvy,
                 double dvz, double *mass)
 {
     double dv = sqrt(dvx * dvx + dvy * dvy + dvz * dvz);
-    struct Vec3 dir = { dvx, dvy, dvz };    /* normalised inside the entry */
+    struct Vec3 dir = { dvx, dvy, dvz };    /* ⟦在入口内部归一化|normalised inside the entry⟧ */
     if (!(dv > 0.0)) return 0;
     double m = cosmos_body_mass(w, body);
     if (!(m > M_DRY)) return 0;
@@ -108,16 +108,16 @@ static int burn(struct CosmosWorld *w, uint64_t body, double dvx, double dvy,
 
 int main(void)
 {
-    /* 1. One world, Earth as the only field: degree 0 is a point mass, so the
-          two-body arc is the whole dynamics. */
+    /* ⟦1. 一个世界，地球作为唯一的场：0 阶是点质量，所以|1. One world, Earth as the only field: degree 0 is a point mass, so the⟧
+          ⟦二体弧就是全部动力学。|two-body arc is the whole dynamics.⟧ */
     struct CosmosWorld *w = cosmos_world_create(DT, 8, 0, 2, 1, 0.0);
     if (w == NULL) return 1;
-    if (!cosmos_world_set_central_body(w, 3)) return 1;   /* Earth */
+    if (!cosmos_world_set_central_body(w, 3)) return 1;   /* ⟦Earth|Earth⟧ */
     if (cosmos_world_add_celestial(w, 3, 0) < 0) return 1;
 
-    /* 2. The target runs the 7 000 km circle; the interceptor trails it by
-          20 deg on the same circle at the same speed, so a coast never closes
-          the gap - the arc is the only thing that can. */
+    /* ⟦2. 目标沿 7 000 km 圆运行；拦截器在同一圆上落后它|2. The target runs the 7 000 km circle; the interceptor trails it by⟧
+          ⟦20 deg 且速度相同，所以滑行永远无法缩小|20 deg on the same circle at the same speed, so a coast never closes⟧
+          ⟦差距 —— 只有这条弧能。|the gap - the arc is the only thing that can.⟧ */
     double v_t = sqrt(MU / R_T);
     uint64_t target = cosmos_world_insert_body(w,
         cosmos_satellite_builder(M_TGT, R_T, 0.0, 0.0, 0.0, v_t, 0.0, 5.0));
@@ -127,15 +127,15 @@ int main(void)
             5.0));
     if (target == 0 || interceptor == 0) return 1;
 
-    /* 3. The aim point is where the target will be, not where it is: its
-          circle advances by n_t TOF, so r2 needs no lookahead state. */
+    /* ⟦3. 瞄准点是目标将要到达的位置，而不是它现在的位置：它的|3. The aim point is where the target will be, not where it is: its⟧
+          ⟦圆前进 n_t TOF，所以 r2 不需要前瞻状态。|circle advances by n_t TOF, so r2 needs no lookahead state.⟧ */
     double n_t = 0.0;
     if (cosmos_mean_motion(MU, R_T, &n_t) != 0) return 1;
     double th = n_t * TOF;
     struct Vec3 r2 = { R_T * cos(th), R_T * sin(th), 0.0 };
 
-    /* 4. One impulse onto the arc, measured against the velocity the body
-          actually has: the solver planned v1, the burner adds v1 - v_now. */
+    /* ⟦4. 一次冲量进入弧线，相对刚体实际拥有的速度|4. One impulse onto the arc, measured against the velocity the body⟧
+          ⟦来度量：求解器规划了 v1，点火器施加 v1 - v_now。|actually has: the solver planned v1, the burner adds v1 - v_now.⟧ */
     struct Vec3 v_now, v1 = { V1X, V1Y, V1Z };
     if (cosmos_body_linvel_out(w, interceptor, &v_now) != 1) return 1;
     double ax = v1.x - v_now.x, ay = v1.y - v_now.y, az = v1.z - v_now.z;
@@ -145,8 +145,8 @@ int main(void)
            " mass %.2f kg\n", r2.x, r2.y, th * 57.29577951308232,
            sqrt(ax * ax + ay * ay + az * az), mass);
 
-    /* 5. Coast the planned time of flight, then measure the miss, which is the
-          only claim this program makes about the solve. */
+    /* ⟦5. 滑行规划的飞行时间，然后测量脱靶量，这是|5. Coast the planned time of flight, then measure the miss, which is the⟧
+          ⟦本程序对求解做出的唯一断言。|only claim this program makes about the solve.⟧ */
     for (int i = 0; i < (int)(TOF / DT + 0.5); i++)
         if (cosmos_world_step(w, DT) < 0) return 1;
 
@@ -166,7 +166,7 @@ int main(void)
 }
 "##;
 
-const LB_MAIN_JNI: &str = r##"// LambertIntercept.java - the same intercept through the JNI surface.
+const LB_MAIN_JNI: &str = r##"// ⟦LambertIntercept.java —— 通过 JNI 接口的同样拦截。|LambertIntercept.java - the same intercept through the JNI surface.⟧
 package org.polaris2023.mps;
 
 import java.lang.foreign.Arena;
@@ -176,21 +176,21 @@ import java.lang.foreign.ValueLayout;
 import static org.polaris2023.mps.MPSNative.*;
 
 public final class LambertIntercept {
-    private static final double MU = 3.986004415e14;            // EARTH_GM, m^3/s^2
-    private static final double R_T = 7.0e6;                    // m, the target's circle
-    private static final double BEHIND = 0.34906585039886590;   // rad, 20 deg
-    private static final double TOF = 1800.0;                   // s
-    private static final double DT = 1.0;                       // s
-    private static final double V1X = 1499.299417;              // the plan, m/s
+    private static final double MU = 3.986004415e14;            // ⟦EARTH_GM，m^3/s^2|EARTH_GM, m^3/s^2⟧
+    private static final double R_T = 7.0e6;                    // ⟦m，目标所在圆|m, the target's circle⟧
+    private static final double BEHIND = 0.34906585039886590;   // ⟦rad，20 deg|rad, 20 deg⟧
+    private static final double TOF = 1800.0;                   // ⟦s|s⟧
+    private static final double DT = 1.0;                       // ⟦s|s⟧
+    private static final double V1X = 1499.299417;              // ⟦规划，m/s|the plan, m/s⟧
     private static final double V1Y = 7793.878289;
-    private static final double M_AFTER = 960.5720;             // kg, after the 1289.94 m/s burn
-    private static final double LIMIT = 100.0;                  // m
+    private static final double M_AFTER = 960.5720;             // ⟦kg，在 1289.94 m/s 点火之后|kg, after the 1289.94 m/s burn⟧
+    private static final double LIMIT = 100.0;                  // ⟦m|m⟧
 
     public static void main(String[] args) {
-        System.load(args[0]);                                   // libmps.so / mps.dll / libmps.dylib
+        System.load(args[0]);                                   // ⟦libmps.so / mps.dll / libmps.dylib|libmps.so / mps.dll / libmps.dylib⟧
 
-        // Handles are -1 on failure on the JNI side, because 0 is a real body
-        // handle; the C entry returns NULL and the layer translates it.
+        // ⟦JNI 侧失败时句柄为 -1，因为 0 是真实的刚体|Handles are -1 on failure on the JNI side, because 0 is a real body⟧
+        // ⟦句柄；C 入口返回 NULL，由这一层转换。|handle; the C entry returns NULL and the layer translates it.⟧
         long world = cosmosWorldCreate(DT, 8, 0, 2, 1, 0.0);
         if (world == -1) throw new IllegalStateException("world creation failed");
         if (!cosmosWorldSetCentralBody(world, 3)) throw new IllegalStateException("no Earth");
@@ -199,17 +199,17 @@ public final class LambertIntercept {
         double vT = Math.sqrt(MU / R_T);
         long target = cosmosWorldInsertBody(world,
                 cosmosSatelliteBuilder(4000.0, R_T, 0.0, 0.0, 0.0, vT, 0.0, 5.0));
-        // The JNI surface publishes no burn entry and no velocity setter for a
-        // cosmos body, so the plan goes where a velocity is accepted: the builder.
-        // A body inserted with v1 at the interceptor's position is a body that has
-        // already burned, and the two-body arc never reads its mass.
+        // ⟦JNI 接口没有发布点火入口，也没有为 cosmos 刚体|The JNI surface publishes no burn entry and no velocity setter for a⟧
+        // ⟦发布速度设置器，所以规划放到接受速度的地方：builder。|cosmos body, so the plan goes where a velocity is accepted: the builder.⟧
+        // ⟦以 v1 插入到拦截器位置的刚体，是一个已经|A body inserted with v1 at the interceptor's position is a body that has⟧
+        // ⟦点过火的刚体，而二体弧从不读取它的质量。|already burned, and the two-body arc never reads its mass.⟧
         long interceptor = cosmosWorldInsertBody(world, cosmosSatelliteBuilder(M_AFTER,
                 R_T * Math.cos(BEHIND), -R_T * Math.sin(BEHIND), 0.0,
                 V1X, V1Y, 0.0, 5.0));
         if (target == -1 || interceptor == -1) throw new IllegalStateException("insert failed");
 
         try (Arena arena = Arena.ofConfined()) {
-            MemorySegment p = arena.allocate(24);               // Vec3 = 3 x f64
+            MemorySegment p = arena.allocate(24);               // ⟦Vec3 = 3 x f64|Vec3 = 3 x f64⟧
             for (int i = 0; i < (int) (TOF / DT + 0.5); i++) {
                 if (cosmosWorldStep(world, DT) < 0) throw new IllegalStateException("step");
             }
@@ -231,7 +231,7 @@ public final class LambertIntercept {
 }
 "##;
 
-const LB_MAIN_FFM: &str = r##"// LambertInterceptFfm.java - the same intercept, C symbols through java.lang.foreign.
+const LB_MAIN_FFM: &str = r##"// ⟦LambertInterceptFfm.java —— 同样的拦截，通过 java.lang.foreign 调用 C 符号。|LambertInterceptFfm.java - the same intercept, C symbols through java.lang.foreign.⟧
 package org.polaris2023.mps;
 
 import java.lang.foreign.Arena;
@@ -265,10 +265,10 @@ public final class LambertInterceptFfm {
     }
 
     public static void main(String[] args) throws Throwable {
-        System.load(args[0]);        // libmps: the cosmos entries, the probe, and the burn
+        System.load(args[0]);        // ⟦libmps：cosmos 入口、探测入口和点火入口|libmps: the cosmos entries, the probe, and the burn⟧
 
         SymbolLookup lookup = SymbolLookup.loaderLookup();
-        // struct Bool is one byte and arrives in the integer return register.
+        // ⟦struct Bool 占一个字节，并在整数返回寄存器中返回。|struct Bool is one byte and arrives in the integer return register.⟧
         if ((byte) find(lookup, "abi_supports_ffm", JAVA_BYTE).invokeExact() == 0)
             throw new IllegalStateException("abi_supports_ffm() is false");
 
@@ -289,7 +289,7 @@ public final class LambertInterceptFfm {
                 ADDRESS, JAVA_LONG, ADDRESS);
         MethodHandle step = find(lookup, "cosmos_world_step", JAVA_INT,
                 ADDRESS, JAVA_DOUBLE);
-        // struct Vec3 travels by value, so the direction is a 24-byte group.
+        // ⟦struct Vec3 按值传递，所以方向是一个 24 字节的组。|struct Vec3 travels by value, so the direction is a 24-byte group.⟧
         MethodHandle burn = find(lookup, "cosmos_apply_body_burn", JAVA_INT,
                 ADDRESS, JAVA_LONG, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE,
                 VEC3, JAVA_DOUBLE, ADDRESS);
@@ -313,12 +313,12 @@ public final class LambertInterceptFfm {
                     R_T * Math.cos(BEHIND), -R_T * Math.sin(BEHIND), 0.0,
                     vT * Math.sin(BEHIND), vT * Math.cos(BEHIND), 0.0, 5.0);
             long interceptor = (long) insertBody.invokeExact(world, interceptorBuilder);
-            // The C contract answers 0 for a failed insert; the JNI layer has to
-            // translate that to -1, because 0 is a legitimate packed handle here.
+            // ⟦C 契约在插入失败时返回 0；JNI 层必须|The C contract answers 0 for a failed insert; the JNI layer has to⟧
+            // ⟦把它转换为 -1，因为 0 在这里是合法的打包句柄。|translate that to -1, because 0 is a legitimate packed handle here.⟧
             if (target == 0 || interceptor == 0) throw new IllegalStateException("insert failed");
 
-            // v1 - v_now, then the burn step's average-mass rule inverted, so the
-            // impulse is sized in m/s and bought exactly.
+            // ⟦v1 - v_now，然后对点火步的平均质量规则求逆，使|v1 - v_now, then the burn step's average-mass rule inverted, so the⟧
+            // ⟦冲量以 m/s 计价并被精确实现。|impulse is sized in m/s and bought exactly.⟧
             MemorySegment out = arena.allocate(24);
             if ((int) linvelOut.invokeExact(world, interceptor, out) != 1)
                 throw new IllegalStateException("read velocity");
@@ -356,12 +356,12 @@ public final class LambertInterceptFfm {
 }
 "##;
 
-const LB_MAIN_RUST: &str = r##"// lambert_intercept.rs - the same intercept against the C ABI from Rust.
-// The Lambert solve is the formula block above; this host flies the arc it
-// printed, with the burn the JNI surface cannot express.
-//
-// Build: cargo build --release -p mps-jni
-//        rustc lambert_intercept.rs --edition 2024 -L target/release -lmps
+const LB_MAIN_RUST: &str = r##"// ⟦lambert_intercept.rs —— 从 Rust 对 C ABI 实现同样的拦截。|lambert_intercept.rs - the same intercept against the C ABI from Rust.⟧
+// ⟦Lambert 求解是上面的公式代码块；这个宿主飞行它|The Lambert solve is the formula block above; this host flies the arc it⟧
+// ⟦打印出的弧，并使用 JNI 接口无法表达的点火。|printed, with the burn the JNI surface cannot express.⟧
+//⟦|⟧
+// ⟦构建：cargo build --release -p mps-jni|Build: cargo build --release -p mps-jni⟧
+//        ⟦rustc lambert_intercept.rs --edition 2024 -L target/release -lmps|rustc lambert_intercept.rs --edition 2024 -L target/release -lmps⟧
 
 #[derive(Clone, Copy)]
 #[repr(C)]
@@ -404,23 +404,23 @@ unsafe extern "C" {
     fn cosmos_world_destroy(world: *mut CosmosWorld);
 }
 
-const MU: f64 = 3.986_004_415e14;               // EARTH_GM, m^3/s^2
-const R_T: f64 = 7.0e6;                         // m, the target's circle
-const BEHIND: f64 = 0.349_065_850_398_865_9;    // rad, 20 deg
-const TOF: f64 = 1800.0;                        // s
-const DT: f64 = 1.0;                            // s
+const MU: f64 = 3.986_004_415e14;               // ⟦EARTH_GM，m^3/s^2|EARTH_GM, m^3/s^2⟧
+const R_T: f64 = 7.0e6;                         // ⟦m，目标所在圆|m, the target's circle⟧
+const BEHIND: f64 = 0.349_065_850_398_865_9;    // ⟦rad，20 deg|rad, 20 deg⟧
+const TOF: f64 = 1800.0;                        // ⟦s|s⟧
+const DT: f64 = 1.0;                            // ⟦s|s⟧
 const ISP: f64 = 300.0;
 const G0: f64 = 9.806_65;
 const M_DRY: f64 = 600.0;
 const M_PROP: f64 = 900.0;
 const M_TGT: f64 = 4000.0;
 const MISS_MAX: f64 = 100.0;
-const V1X: f64 = 1499.299_417;                  // the plan, m/s
+const V1X: f64 = 1499.299_417;                  // ⟦规划，m/s|the plan, m/s⟧
 const V1Y: f64 = 7793.878_289;
 
-// One impulse of (dvx, dvy, dvz). The burn step's average-mass rule is
-// inverted so the impulse is bought exactly:
-//   consumed = m dv / (Isp g0 + dv / 2).
+// ⟦一次冲量 (dvx, dvy, dvz)。对点火步的平均质量规则|One impulse of (dvx, dvy, dvz). The burn step's average-mass rule is⟧
+// ⟦求逆，使冲量被精确实现：|inverted so the impulse is bought exactly:⟧
+//   ⟦consumed = m dv / (Isp g0 + dv / 2).|consumed = m dv / (Isp g0 + dv / 2).⟧
 fn burn(world: *mut CosmosWorld, body: u64, dvx: f64, dvy: f64, dvz: f64,
         mass: &mut f64) -> bool {
     let dv = (dvx * dvx + dvy * dvy + dvz * dvz).sqrt();
@@ -435,7 +435,7 @@ fn burn(world: *mut CosmosWorld, body: u64, dvx: f64, dvy: f64, dvz: f64,
     if consumed > m - M_DRY {
         consumed = m - M_DRY;
     }
-    let direction = Vec3 { x: dvx, y: dvy, z: dvz };   // normalised inside the entry
+    let direction = Vec3 { x: dvx, y: dvy, z: dvz };   // ⟦在入口内部归一化|normalised inside the entry⟧
     unsafe {
         cosmos_apply_body_burn(world, body, M_DRY, ISP, consumed / DT, direction, DT, mass) == 0
     }
@@ -443,19 +443,19 @@ fn burn(world: *mut CosmosWorld, body: u64, dvx: f64, dvy: f64, dvz: f64,
 
 fn main() {
     unsafe {
-        // One world, Earth as the only field: degree 0 is a point mass.
+        // ⟦一个世界，地球作为唯一的场：0 阶是点质量。|One world, Earth as the only field: degree 0 is a point mass.⟧
         let world = cosmos_world_create(DT, 8, 0, 2, 1, 0.0);
         if world.is_null() {
             panic!("world creation failed");
         }
-        if cosmos_world_set_central_body(world, 3) == 0 {     // Earth
+        if cosmos_world_set_central_body(world, 3) == 0 {     // ⟦Earth|Earth⟧
             panic!("no Earth");
         }
         if cosmos_world_add_celestial(world, 3, 0) < 0 {
             panic!("no field");
         }
 
-        // The target and the interceptor trail each other on the same circle.
+        // ⟦目标和拦截器在同一圆上互相跟随。|The target and the interceptor trail each other on the same circle.⟧
         let v_t = (MU / R_T).sqrt();
         let target = cosmos_world_insert_body(world, cosmos_satellite_builder(
             M_TGT, R_T, 0.0, 0.0, 0.0, v_t, 0.0, 5.0));
@@ -466,7 +466,7 @@ fn main() {
             panic!("insert failed");
         }
 
-        // The aim point is where the target will be, not where it is.
+        // ⟦瞄准点是目标将要到达的位置，而不是它现在的位置。|The aim point is where the target will be, not where it is.⟧
         let mut n_t = 0.0;
         if cosmos_mean_motion(MU, R_T, &mut n_t) != 0 {
             panic!("mean motion");
@@ -474,7 +474,7 @@ fn main() {
         let th = n_t * TOF;
         let r2 = Vec3 { x: R_T * th.cos(), y: R_T * th.sin(), z: 0.0 };
 
-        // v1 - v_now, measured against the velocity the body actually has.
+        // ⟦v1 - v_now，相对刚体实际拥有的速度来度量。|v1 - v_now, measured against the velocity the body actually has.⟧
         let mut v_now = Vec3 { x: 0.0, y: 0.0, z: 0.0 };
         if cosmos_body_linvel_out(world, interceptor, &mut v_now) != 1 {
             panic!("read velocity");
@@ -488,7 +488,7 @@ fn main() {
                  r2.x, r2.y, th.to_degrees(),
                  (ax * ax + ay * ay + az * az).sqrt(), mass);
 
-        // Coast the planned time of flight, then measure the miss.
+        // ⟦滑行规划的飞行时间，然后测量脱靶量。|Coast the planned time of flight, then measure the miss.⟧
         for _ in 0..(TOF / DT + 0.5) as u32 {
             if cosmos_world_step(world, DT) < 0 {
                 panic!("step");
@@ -614,7 +614,7 @@ pub fn LambertTutorial() -> Element {
                 p { class: "p-lead", { t!("lb-s3-p1") } }
                 p { class: "p-muted", { t!("lb-s3-p2") } }
                 div { class: "code-block",
-                    pre { code { { LB_PLAN_RUST } } }
+                    pre { code { { crate::code_loc::loc(LB_PLAN_RUST) } } }
                 }
                 p { class: "p-muted", { t!("lb-s3-p3") } }
                 p { class: "p-muted", { t!("lb-s3-p4") } }
@@ -625,10 +625,10 @@ pub fn LambertTutorial() -> Element {
                 h2 { class: "section-heading", { t!("lb-s4-title") } }
                 p { class: "p-lead", { t!("lb-s4-p1") } }
                 div { class: "code-lang-group",
-                    pre { "data-lang": "c", code { { LB_MAIN_C } } }
-                    pre { "data-lang": "jni", code { { LB_MAIN_JNI } } }
-                    pre { "data-lang": "ffm", code { { LB_MAIN_FFM } } }
-                    pre { "data-lang": "rust", code { { LB_MAIN_RUST } } }
+                    pre { "data-lang": "c", code { { crate::code_loc::loc(LB_MAIN_C) } } }
+                    pre { "data-lang": "jni", code { { crate::code_loc::loc(LB_MAIN_JNI) } } }
+                    pre { "data-lang": "ffm", code { { crate::code_loc::loc(LB_MAIN_FFM) } } }
+                    pre { "data-lang": "rust", code { { crate::code_loc::loc(LB_MAIN_RUST) } } }
                 }
                 p { class: "p-muted", { t!("lb-s4-p2") } }
                 p { class: "p-muted", { t!("lb-s4-p3") } }

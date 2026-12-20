@@ -13,22 +13,22 @@ public static native int cosmosBodyTranslationOut(long world, long body, long ou
 public static native int cosmosWorldSave(long world, byte[] path);
 public static native void cosmosWorldDestroy(long world);
 
-// dt = 1 s, 8 solver iterations, 1 CCD substep, 2 = Yoshida4, 1 Verlet substep, no n-body softening
+// ⟦dt = 1 s、8 次求解迭代、1 个 CCD 子步、2 = Yoshida4、1 个 Verlet 子步、无 n 体软化|dt = 1 s, 8 solver iterations, 1 CCD substep, 2 = Yoshida4, 1 Verlet substep, no n-body softening⟧
 long world = cosmosWorldCreate(1.0, 8, 1, 2, 1, 0.0);
 if (world == 0) throw new IllegalStateException("cosmos world: " + abiLastErrorCode());
 
-cosmosWorldSetCentralBody(world, 3);       // 0 = Sun ... 3 = Earth ... 9 = Neptune; the central body sits at the origin
-cosmosWorldAddCelestial(world, 3, 4);      // Earth gravity field, spherical harmonics to degree 4
+cosmosWorldSetCentralBody(world, 3);       // ⟦0 = 太阳 ... 3 = 地球 ... 9 = 海王星；中心天体位于原点|0 = Sun ... 3 = Earth ... 9 = Neptune; the central body sits at the origin⟧
+cosmosWorldAddCelestial(world, 3, 4);      // ⟦地球引力场，球谐展开到 4 阶|Earth gravity field, spherical harmonics to degree 4⟧
 
-// 1 t in a 7,000 km circular orbit (~7.546 km/s), radius 1 m
+// ⟦1 t 在 7,000 km 圆轨道（约 7.546 km/s），半径 1 m|1 t in a 7,000 km circular orbit (~7.546 km/s), radius 1 m⟧
 long satellite = cosmosWorldInsertBody(world,
         cosmosSatelliteBuilder(1000.0, 7.0e6, 0.0, 0.0, 0.0, 7.546e3, 0.0, 1.0));
 if (satellite < 0) throw new IllegalStateException("insert: " + abiLastErrorCode());
 
 try (Arena arena = Arena.ofConfined()) {
     MemorySegment p = arena.allocate(24);
-    for (int i = 0; i < 5827; i++) {                  // about one orbit (T ~ 5827 s)
-        int r = cosmosWorldStep(world, 1.0);           // >0 = advanced milliseconds (1 s -> 1000); <0 = skipped
+    for (int i = 0; i < 5827; i++) {                  // ⟦约一圈轨道（T ~ 5827 s）|about one orbit (T ~ 5827 s)⟧
+        int r = cosmosWorldStep(world, 1.0);           // ⟦>0 = 推进的毫秒数（1 s -> 1000）；<0 = 跳过|>0 = advanced milliseconds (1 s -> 1000); <0 = skipped⟧
         if (r < 0) { System.out.println("step " + i + " skipped (" + r + ")"); break; }
     }
     cosmosBodyTranslationOut(world, satellite, p.address());
@@ -38,35 +38,35 @@ try (Arena arena = Arena.ofConfined()) {
             p.get(ValueLayout.JAVA_DOUBLE, 16));
 }
 
-byte[] path = "/var/tmp/mission.mps".getBytes(java.nio.charset.StandardCharsets.UTF_8);  // must be absolute
-int rc = cosmosWorldSave(world, path);              // 1013 not absolute / 1015 not representable
+byte[] path = "/var/tmp/mission.mps".getBytes(java.nio.charset.StandardCharsets.UTF_8);  // ⟦必须是绝对路径|must be absolute⟧
+int rc = cosmosWorldSave(world, path);              // ⟦1013 非绝对路径 / 1015 无法表示|1013 not absolute / 1015 not representable⟧
 if (rc != 0) System.out.println("save refused: " + rc);
 
 cosmosWorldDestroy(world);"##;
 
 // The same orbit on the C ABI: cosmos.h only, one builder, 5827 one-second steps.
-const EX_S3_C1_C: &str = r##"/* satellite.c - one orbit through the C ABI. */
+const EX_S3_C1_C: &str = r##"/* ⟦satellite.c - 通过 C ABI 的一圈轨道。|satellite.c - one orbit through the C ABI.⟧ */
 #include "cosmos.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
 int main(void) {
-    /* dt 1 s, 8 solver iterations, 1 CCD substep, 2 = Yoshida4, 1 substep. */
+    /* ⟦dt 1 s、8 次求解迭代、1 个 CCD 子步、2 = Yoshida4、1 个子步。|dt 1 s, 8 solver iterations, 1 CCD substep, 2 = Yoshida4, 1 substep.⟧ */
     struct CosmosWorld *world = cosmos_world_create(1.0, 8, 1, 2, 1, 0.0);
     if (world == NULL) { fprintf(stderr, "cosmos world\n"); return 1; }
 
-    /* 3 = Earth at the origin; degree 4 spherical harmonics. */
+    /* ⟦3 = 原点处的地球；4 阶球谐。|3 = Earth at the origin; degree 4 spherical harmonics.⟧ */
     if (!cosmos_world_set_central_body(world, 3)) { cosmos_world_destroy(world); return 1; }
     if (cosmos_world_add_celestial(world, 3, 4) < 0) { cosmos_world_destroy(world); return 1; }
 
-    /* 1 t in a 7,000 km circular orbit (~7.546 km/s), radius 1 m. */
+    /* ⟦1 t 在 7,000 km 圆轨道（约 7.546 km/s），半径 1 m。|1 t in a 7,000 km circular orbit (~7.546 km/s), radius 1 m.⟧ */
     uint64_t satellite = cosmos_world_insert_body(world,
         cosmos_satellite_builder(1000.0, 7.0e6, 0.0, 0.0, 0.0, 7.546e3, 0.0, 1.0));
     if (satellite == 0) { cosmos_world_destroy(world); return 1; }
 
-    for (int i = 0; i < 5827; i++) {                  /* about one orbit */
-        int32_t r = cosmos_world_step(world, 1.0);    /* >0 advanced ms; <0 skipped */
+    for (int i = 0; i < 5827; i++) {                  /* ⟦约一圈轨道|about one orbit⟧ */
+        int32_t r = cosmos_world_step(world, 1.0);    /* ⟦>0 推进的毫秒数；<0 跳过|>0 advanced ms; <0 skipped⟧ */
         if (r < 0) { fprintf(stderr, "step %d skipped (%d)\n", i, r); break; }
     }
 
@@ -77,7 +77,7 @@ int main(void) {
     }
     printf("satellite %.1f %.1f %.1f m\n", p.x, p.y, p.z);
 
-    const char *path = "/var/tmp/mission.mps";       /* must be absolute */
+    const char *path = "/var/tmp/mission.mps";       /* ⟦必须是绝对路径|must be absolute⟧ */
     uint32_t rc = cosmos_world_save(world, (const uint8_t *)path, (uint32_t)strlen(path));
     if (rc != 0) printf("save refused: %u\n", rc);
 
@@ -95,7 +95,7 @@ import java.nio.file.Path;
 
 import static java.lang.foreign.ValueLayout.*;
 
-/** One orbit with no binding layer: every cosmos entry by its C symbol name. */
+/** ⟦无绑定层的一圈轨道：每个 cosmos 入口都按其 C 符号名查找。|One orbit with no binding layer: every cosmos entry by its C symbol name.⟧ */
 public final class SatelliteFfm {
     private static final Linker LINKER = Linker.nativeLinker();
 
@@ -107,7 +107,7 @@ public final class SatelliteFfm {
         try (Arena arena = Arena.ofConfined()) {
             SymbolLookup lib = SymbolLookup.libraryLookup(Path.of(args[0]), arena);
 
-            // Probe first: struct Bool is one byte, so its answer arrives as a byte.
+            // ⟦先探测：struct Bool 是一个字节，因此其答案以一个字节到达。|Probe first: struct Bool is one byte, so its answer arrives as a byte.⟧
             MethodHandle supports = fn(lib, "abi_supports_ffm", FunctionDescriptor.of(JAVA_BYTE));
             if ((byte) supports.invokeExact() != 1)
                 throw new IllegalStateException("cdylib reports no FFM surface");
@@ -146,7 +146,7 @@ public final class SatelliteFfm {
                             1000.0, 7.0e6, 0.0, 0.0, 0.0, 7.546e3, 0.0, 1.0));
             if (satellite == 0L) throw new IllegalStateException("insert");
 
-            MemorySegment p = arena.allocate(24);          // Vec3 = 3 x f64
+            MemorySegment p = arena.allocate(24);          // ⟦Vec3 = 3 个 f64|Vec3 = 3 x f64⟧
             for (int i = 0; i < 5827; i++) {
                 int r = (int) step.invokeExact(world, 1.0);
                 if (r < 0) { System.out.println("step " + i + " skipped (" + r + ")"); break; }
@@ -156,7 +156,7 @@ public final class SatelliteFfm {
             System.out.printf("satellite %.1f %.1f %.1f m%n",
                     p.get(JAVA_DOUBLE, 0), p.get(JAVA_DOUBLE, 8), p.get(JAVA_DOUBLE, 16));
 
-            // The C entry takes bytes and a length; Java keeps the absolute-path rule.
+            // ⟦C 入口接收字节和长度；Java 保留绝对路径规则。|The C entry takes bytes and a length; Java keeps the absolute-path rule.⟧
             byte[] bytes = "/var/tmp/mission.mps".getBytes(StandardCharsets.UTF_8);
             MemorySegment path = arena.allocateFrom(JAVA_BYTE, bytes);
             int rc = (int) save.invokeExact(world, path, bytes.length);
@@ -169,7 +169,7 @@ public final class SatelliteFfm {
 
 // One orbit from a Rust host: cosmos.h is the only contract, so the opaque
 // handles, the by-value Vec3 and every entry are declared here.
-const EX_S3_C1_RUST: &str = r##"// satellite.rs -- one orbit through the C ABI from a Rust host.
+const EX_S3_C1_RUST: &str = r##"// ⟦satellite.rs -- 从 Rust 宿主通过 C ABI 的一圈轨道。|satellite.rs -- one orbit through the C ABI from a Rust host.⟧
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -179,8 +179,8 @@ struct Vec3 {
     z: f64,
 }
 
-// struct Bool is one byte in the header; this program passes none, but the
-// layout is declared so the mirror stays complete.
+// ⟦头文件中的 struct Bool 是一个字节；本程序不传它，但|struct Bool is one byte in the header; this program passes none, but the⟧
+// ⟦布局被声明，使镜像保持完整。|layout is declared so the mirror stays complete.⟧
 #[repr(C)]
 struct Bool {
     _0: u8,
@@ -238,19 +238,19 @@ unsafe extern "C" {
 
 fn main() {
     unsafe {
-        // The header's own version entry: a host linking just this cdylib reads
-        // it before trusting any other declaration.
+        // ⟦头文件自带的版本入口：仅链接此 cdylib 的宿主会读取|The header's own version entry: a host linking just this cdylib reads⟧
+        // ⟦它，然后才信任任何其他声明。|it before trusting any other declaration.⟧
         assert_eq!(cosmos_abi_version(), 8, "cosmos.h ABI changed");
 
-        // dt 1 s, 8 solver iterations, 1 CCD substep, 2 = Yoshida4, 1 substep.
+        // ⟦dt 1 s、8 次求解迭代、1 个 CCD 子步、2 = Yoshida4、1 个子步。|dt 1 s, 8 solver iterations, 1 CCD substep, 2 = Yoshida4, 1 substep.⟧
         let world = cosmos_world_create(1.0, 8, 1, 2, 1, 0.0);
         assert!(!world.is_null(), "cosmos world");
 
-        // 3 = Earth at the origin; degree 4 spherical harmonics.
+        // ⟦3 = 原点处的地球；4 阶球谐。|3 = Earth at the origin; degree 4 spherical harmonics.⟧
         assert_ne!(cosmos_world_set_central_body(world, 3), 0, "no Earth");
         assert!(cosmos_world_add_celestial(world, 3, 4) >= 0, "no gravity field");
 
-        // 1 t in a 7,000 km circular orbit (~7.546 km/s), radius 1 m.
+        // ⟦1 t 在 7,000 km 圆轨道（约 7.546 km/s），半径 1 m。|1 t in a 7,000 km circular orbit (~7.546 km/s), radius 1 m.⟧
         let satellite = cosmos_world_insert_body(
             world,
             cosmos_satellite_builder(1000.0, 7.0e6, 0.0, 0.0, 0.0, 7.546e3, 0.0, 1.0),
@@ -258,7 +258,7 @@ fn main() {
         assert_ne!(satellite, 0, "insert");
 
         for step in 0..5827 {
-            // >0 advanced milliseconds; <0 skipped.
+            // ⟦>0 推进毫秒数；<0 跳过。|>0 advanced milliseconds; <0 skipped.⟧
             let r = cosmos_world_step(world, 1.0);
             if r < 0 {
                 println!("step {step} skipped ({r})");
@@ -270,7 +270,7 @@ fn main() {
         assert_eq!(cosmos_body_translation_out(world, satellite, &mut p), 1);
         println!("satellite {:.1} {:.1} {:.1} m", p.x, p.y, p.z);
 
-        // The C entry takes bytes plus a length; the absolute-path rule stays.
+        // ⟦C 入口接收字节加长度；绝对路径规则不变。|The C entry takes bytes plus a length; the absolute-path rule stays.⟧
         let path = "/var/tmp/mission.mps".as_bytes();
         let rc = cosmos_world_save(world, path.as_ptr(), path.len() as u32);
         if rc != 0 {
@@ -298,10 +298,10 @@ pub fn SatelliteTutorial() -> Element {
             div { class: "section-card",
                 h2 { class: "section-heading", { t!("ex-s3-title") } }
                 div { class: "code-lang-group",
-                    pre { "data-lang": "c", code { { EX_S3_C1_C } } }
-                    pre { "data-lang": "jni", code { { EX_S3_C1 } } }
-                    pre { "data-lang": "ffm", code { { EX_S3_C1_FFM } } }
-                    pre { "data-lang": "rust", code { { EX_S3_C1_RUST } } }
+                    pre { "data-lang": "c", code { { crate::code_loc::loc(EX_S3_C1_C) } } }
+                    pre { "data-lang": "jni", code { { crate::code_loc::loc(EX_S3_C1) } } }
+                    pre { "data-lang": "ffm", code { { crate::code_loc::loc(EX_S3_C1_FFM) } } }
+                    pre { "data-lang": "rust", code { { crate::code_loc::loc(EX_S3_C1_RUST) } } }
                 }
                 p { class: "p-muted", { t!("ex-s3-p2") } }
             }

@@ -8,43 +8,43 @@ use dioxus_i18n::t;
 // describes the C structs as `MemoryLayout`s, which are validated against the
 // header's field order and padding — see the notes file for the offsets.
 
-const FF_S1_C: &str = r##"// One struct, four force blocks and one master flag. A zeroed struct is a valid
-// law with everything off; the master flag enabled decides whether the world
-// keeps it at all.
+const FF_S1_C: &str = r##"// ⟦一个结构体、四个力块和一个总开关。全零结构体是合法的|One struct, four force blocks and one master flag. A zeroed struct is a valid⟧
+// ⟦定律，所有块关闭；总开关 enabled 决定世界是否|law with everything off; the master flag enabled decides whether the world⟧
+// ⟦保留它。|keeps it at all.⟧
 struct ExternalForceLaw law = { 0 };
 
-law.enabled = Bool_TRUE;                                  // the law is installed
+law.enabled = Bool_TRUE;                                  // ⟦安装该定律处|the law is installed⟧
 law.buoyancy_enabled = Bool_TRUE;
-law.buoyancy_gravity = (struct Vec3){ 0.0, -9.81, 0.0 };  // direction and sign
-law.fluid_density = 1000.0;                               // kg / m^3
-law.displaced_volume = 1.0;                               // m^3
+law.buoyancy_gravity = (struct Vec3){ 0.0, -9.81, 0.0 };  // ⟦方向和正负号|direction and sign⟧
+law.fluid_density = 1000.0;                               // ⟦kg / m^3|kg / m^3⟧
+law.displaced_volume = 1.0;                               // ⟦m^3|m^3⟧
 
 law.electromagnetic_enabled = Bool_TRUE;
-law.charge = 1.0e-3;                                      // C, sign included
-law.electric_field = (struct Vec3){ 2.0, 0.0, 0.0 };      // V / m
-law.magnetic_field = (struct Vec3){ 0.0, 0.0, 5.0 };      // T
+law.charge = 1.0e-3;                                      // ⟦C，含正负号|C, sign included⟧
+law.electric_field = (struct Vec3){ 2.0, 0.0, 0.0 };      // ⟦V / m|V / m⟧
+law.magnetic_field = (struct Vec3){ 0.0, 0.0, 5.0 };      // ⟦T|T⟧
 
 law.elastic_enabled = Bool_TRUE;
 law.spring_anchor = (struct Vec3){ 0.0, 1.0, 0.0 };
-law.spring_stiffness = 40.0;                              // N / m
-law.spring_damping = 2.0;                                 // N s / m
+law.spring_stiffness = 40.0;                              // ⟦N / m|N / m⟧
+law.spring_damping = 2.0;                                 // ⟦N s / m|N s / m⟧
 
-law.gravity_enabled = Bool_TRUE;                          // one fixed source
+law.gravity_enabled = Bool_TRUE;                          // ⟦一个固定源|one fixed source⟧
 law.gravity_source = (struct Vec3){ 0.0, 0.0, 0.0 };
-law.gravitational_parameter = 1.0e6;                      // GM, m^3 / s^2
+law.gravitational_parameter = 1.0e6;                      // ⟦GM, m^3 / s^2|GM, m^3 / s^2⟧
 
 if (!world_set_external_force_law(world, law)._0) {
-    // rejected: a non-finite value, or a negative density / volume / stiffness / GM
+    // ⟦被拒绝：非有限值，或负的密度 / 体积 / 刚度 / GM|rejected: a non-finite value, or a negative density / volume / stiffness / GM⟧
 }
 
-// The getter copies the installed law out; a cleared world reads back zeroed.
-// Unlike the collision masks, every field here is readable.
+// ⟦读取函数把已安装的定律复制出来；清空后的世界读回全零。|The getter copies the installed law out; a cleared world reads back zeroed.⟧
+// ⟦与碰撞掩码不同，这里的每个字段都可读。|Unlike the collision masks, every field here is readable.⟧
 struct ExternalForceLaw readback;
 world_get_external_force_law(world, &readback);
 
-world_clear_external_force_law(world);                    // no force from the next step"##;
+world_clear_external_force_law(world);                    // ⟦下一步不再受力|no force from the next step⟧"##;
 
-const FF_S2_C: &str = r##"// A 1 m crate that displaces 1 m^3 of water.
+const FF_S2_C: &str = r##"// ⟦一个排开 1 m^3 水的 1 m 立方体。|A 1 m crate that displaces 1 m^3 of water.⟧
 struct WorldHandle *water = world_create((struct Vec3){ 0.0, -9.81, 0.0 });
 
 struct RigidBodyBuilderHandle *builder = rigid_body_builder_create(BodyStatus_Dynamic);
@@ -53,7 +53,7 @@ RigidBodyHandleRaw crate = world_insert_rigid_body(water, rigid_body_builder_bui
 
 struct ColliderBuilderHandle *hull = collider_builder_create_ex(
     (struct ShapeDesc){ ShapeType_Cuboid, 0.5, 0.5, 0.5, 0.0 });
-collider_builder_set_density(hull, 500.0);                // 1 m^3 at 500 kg/m^3 = 500 kg
+collider_builder_set_density(hull, 500.0);                // ⟦1 m^3 at 500 kg/m^3 = 500 kg|1 m^3 at 500 kg/m^3 = 500 kg⟧
 world_insert_collider_with_parent(water, collider_builder_build(hull), crate);
 
 struct ExternalForceLaw buoyancy = { 0 };
@@ -63,21 +63,21 @@ buoyancy.buoyancy_gravity = (struct Vec3){ 0.0, -9.81, 0.0 };
 buoyancy.fluid_density = 1000.0;
 buoyancy.displaced_volume = 1.0;
 if (!world_set_external_force_law(water, buoyancy)._0) {
-    // last_error_code() = 2 (ERR_INVALID_ARGUMENT)
+    // ⟦last_error_code() = 2 (ERR_INVALID_ARGUMENT)|last_error_code() = 2 (ERR_INVALID_ARGUMENT)⟧
 }
 
-// Force = -buoyancy_gravity * density * volume = +9810 N along +y, applied to
-// every dynamic body. Weight is 500 kg * 9.81 = 4905 N, so the net is 4905 N up.
+// ⟦力 = -buoyancy_gravity * density * volume = 沿 +y 的 +9810 N，施加到|Force = -buoyancy_gravity * density * volume = +9810 N along +y, applied to⟧
+// ⟦每个动态刚体。重量为 500 kg * 9.81 = 4905 N，所以净力为向上的 4905 N。|every dynamic body. Weight is 500 kg * 9.81 = 4905 N, so the net is 4905 N up.⟧
 for (int i = 0; i < 60; ++i) {
     world_step(water, 1.0 / 60.0);
 }
 
 struct Vec3 p;
 rigid_body_get_translation_out(water, crate, &p);
-// p.y rose and the crate is still climbing: there is no water surface here."##;
+// ⟦p.y 升高且立方体仍在上升：这里没有水面。|p.y rose and the crate is still climbing: there is no water surface here.⟧"##;
 
-const FF_S3_C: &str = r##"// A charged particle in crossed fields: E along +x, B along +z, initial v along +x.
-struct WorldHandle *vacuum = world_create((struct Vec3){ 0.0, 0.0, 0.0 });   // no weight
+const FF_S3_C: &str = r##"// ⟦交叉场中的带电粒子：E 沿 +x，B 沿 +z，初始 v 沿 +x。|A charged particle in crossed fields: E along +x, B along +z, initial v along +x.⟧
+struct WorldHandle *vacuum = world_create((struct Vec3){ 0.0, 0.0, 0.0 });   // ⟦不受重力|no weight⟧
 
 struct RigidBodyBuilderHandle *builder = rigid_body_builder_create(BodyStatus_Dynamic);
 rigid_body_builder_set_translation(builder, (struct Vec3){ 0.0, 0.0, 0.0 });
@@ -86,7 +86,7 @@ RigidBodyHandleRaw ion = world_insert_rigid_body(vacuum, rigid_body_builder_buil
 
 struct ColliderBuilderHandle *ball =
     collider_builder_create_sphere((struct Sphere){ { 0.0, 0.0, 0.0 }, 0.05 });
-collider_builder_set_density(ball, 500.0);                // 0.26 kg for r = 0.05 m
+collider_builder_set_density(ball, 500.0);                // ⟦r = 0.05 m 时为 0.26 kg|0.26 kg for r = 0.05 m⟧
 world_insert_collider_with_parent(vacuum, collider_builder_build(ball), ion);
 
 struct ExternalForceLaw em = { 0 };
@@ -97,9 +97,9 @@ em.electric_field = (struct Vec3){ 2.0, 0.0, 0.0 };
 em.magnetic_field = (struct Vec3){ 0.0, 0.0, 5.0 };
 world_set_external_force_law(vacuum, em);
 
-// Force = charge * E + charge * (v x B). At v = (1,0,0) and B = (0,0,5) the
-// magnetic term is (0, -5, 0) N, perpendicular to v, so the track bends in the
-// xy plane while E adds a drift along +x.
+// ⟦力 = charge * E + charge * (v x B)。当 v = (1,0,0)、B = (0,0,5) 时，|Force = charge * E + charge * (v x B). At v = (1,0,0) and B = (0,0,5) the⟧
+// ⟦磁场项为 (0, -5, 0) N，垂直于 v，因此轨迹在|magnetic term is (0, -5, 0) N, perpendicular to v, so the track bends in the⟧
+// ⟦xy 平面内弯曲，而 E 增加一个沿 +x 的漂移。|xy plane while E adds a drift along +x.⟧
 for (int i = 0; i < 60; ++i) {
     world_step(vacuum, 1.0 / 60.0);
 }
@@ -107,12 +107,12 @@ for (int i = 0; i < 60; ++i) {
 struct Vec3 v, p;
 rigid_body_get_linvel_out(vacuum, ion, &v);
 rigid_body_get_translation_out(vacuum, ion, &p);
-// v.y and p.y are both negative: the magnetic term turned the velocity."##;
+// ⟦v.y 和 p.y 都为负：磁场项使速度发生了偏转。|v.y and p.y are both negative: the magnetic term turned the velocity.⟧"##;
 
-const FF_S4_C: &str = r##"// Pairwise gravity is its own world-level law, not a block of ExternalForceLaw.
+const FF_S4_C: &str = r##"// ⟦成对引力是独立的世界级定律，不是 ExternalForceLaw 的一个块。|Pairwise gravity is its own world-level law, not a block of ExternalForceLaw.⟧
 
-// Mass comes from the colliders: 1000 kg/m^3 on r = 0.5 m is 523.6 kg per body.
-// A body whose mass came only from additional_mass reports 0 and is skipped.
+// ⟦质量来自碰撞体：r = 0.5 m 上以 1000 kg/m^3 计，每个刚体为 523.6 kg。|Mass comes from the colliders: 1000 kg/m^3 on r = 0.5 m is 523.6 kg per body.⟧
+// ⟦质量仅来自 additional_mass 的刚体报告为 0 并被跳过。|A body whose mass came only from additional_mass reports 0 and is skipped.⟧
 static RigidBodyHandleRaw cloud_body(struct WorldHandle *world, double x, double y, double z) {
     struct RigidBodyBuilderHandle *b = rigid_body_builder_create(BodyStatus_Dynamic);
     rigid_body_builder_set_translation(b, (struct Vec3){ x, y, z });
@@ -124,31 +124,31 @@ static RigidBodyHandleRaw cloud_body(struct WorldHandle *world, double x, double
     return body;
 }
 
-// The scene: one law, then the three masses it will pull together.
+// ⟦场景：一个定律，以及它要拉在一起的三份质量。|The scene: one law, then the three masses it will pull together.⟧
 struct WorldHandle *cloud = world_create((struct Vec3){ 0.0, 0.0, 0.0 });
 
 struct NewtonGravityLaw pull = { 0 };
 pull.enabled = Bool_TRUE;
-pull.gravitational_constant = 1.0e-3;   // scene scale, not the real 6.67430e-11
-pull.min_distance = 0.05;               // floor under the 1 / r^2 denominator
-pull.max_distance = 0.0;                // 0 = no distance cut-off
+pull.gravitational_constant = 1.0e-3;   // ⟦场景尺度，不是真实的 6.67430e-11|scene scale, not the real 6.67430e-11⟧
+pull.min_distance = 0.05;               // ⟦1 / r^2 分母的下限|floor under the 1 / r^2 denominator⟧
+pull.max_distance = 0.0;                // ⟦0 = 不设距离截断|0 = no distance cut-off⟧
 world_set_newton_gravity_law(cloud, pull);
 
 cloud_body(cloud, 0.0, 0.0, 0.0);
 cloud_body(cloud, 2.0, 0.0, 0.0);
 cloud_body(cloud, 0.0, 2.0, 0.0);
 
-// Force = G * m1 * m2 / r^2 along the connecting line, evaluated once per pair
-// on the upper triangle and written symmetrically by Newton's third law.
+// ⟦力 = 沿连线的 G * m1 * m2 / r^2，每对只计算一次|Force = G * m1 * m2 / r^2 along the connecting line, evaluated once per pair⟧
+// ⟦在上三角上计算，并按牛顿第三定律对称写入。|on the upper triangle and written symmetrically by Newton's third law.⟧
 for (int i = 0; i < 120; ++i) {
     world_step(cloud, 1.0 / 60.0);
 }
-// Every pair distance is now smaller than at the start: the cloud contracts."##;
+// ⟦现在每对距离都比开始时小：云团在收缩。|Every pair distance is now smaller than at the start: the cloud contracts.⟧"##;
 
-const FF_S5_C: &str = r##"// One read after the step: the report describes the step that just ran.
+const FF_S5_C: &str = r##"// ⟦步进后读取一次：报告描述刚刚执行的那一步。|One read after the step: the report describes the step that just ran.⟧
 struct CustomPhysicsReport report;
 if (!world_get_custom_physics_report(world, &report)._0) {
-    // last_error_code() = 2 for a null out pointer
+    // ⟦空输出指针时 last_error_code() = 2|last_error_code() = 2 for a null out pointer⟧
 }
 
 printf("bodies %u, force bodies %u, external force %.1f %.1f %.1f N, Re max %.1f\n",
@@ -159,11 +159,11 @@ printf("bodies %u, force bodies %u, external force %.1f %.1f %.1f N, Re max %.1f
        report.total_external_force.z,
        report.max_reynolds_number);
 
-// The counters are read-only: there is no per-force-type query, no reset call,
-// and no way to ask for "the force on body N" - only this step-wide summary."##;
+// ⟦计数器是只读的：没有按力类型查询的接口，没有重置调用，|The counters are read-only: there is no per-force-type query, no reset call,⟧
+// ⟦也无法询问“刚体 N 上的力”——只有这份整步汇总。|and no way to ask for "the force on body N" - only this step-wide summary.⟧"##;
 
-const FF_MAIN_C: &str = r##"// forcefield.c - three worlds, one law each, the report counters read back.
-// build: cc forcefield.c -I crates/mps-core/include -L target/release -lmps
+const FF_MAIN_C: &str = r##"// ⟦forcefield.c - 三个世界，各一个定律，回读报告计数器。|forcefield.c - three worlds, one law each, the report counters read back.⟧
+// ⟦构建：cc forcefield.c -I crates/mps-core/include -L target/release -lmps|build: cc forcefield.c -I crates/mps-core/include -L target/release -lmps⟧
 #include <stdio.h>
 #include "rigid_body.h"
 
@@ -216,7 +216,7 @@ static void print_report(const char *label, const struct WorldHandle *world) {
 }
 
 int main(void) {
-    // Scene 1: buoyancy. Density and displaced volume are world data.
+    // ⟦场景 1：浮力。密度和排开体积是世界数据。|Scene 1: buoyancy. Density and displaced volume are world data.⟧
     struct WorldHandle *water = world_create(v3(0.0, -9.81, 0.0));
     RigidBodyHandleRaw crate = add_box(water, v3(0.0, 2.0, 0.0), 0.5, 500.0);
 
@@ -228,7 +228,7 @@ int main(void) {
     buoyancy.displaced_volume = 1.0;
     if (!world_set_external_force_law(water, buoyancy)._0) return 1;
 
-    // Scene 2: the electromagnetic block. E along +x, B along +z, v0 along +x.
+    // ⟦场景 2：电磁块。E 沿 +x，B 沿 +z，v0 沿 +x。|Scene 2: the electromagnetic block. E along +x, B along +z, v0 along +x.⟧
     struct WorldHandle *vacuum = world_create(v3(0.0, 0.0, 0.0));
     RigidBodyHandleRaw ion = add_ball(vacuum, v3(0.0, 0.0, 0.0), 0.05, 500.0);
     rigid_body_set_linvel(vacuum, ion, v3(1.0, 0.0, 0.0), Bool_TRUE);
@@ -241,7 +241,7 @@ int main(void) {
     em.magnetic_field = v3(0.0, 0.0, 5.0);
     if (!world_set_external_force_law(vacuum, em)._0) return 2;
 
-    // Scene 3: pairwise self-gravity, its own law and its own enabled flag.
+    // ⟦场景 3：成对自引力，独立的定律和独立的 enabled 开关。|Scene 3: pairwise self-gravity, its own law and its own enabled flag.⟧
     struct WorldHandle *cloud = world_create(v3(0.0, 0.0, 0.0));
     add_ball(cloud, v3(0.0, 0.0, 0.0), 0.5, 1000.0);
     RigidBodyHandleRaw b = add_ball(cloud, v3(2.0, 0.0, 0.0), 0.5, 1000.0);
@@ -249,9 +249,9 @@ int main(void) {
 
     struct NewtonGravityLaw pull = { 0 };
     pull.enabled = Bool_TRUE;
-    pull.gravitational_constant = 1.0e-3;   // scene scale, not 6.67430e-11
+    pull.gravitational_constant = 1.0e-3;   // ⟦场景尺度，不是 6.67430e-11|scene scale, not 6.67430e-11⟧
     pull.min_distance = 0.05;
-    pull.max_distance = 0.0;                // no cut-off
+    pull.max_distance = 0.0;                // ⟦不设截断|no cut-off⟧
     if (!world_set_newton_gravity_law(cloud, pull)._0) return 3;
 
     struct Vec3 before = position(cloud, b);
@@ -281,7 +281,7 @@ int main(void) {
     return 0;
 }"##;
 
-const FF_MAIN_JNI: &str = r##"// ForceField.java - the same three worlds through MPSNative.
+const FF_MAIN_JNI: &str = r##"// ⟦ForceField.java - 通过 MPSNative 实现的同三个世界。|ForceField.java - the same three worlds through MPSNative.⟧
 package org.polaris2023.mps;
 
 import java.lang.foreign.Arena;
@@ -291,12 +291,12 @@ import java.lang.foreign.ValueLayout;
 import static org.polaris2023.mps.MPSNative.*;
 
 public final class ForceField {
-    private static final int DYNAMIC = 0;   // BodyStatus_Dynamic
-    private static final int BALL = 0;      // ShapeType_Ball
-    private static final int CUBOID = 1;    // ShapeType_Cuboid
+    private static final int DYNAMIC = 0;   // ⟦BodyStatus_Dynamic|BodyStatus_Dynamic⟧
+    private static final int BALL = 0;      // ⟦ShapeType_Ball|ShapeType_Ball⟧
+    private static final int CUBOID = 1;    // ⟦ShapeType_Cuboid|ShapeType_Cuboid⟧
 
-    // One positional order, copied from the worldSetExternalForceLaw declaration:
-    // gravity, density, volume, buoyancy, charge, E, B, em, spring, gravity, enabled.
+    // ⟦位置参数顺序固定，复制自 worldSetExternalForceLaw 的声明：|One positional order, copied from the worldSetExternalForceLaw declaration:⟧
+    // ⟦gravity, density, volume, buoyancy, charge, E, B, em, spring, gravity, enabled.|gravity, density, volume, buoyancy, charge, E, B, em, spring, gravity, enabled.⟧
     private static boolean installLaw(long world,
             double bgx, double bgy, double bgz, double density, double volume, int buoyancy,
             double charge, double ex, double ey, double ez,
@@ -306,7 +306,7 @@ public final class ForceField {
         return worldSetExternalForceLaw(world, bgx, bgy, bgz, density, volume, buoyancy,
                 charge, ex, ey, ez, mx, my, mz, em,
                 sx, sy, sz, stiffness, damping, elastic,
-                gx, gy, gz, gm, gravity, 1);       // master flag last
+                gx, gy, gz, gm, gravity, 1);       // ⟦总开关在最后|master flag last⟧
     }
 
     private static long body(long world, int shapeType, double a,
@@ -323,9 +323,9 @@ public final class ForceField {
     }
 
     public static void main(String[] args) {
-        System.load(args[0]);                          // libmps.so / mps.dll
+        System.load(args[0]);                          // ⟦libmps.so / mps.dll|libmps.so / mps.dll⟧
 
-        // 1. Buoyancy: one density and one displaced volume for the whole world.
+        // ⟦1. 浮力：整个世界使用一个密度和一个排开体积。|1. Buoyancy: one density and one displaced volume for the whole world.⟧
         long water = worldCreate(0, -9.81, 0);
         long crate = body(water, CUBOID, 0.5, 0, 2, 0, 500.0);
         if (!installLaw(water, 0, -9.81, 0, 1000, 1.0, 1,
@@ -333,7 +333,7 @@ public final class ForceField {
                 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
             fail("buoyancy law");
 
-        // 2. The electromagnetic block: charge 1 C, E along +x, B along +z.
+        // ⟦2. 电磁块：电荷 1 C，E 沿 +x，B 沿 +z。|2. The electromagnetic block: charge 1 C, E along +x, B along +z.⟧
         long vacuum = worldCreate(0, 0, 0);
         long ion = body(vacuum, BALL, 0.05, 0, 0, 0, 500.0);
         rigidBodySetLinvel(vacuum, ion, 1, 0, 0, 1);
@@ -342,7 +342,7 @@ public final class ForceField {
                 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
             fail("EM law");
 
-        // 3. Pairwise self-gravity: a separate law with a separate flag.
+        // ⟦3. 成对自引力：独立的定律，独立的开关。|3. Pairwise self-gravity: a separate law with a separate flag.⟧
         long cloud = worldCreate(0, 0, 0);
         long a = body(cloud, BALL, 0.5, 0, 0, 0, 1000.0);
         long b = body(cloud, BALL, 0.5, 2, 0, 0, 1000.0);
@@ -350,7 +350,7 @@ public final class ForceField {
         if (!worldSetNewtonGravityLaw(cloud, 1.0e-3, 0.05, 0.0, 1))
             fail("gravity law");
 
-        // Every world advances in the same loop: 120 steps are two seconds.
+        // ⟦每个世界都在同一个循环中推进：120 步为两秒。|Every world advances in the same loop: 120 steps are two seconds.⟧
         for (int i = 0; i < 120; i++) {
             worldStep(water, 1.0 / 60.0);
             worldStep(vacuum, 1.0 / 60.0);
@@ -358,7 +358,7 @@ public final class ForceField {
         }
 
         try (Arena arena = Arena.ofConfined()) {
-            MemorySegment p = arena.allocate(24);      // Vec3 = 3 x f64
+            MemorySegment p = arena.allocate(24);      // ⟦Vec3 = 3 x f64|Vec3 = 3 x f64⟧
             rigidBodyGetTranslationOut(water, crate, p.address());
             System.out.printf("crate y %.3f m%n", p.get(ValueLayout.JAVA_DOUBLE, 8));
             rigidBodyGetTranslationOut(vacuum, ion, p.address());
@@ -368,9 +368,9 @@ public final class ForceField {
             System.out.printf("cloud body 2 x %.3f m%n", p.get(ValueLayout.JAVA_DOUBLE, 0));
         }
 
-        // No report read here: MPSNative exports worldSetExternalForceLaw,
-        // worldClearExternalForceLaw and worldSetNewtonGravityLaw, but no getter
-        // for the law and no getter for the custom-physics report.
+        // ⟦这里不读报告：MPSNative 导出了 worldSetExternalForceLaw、|No report read here: MPSNative exports worldSetExternalForceLaw,⟧
+        // ⟦worldClearExternalForceLaw 和 worldSetNewtonGravityLaw，但没有读取|worldClearExternalForceLaw and worldSetNewtonGravityLaw, but no getter⟧
+        // ⟦定律的函数，也没有读取自定义物理报告的函数。|for the law and no getter for the custom-physics report.⟧
         worldDestroy(water);
         worldDestroy(vacuum);
         worldDestroy(cloud);
@@ -381,7 +381,7 @@ public final class ForceField {
     }
 }"##;
 
-const FF_MAIN_FFM: &str = r##"// ForceFieldFfm.java - Java 22 FFM downcalls; no JNI declarations, no headers.
+const FF_MAIN_FFM: &str = r##"// ⟦ForceFieldFfm.java - Java 22 FFM 向下调用；没有 JNI 声明，也没有头文件。|ForceFieldFfm.java - Java 22 FFM downcalls; no JNI declarations, no headers.⟧
 package org.polaris2023.mps;
 
 import java.lang.foreign.Arena;
@@ -410,8 +410,8 @@ public final class ForceFieldFfm {
             JAVA_DOUBLE.withName("a"), JAVA_DOUBLE.withName("b"),
             JAVA_DOUBLE.withName("c"), JAVA_DOUBLE.withName("d"));
 
-    // struct ExternalForceLaw: five one-byte flags, each padded into its own
-    // eight-byte slot, and 21 doubles (208 bytes in full).
+    // ⟦struct ExternalForceLaw：五个单字节标志，各自补足到|struct ExternalForceLaw: five one-byte flags, each padded into its own⟧
+    // ⟦八字节槽位，以及 21 个 double（总共 208 字节）。|eight-byte slot, and 21 doubles (208 bytes in full).⟧
     private static final MemoryLayout LAW = MemoryLayout.structLayout(
             JAVA_BYTE.withName("buoyancy_enabled"), MemoryLayout.paddingLayout(7),
             JAVA_DOUBLE.withName("fluid_density"),
@@ -440,14 +440,14 @@ public final class ForceFieldFfm {
             JAVA_DOUBLE.withName("gravitational_parameter"),
             JAVA_BYTE.withName("enabled"), MemoryLayout.paddingLayout(7));
 
-    // struct NewtonGravityLaw: three doubles and one flag (32 bytes).
+    // ⟦struct NewtonGravityLaw：三个 double 和一个标志（32 字节）。|struct NewtonGravityLaw: three doubles and one flag (32 bytes).⟧
     private static final MemoryLayout NEWTON = MemoryLayout.structLayout(
             JAVA_DOUBLE.withName("gravitational_constant"),
             JAVA_DOUBLE.withName("min_distance"),
             JAVA_DOUBLE.withName("max_distance"),
             JAVA_BYTE.withName("enabled"), MemoryLayout.paddingLayout(7));
 
-    // struct CustomPhysicsReport: three u32, four bytes of padding, seven doubles.
+    // ⟦struct CustomPhysicsReport：三个 u32、四字节填充、七个 double。|struct CustomPhysicsReport: three u32, four bytes of padding, seven doubles.⟧
     private static final MemoryLayout REPORT = MemoryLayout.structLayout(
             JAVA_INT.withName("body_count"),
             JAVA_INT.withName("drag_body_count"),
@@ -483,9 +483,9 @@ public final class ForceFieldFfm {
         return v;
     }
 
-    // The handles are resolved in one place, after System.load: a symbol cannot be
-    // found before the library that exports it is loaded, so this class is
-    // instantiated inside main instead of as a static field of the outer class.
+    // ⟦句柄在 System.load 之后集中解析：在导出它的库加载之前|The handles are resolved in one place, after System.load: a symbol cannot be⟧
+    // ⟦无法找到符号，所以这个类在 main 内部|found before the library that exports it is loaded, so this class is⟧
+    // ⟦实例化，而不是作为外部类的静态字段。|instantiated inside main instead of as a static field of the outer class.⟧
     private static final class Native {
         final MethodHandle createWorld = find("world_create", ADDRESS, VEC3);
         final MethodHandle destroyWorld = findVoid("world_destroy", ADDRESS);
@@ -509,12 +509,12 @@ public final class ForceFieldFfm {
         final MethodHandle getTranslation = findVoid("rigid_body_get_translation_out",
                 ADDRESS, JAVA_LONG, ADDRESS);
 
-        // One body: builder, collider (shape_type 1 = cuboid, 0 = ball), density,
-        // insertion, initial velocity.
+        // ⟦一个刚体：builder、碰撞体（shape_type 1 = 长方体，0 = 球体）、密度、|One body: builder, collider (shape_type 1 = cuboid, 0 = ball), density,⟧
+        // ⟦插入、初始速度。|insertion, initial velocity.⟧
         long body(Arena arena, MemorySegment world, int shapeType, double a,
                   double x, double y, double z, double density,
                   double vx, double vy, double vz) throws Throwable {
-            MemorySegment builder = (MemorySegment) createBody.invokeExact(0);   // dynamic
+            MemorySegment builder = (MemorySegment) createBody.invokeExact(0);   // ⟦动态|dynamic⟧
             setTranslation.invokeExact(builder, vec3(arena, x, y, z));
             setLinvel.invokeExact(builder, vec3(arena, vx, vy, vz));
             MemorySegment shape = arena.allocate(SHAPE);
@@ -531,19 +531,19 @@ public final class ForceFieldFfm {
     }
 
     public static void main(String[] args) throws Throwable {
-        System.load(args[0]);        // mps_ffm.dll: the probe plus the mps-core entries
+        System.load(args[0]);        // ⟦mps_ffm.dll：探测入口加上 mps-core 入口|mps_ffm.dll: the probe plus the mps-core entries⟧
         try (Arena arena = Arena.ofConfined()) {
-            // Refuse to guess: the probe answers before anything else is called.
+            // ⟦拒绝猜测：先由探测给出答案，再调用其他任何东西。|Refuse to guess: the probe answers before anything else is called.⟧
             MethodHandle supportsFfm = find("abi_supports_ffm", BOOL);
             MemorySegment yes = (MemorySegment) supportsFfm.invokeExact();
             if (yes.get(JAVA_BYTE, 0L) == 0) throw new IllegalStateException("no FFM surface");
 
             Native n = new Native();
 
-            // 1. Buoyancy: the crate, then one law with only that block enabled.
+            // ⟦1. 浮力：先建立方体，再建一个只启用该块的定律。|1. Buoyancy: the crate, then one law with only that block enabled.⟧
             MemorySegment water = (MemorySegment) n.createWorld.invokeExact(vec3(arena, 0, -9.81, 0));
             long crate = n.body(arena, water, 1, 0.5, 0, 2, 0, 500.0, 0, 0, 0);
-            MemorySegment buoyancy = arena.allocate(LAW);          // zeroed: all blocks off
+            MemorySegment buoyancy = arena.allocate(LAW);          // ⟦全零：所有块关闭|zeroed: all blocks off⟧
             buoyancy.set(JAVA_BYTE, at(LAW, "buoyancy_enabled"), (byte) 1);
             buoyancy.set(JAVA_DOUBLE, at(LAW, "fluid_density"), 1000.0);
             buoyancy.set(JAVA_DOUBLE, at(LAW, "displaced_volume"), 1.0);
@@ -552,7 +552,7 @@ public final class ForceFieldFfm {
             if (((MemorySegment) n.setLaw.invokeExact(water, buoyancy)).get(JAVA_BYTE, 0L) == 0)
                 throw new IllegalStateException("buoyancy law");
 
-            // 2. The electromagnetic block: charge 1 C, E along +x, B along +z.
+            // ⟦2. 电磁块：电荷 1 C，E 沿 +x，B 沿 +z。|2. The electromagnetic block: charge 1 C, E along +x, B along +z.⟧
             MemorySegment vacuum = (MemorySegment) n.createWorld.invokeExact(vec3(arena, 0, 0, 0));
             long ion = n.body(arena, vacuum, 0, 0.05, 0, 0, 0, 500.0, 1, 0, 0);
             MemorySegment em = arena.allocate(LAW);
@@ -564,7 +564,7 @@ public final class ForceFieldFfm {
             if (((MemorySegment) n.setLaw.invokeExact(vacuum, em)).get(JAVA_BYTE, 0L) == 0)
                 throw new IllegalStateException("EM law");
 
-            // 3. Pairwise self-gravity: a separate struct, a separate entry.
+            // ⟦3. 成对自引力：独立的结构体，独立的入口。|3. Pairwise self-gravity: a separate struct, a separate entry.⟧
             MemorySegment cloud = (MemorySegment) n.createWorld.invokeExact(vec3(arena, 0, 0, 0));
             n.body(arena, cloud, 0, 0.5, 0, 0, 0, 1000.0, 0, 0, 0);
             long b = n.body(arena, cloud, 0, 0.5, 2, 0, 0, 1000.0, 0, 0, 0);
@@ -582,7 +582,7 @@ public final class ForceFieldFfm {
                 n.step.invokeExact(cloud, 1.0 / 60.0);
             }
 
-            MemorySegment p = arena.allocate(24);      // Vec3 = 3 x f64
+            MemorySegment p = arena.allocate(24);      // ⟦Vec3 = 3 x f64|Vec3 = 3 x f64⟧
             n.getTranslation.invokeExact(water, crate, p);
             System.out.printf("crate y %.3f m%n", p.get(JAVA_DOUBLE, 8L));
             n.getTranslation.invokeExact(vacuum, ion, p);
@@ -591,7 +591,7 @@ public final class ForceFieldFfm {
             n.getTranslation.invokeExact(cloud, b, p);
             System.out.printf("cloud body 2 x %.3f m%n", p.get(JAVA_DOUBLE, 0L));
 
-            // The counters come back through the same downcall surface.
+            // ⟦计数器通过同一个向下调用接口返回。|The counters come back through the same downcall surface.⟧
             MemorySegment report = arena.allocate(REPORT);
             if (((MemorySegment) n.getReport.invokeExact(cloud, report)).get(JAVA_BYTE, 0L) == 0)
                 throw new IllegalStateException("report");
@@ -609,8 +609,8 @@ public final class ForceFieldFfm {
     }
 }"##;
 
-const FF_MAIN_RUST: &str = r##"// forcefield.rs -- three worlds, one law each, as a Rust host: rigid_body.h is
-// the only contract, so the five structs and every entry are declared here.
+const FF_MAIN_RUST: &str = r##"// ⟦forcefield.rs -- 三个世界、各一个定律，以 Rust 宿主实现：rigid_body.h 是|forcefield.rs -- three worlds, one law each, as a Rust host: rigid_body.h is⟧
+// ⟦唯一的契约，因此五个结构体和每个入口都在此声明。|the only contract, so the five structs and every entry are declared here.⟧
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -631,7 +631,7 @@ struct Vec3 {
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 struct ShapeDesc {
-    shape_type: u32, // 4 bytes of padding before the first double
+    shape_type: u32, // ⟦第一个 double 之前有 4 字节填充|4 bytes of padding before the first double⟧
     a: f64,
     b: f64,
     c: f64,
@@ -645,7 +645,7 @@ struct Sphere {
     radius: f64,
 }
 
-// Five one-byte flags, each padded into its own eight-byte slot, and 21 doubles.
+// ⟦五个单字节标志，各自补足到八字节槽位，以及 21 个 double。|Five one-byte flags, each padded into its own eight-byte slot, and 21 doubles.⟧
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 struct ExternalForceLaw {
@@ -672,7 +672,7 @@ struct ExternalForceLaw {
 struct NewtonGravityLaw {
     gravitational_constant: f64,
     min_distance: f64,
-    max_distance: f64, // 0 = no cut-off
+    max_distance: f64, // ⟦0 = 不设截断|0 = no cut-off⟧
     enabled: Bool,
 }
 
@@ -763,7 +763,7 @@ fn v3(x: f64, y: f64, z: f64) -> Vec3 {
 
 fn add_body(world: *mut WorldHandle, at: Vec3) -> u64 {
     unsafe {
-        let b = rigid_body_builder_create(0); // BodyStatus_Dynamic
+        let b = rigid_body_builder_create(0); // ⟦BodyStatus_Dynamic|BodyStatus_Dynamic⟧
         rigid_body_builder_set_translation(b, at);
         world_insert_rigid_body(world, rigid_body_builder_build(b))
     }
@@ -773,7 +773,7 @@ fn add_box(world: *mut WorldHandle, at: Vec3, half: f64, density: f64) -> u64 {
     unsafe {
         let body = add_body(world, at);
         let c = collider_builder_create_ex(ShapeDesc {
-            shape_type: 1, // ShapeType_Cuboid
+            shape_type: 1, // ⟦ShapeType_Cuboid|ShapeType_Cuboid⟧
             a: half,
             b: half,
             c: half,
@@ -826,7 +826,7 @@ fn print_report(label: &str, world: *const WorldHandle) {
 
 fn main() {
     unsafe {
-        // Scene 1: buoyancy. Density and displaced volume are world data.
+        // ⟦场景 1：浮力。密度和排开体积是世界数据。|Scene 1: buoyancy. Density and displaced volume are world data.⟧
         let water = world_create(v3(0.0, -9.81, 0.0));
         let crate_body = add_box(water, v3(0.0, 2.0, 0.0), 0.5, 500.0);
 
@@ -840,7 +840,7 @@ fn main() {
         };
         assert_ne!(world_set_external_force_law(water, buoyancy)._0, 0);
 
-        // Scene 2: the electromagnetic block. E along +x, B along +z, v0 along +x.
+        // ⟦场景 2：电磁块。E 沿 +x，B 沿 +z，v0 沿 +x。|Scene 2: the electromagnetic block. E along +x, B along +z, v0 along +x.⟧
         let vacuum = world_create(v3(0.0, 0.0, 0.0));
         let ion = add_ball(vacuum, v3(0.0, 0.0, 0.0), 0.05, 500.0);
         assert_ne!(rigid_body_set_linvel(vacuum, ion, v3(1.0, 0.0, 0.0), TRUE)._0, 0);
@@ -855,16 +855,16 @@ fn main() {
         };
         assert_ne!(world_set_external_force_law(vacuum, em)._0, 0);
 
-        // Scene 3: pairwise self-gravity, its own law and its own enabled flag.
+        // ⟦场景 3：成对自引力，独立的定律和独立的 enabled 开关。|Scene 3: pairwise self-gravity, its own law and its own enabled flag.⟧
         let cloud = world_create(v3(0.0, 0.0, 0.0));
         add_ball(cloud, v3(0.0, 0.0, 0.0), 0.5, 1000.0);
         let b = add_ball(cloud, v3(2.0, 0.0, 0.0), 0.5, 1000.0);
         add_ball(cloud, v3(0.0, 2.0, 0.0), 0.5, 1000.0);
 
         let pull = NewtonGravityLaw {
-            gravitational_constant: 1.0e-3, // scene scale, not 6.67430e-11
+            gravitational_constant: 1.0e-3, // ⟦场景尺度，不是 6.67430e-11|scene scale, not 6.67430e-11⟧
             min_distance: 0.05,
-            max_distance: 0.0, // no cut-off
+            max_distance: 0.0, // ⟦不设截断|no cut-off⟧
             enabled: TRUE,
         };
         assert_ne!(world_set_newton_gravity_law(cloud, pull)._0, 0);
@@ -956,7 +956,7 @@ pub fn ForceFieldTutorial() -> Element {
             }
 
             div { class: "code-block",
-                pre { code { { FF_S1_C } } }
+                pre { code { { crate::code_loc::loc(FF_S1_C) } } }
             }
 
             p { class: "p-muted", { t!("ff-s1-valid") } }
@@ -970,7 +970,7 @@ pub fn ForceFieldTutorial() -> Element {
             p { class: "p-lead", { t!("ff-s2-lead") } }
 
             div { class: "code-block",
-                pre { code { { FF_S2_C } } }
+                pre { code { { crate::code_loc::loc(FF_S2_C) } } }
             }
 
             p { class: "p-muted", { t!("ff-s2-mass") } }
@@ -988,7 +988,7 @@ pub fn ForceFieldTutorial() -> Element {
             p { class: "p-muted", { t!("ff-s3-bend") } }
 
             div { class: "code-block",
-                pre { code { { FF_S3_C } } }
+                pre { code { { crate::code_loc::loc(FF_S3_C) } } }
             }
 
             p { class: "p-muted", { t!("ff-s3-mass") } }
@@ -1001,7 +1001,7 @@ pub fn ForceFieldTutorial() -> Element {
             p { class: "p-lead", { t!("ff-s4-lead") } }
 
             div { class: "code-block",
-                pre { code { { FF_S4_C } } }
+                pre { code { { crate::code_loc::loc(FF_S4_C) } } }
             }
 
             p { class: "p-muted", { t!("ff-s4-pair") } }
@@ -1053,7 +1053,7 @@ pub fn ForceFieldTutorial() -> Element {
             }
 
             div { class: "code-block",
-                pre { code { { FF_S5_C } } }
+                pre { code { { crate::code_loc::loc(FF_S5_C) } } }
             }
 
             p { class: "p-muted", { t!("ff-s5-count") } }
@@ -1072,10 +1072,10 @@ pub fn ForceFieldTutorial() -> Element {
             p { class: "p-muted", { t!("ff-s6-c") } }
 
             div { class: "code-lang-group",
-                pre { "data-lang": "c", code { { FF_MAIN_C } } }
-                pre { "data-lang": "jni", code { { FF_MAIN_JNI } } }
-                pre { "data-lang": "ffm", code { { FF_MAIN_FFM } } }
-                pre { "data-lang": "rust", code { { FF_MAIN_RUST } } }
+                pre { "data-lang": "c", code { { crate::code_loc::loc(FF_MAIN_C) } } }
+                pre { "data-lang": "jni", code { { crate::code_loc::loc(FF_MAIN_JNI) } } }
+                pre { "data-lang": "ffm", code { { crate::code_loc::loc(FF_MAIN_FFM) } } }
+                pre { "data-lang": "rust", code { { crate::code_loc::loc(FF_MAIN_RUST) } } }
             }
 
             p { class: "p-muted", { t!("ff-s6-jni") } }

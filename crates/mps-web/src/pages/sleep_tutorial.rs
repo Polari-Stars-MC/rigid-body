@@ -6,46 +6,46 @@ use dioxus_i18n::t;
 // start an interpolation. Interpolating the constant as an expression renders
 // the text verbatim.
 
-const SL_SWITCH_C: &str = r##"// The whole switch: one builder flag and three world calls.
+const SL_SWITCH_C: &str = r##"// ⟦完整的开关：一个 builder 标志加三个世界调用。|The whole switch: one builder flag and three world calls.⟧
 struct RigidBodyBuilderHandle *builder = rigid_body_builder_create(BodyStatus_Dynamic);
-rigid_body_builder_set_can_sleep(builder, Bool_TRUE);    // 0 would pin both thresholds to -1
+rigid_body_builder_set_can_sleep(builder, Bool_TRUE);    // ⟦0 会把两个阈值都固定为 -1|0 would pin both thresholds to -1⟧
 RigidBodyHandleRaw body = world_insert_rigid_body(world, rigid_body_builder_build(builder));
 
-rigid_body_sleep(world, body);                            // asleep now, timer pinned full
-rigid_body_wake_up(world, body, Bool_TRUE);               // strong: timer reset to 0
-uint8_t sleeping = rigid_body_is_sleeping_flag(world, body);   // 1 = asleep
+rigid_body_sleep(world, body);                            // ⟦现在处于休眠，计时器固定为满值|asleep now, timer pinned full⟧
+rigid_body_wake_up(world, body, Bool_TRUE);               // ⟦strong：计时器重置为 0|strong: timer reset to 0⟧
+uint8_t sleeping = rigid_body_is_sleeping_flag(world, body);   // ⟦1 = 休眠|1 = asleep⟧
 
-// The numbers behind the flag; all three live on the body, and the ABI exposes
-// no setter for them, so the only public switch is the builder flag above.
-//   linear threshold  0.05 m/s       angular threshold  0.5 rad/s
-//   time until sleep  0.5 s below both
-// The per-step gate is 0.5 * drift < threshold * dt, so a solver correction
-// counts as motion even when both velocities are already below their limits."##;
+// ⟦标志背后的数字；三者都保存在刚体上，而 ABI 没有|The numbers behind the flag; all three live on the body, and the ABI exposes⟧
+// ⟦设置它们的接口，所以唯一的公开开关就是上面的 builder 标志。|no setter for them, so the only public switch is the builder flag above.⟧
+//   ⟦线速度阈值  0.05 m/s      角速度阈值  0.5 rad/s|linear threshold  0.05 m/s       angular threshold  0.5 rad/s⟧
+//   ⟦入睡时间  两者都低于阈值后 0.5 s|time until sleep  0.5 s below both⟧
+// ⟦每步的门限是 0.5 * drift < threshold * dt，所以即使两个速度都已低于|The per-step gate is 0.5 * drift < threshold * dt, so a solver correction⟧
+// ⟦各自的阈值，求解器修正仍算作运动。|counts as motion even when both velocities are already below their limits.⟧"##;
 
-const SL_COMMAND_C: &str = r##"// Sleep = 7, WakeUp = 6: the command ring is the only surface that carries them.
+const SL_COMMAND_C: &str = r##"// ⟦Sleep = 7，WakeUp = 6：命令环是唯一承载它们的接口。|Sleep = 7, WakeUp = 6: the command ring is the only surface that carries them.⟧
 struct WorldHandle *world = world_create((struct Vec3){ 0.0, -9.81, 0.0 });
 uint64_t addr = 0, size = 0;
 if (world_create_shared_arena(world, 10000, 10000, 256, 64, &addr, &size)._0 != 1) return 1;
 
 uint8_t *arena = (uint8_t *)(uintptr_t)addr;
-/* bits 0..16 are the arena's own flags; bits 16..32 declare what this host speaks */
+/* ⟦第 0..16 位是 arena 自身的标志；第 16..32 位声明本宿主支持的能力|bits 0..16 are the arena's own flags; bits 16..32 declare what this host speaks⟧ */
 uint32_t *flags = (uint32_t *)(arena + 12);
 *flags = (*flags & 0xFFFFu) | (MPS_CMD_PROTOCOL_VERSION << MPS_CMD_HOST_PROTOCOL_SHIFT);
 
-uint32_t *cmd_write = (uint32_t *)(arena + 44);            // slots written, not drained yet
-uint32_t  stride    = *(uint32_t *)(arena + 56);           // MPS_CORE_CMD_SLOT_STRIDE = 64
-uint64_t  ring      = *(uint64_t *)(arena + 96);           // cmd_ring_offset, arena-relative
+uint32_t *cmd_write = (uint32_t *)(arena + 44);            // ⟦已写入槽位，尚未排空|slots written, not drained yet⟧
+uint32_t  stride    = *(uint32_t *)(arena + 56);           // ⟦MPS_CORE_CMD_SLOT_STRIDE = 64|MPS_CORE_CMD_SLOT_STRIDE = 64⟧
+uint64_t  ring      = *(uint64_t *)(arena + 96);           // ⟦cmd_ring_offset，相对于 arena 的偏移|cmd_ring_offset, arena-relative⟧
 uint64_t  base      = ring + (uint64_t)*cmd_write * stride;
 
-*(uint32_t *)(arena + base + MPS_CORE_CMD_OFF_TYPE) = CommandType_Sleep;  // 7, no arguments
-*(uint32_t *)(arena + base + MPS_CORE_CMD_OFF_BODY) = arena_index;        // arena index
-*cmd_write += 1;                                                          // commit
+*(uint32_t *)(arena + base + MPS_CORE_CMD_OFF_TYPE) = CommandType_Sleep;  // ⟦7，无参数|7, no arguments⟧
+*(uint32_t *)(arena + base + MPS_CORE_CMD_OFF_BODY) = arena_index;        // ⟦arena 索引|arena index⟧
+*cmd_write += 1;                                                          // ⟦提交|commit⟧
 
-world_step(world, 1.0 / 60.0);           // drain applies it; a bad index is counted, not thrown
-uint32_t rejected = *(uint32_t *)(arena + MPS_CORE_CMD_REJECTED_OFFSET);  // never assume 0"##;
+world_step(world, 1.0 / 60.0);           // ⟦排空时应用它；错误的索引会被计数，而不会抛出|drain applies it; a bad index is counted, not thrown⟧
+uint32_t rejected = *(uint32_t *)(arena + MPS_CORE_CMD_REJECTED_OFFSET);  // ⟦永远不要假定为 0|never assume 0⟧"##;
 
-const SL_COMMAND_JAVA: &str = r##"// The same slot from Java. JNI hosts and FFM hosts write identical bytes, which
-// is why neither surface wraps the command ring in a method.
+const SL_COMMAND_JAVA: &str = r##"// ⟦Java 中的同一个槽位。JNI 宿主和 FFM 宿主写入相同的字节，|The same slot from Java. JNI hosts and FFM hosts write identical bytes, which⟧
+// ⟦这就是两个接口都没有把命令环包装成方法的原因。|is why neither surface wraps the command ring in a method.⟧
 MemorySegment outAddr = arena.allocate(8), outSize = arena.allocate(8);
 if (!worldCreateSharedArena(world, 10000, 10000, 256, 64,
         outAddr.address(), outSize.address()))
@@ -54,46 +54,46 @@ if (!worldCreateSharedArena(world, 10000, 10000, 256, 64,
 long base0 = outAddr.get(ValueLayout.JAVA_LONG, 0);
 long bytes = outSize.get(ValueLayout.JAVA_LONG, 0);
 MemorySegment a = MemorySegment.ofAddress(base0).reinterpret(bytes);
-// If header flags bit 0 (segmented arena) is set, one reinterpret is not the
-// whole arena: map every segment through the segment accessors instead.
+// ⟦如果头部标志的第 0 位（分段 arena）已设置，一次 reinterpret 并不覆盖|If header flags bit 0 (segmented arena) is set, one reinterpret is not the⟧
+// ⟦整个 arena：应改用分段访问器映射每个段。|whole arena: map every segment through the segment accessors instead.⟧
 a.set(ValueLayout.JAVA_INT, 12,
-        (a.get(ValueLayout.JAVA_INT, 12) & 0xFFFF) | (3 << 16));   // protocol v3, flags kept
+        (a.get(ValueLayout.JAVA_INT, 12) & 0xFFFF) | (3 << 16));   // ⟦协议 v3，保留标志|protocol v3, flags kept⟧
 
 int  write  = a.get(ValueLayout.JAVA_INT, 44);
 int  stride = a.get(ValueLayout.JAVA_INT, 56);
 long slot   = a.get(ValueLayout.JAVA_LONG, 96) + (long) write * stride;
 
-a.set(ValueLayout.JAVA_INT, slot, 7);                  // CommandType_Sleep
-a.set(ValueLayout.JAVA_INT, slot + 4, arenaIndex);     // arena index, not a handle
-a.set(ValueLayout.JAVA_INT, 44, write + 1);            // commit; worldStep drains it
+a.set(ValueLayout.JAVA_INT, slot, 7);                  // ⟦CommandType_Sleep|CommandType_Sleep⟧
+a.set(ValueLayout.JAVA_INT, slot + 4, arenaIndex);     // ⟦arena 索引，不是句柄|arena index, not a handle⟧
+a.set(ValueLayout.JAVA_INT, 44, write + 1);            // ⟦提交；worldStep 会排空它|commit; worldStep drains it⟧
 
 worldStep(world, 1.0 / 60.0);
-int rejected = a.get(ValueLayout.JAVA_INT, 124);       // cumulative drain rejections
+int rejected = a.get(ValueLayout.JAVA_INT, 124);       // ⟦累计的排空拒绝次数|cumulative drain rejections⟧
 if (rejected != 0) throw new IllegalStateException("commands rejected: " + rejected);"##;
 
-const SL_MEASURE_C: &str = r##"// Two questions per sample: how many bodies are awake, and where did the frame go.
+const SL_MEASURE_C: &str = r##"// ⟦每次采样问两个问题：有多少刚体醒着，以及这一帧的时间去哪了。|Two questions per sample: how many bodies are awake, and where did the frame go.⟧
 static unsigned awake_now(struct WorldHandle *world) {
     unsigned awake = 0;
     for (int i = 0; i < body_count; ++i)
-        awake += rigid_body_is_sleeping_flag(world, bodies[i]) == 0;   // one gated call each
+        awake += rigid_body_is_sleeping_flag(world, bodies[i]) == 0;   // ⟦每个都是一次带门控的调用|one gated call each⟧
     return awake;
 }
 
-double timings[7];   // update, broad phase, narrow phase, islands, solver, ccd, total
+double timings[7];   // ⟦更新、宽相、窄相、岛、求解器、ccd、总计|update, broad phase, narrow phase, islands, solver, ccd, total⟧
 uint32_t written = world_get_pipeline_timings(world, timings, 7);
-// All zeros without the profiler feature: check the return value, not the numbers.
+// ⟦未启用 profiler 特性时全为零：检查返回值，而不是数字。|All zeros without the profiler feature: check the return value, not the numbers.⟧
 if (written == 7) printf("solver %.3f ms of %.3f ms total\n", timings[4], timings[6]);"##;
 
-const SL_MAIN_C: &str = r##"// sleep_scene.c - ten seconds of a 10 000-body scene: awake count, region wake, impulse.
-// build: cc sleep_scene.c -I crates/mps-core/include -L target/release -lmps -lm
+const SL_MAIN_C: &str = r##"// ⟦sleep_scene.c - 10 000 个刚体场景的十秒：唤醒计数、区域唤醒、冲量。|sleep_scene.c - ten seconds of a 10 000-body scene: awake count, region wake, impulse.⟧
+// ⟦构建：cc sleep_scene.c -I crates/mps-core/include -L target/release -lmps -lm|build: cc sleep_scene.c -I crates/mps-core/include -L target/release -lmps -lm⟧
 #include <stdio.h>
 #include "rigid_body.h"
 
 #define STACKS 50
 #define PER_STACK 4
-#define BODIES (STACKS * STACKS * PER_STACK)   /* 10 000 */
-#define HALF 0.4                               /* 0.8 m cube edge */
-#define DROP 0.6                               /* gap between the bottom cube and the ground */
+#define BODIES (STACKS * STACKS * PER_STACK)   /* ⟦10 000|10 000⟧ */
+#define HALF 0.4                               /* ⟦0.8 m 立方体边长|0.8 m cube edge⟧ */
+#define DROP 0.6                               /* ⟦底部立方体与地面之间的间隙|gap between the bottom cube and the ground⟧ */
 
 static RigidBodyHandleRaw bodies[BODIES];
 static int body_count;
@@ -101,11 +101,11 @@ static int body_count;
 static void add_cube(struct WorldHandle *world, double x, double y, double z) {
     struct RigidBodyBuilderHandle *builder = rigid_body_builder_create(BodyStatus_Dynamic);
     rigid_body_builder_set_translation(builder, (struct Vec3){ x, y, z });
-    rigid_body_builder_set_can_sleep(builder, Bool_TRUE);   /* the default, written out */
+    rigid_body_builder_set_can_sleep(builder, Bool_TRUE);   /* ⟦默认值，显式写出|the default, written out⟧ */
     RigidBodyHandleRaw body = world_insert_rigid_body(world, rigid_body_builder_build(builder));
     struct Vec3 he = { HALF, HALF, HALF };
     world_insert_collider_with_parent(world,
-        collider_builder_build(collider_builder_create(1u, he)), body);   /* 1 = Cuboid */
+        collider_builder_build(collider_builder_create(1u, he)), body);   /* ⟦1 = 长方体|1 = Cuboid⟧ */
     bodies[body_count++] = body;
 }
 
@@ -120,13 +120,13 @@ int main(void) {
     struct WorldHandle *world = world_create((struct Vec3){ 0.0, -9.81, 0.0 });
     if (world == NULL) return 1;
 
-    /* A parentless halfspace: infinite ground at y = 0, no body, no island member. */
+    /* ⟦一个无父级的半空间：y = 0 处的无限地面，不属于任何刚体或岛。|A parentless halfspace: infinite ground at y = 0, no body, no island member.⟧ */
     world_insert_collider(world, collider_builder_build(
         collider_builder_create_halfspace((struct Vec3){ 0.0, 1.0, 0.0 })));
 
     for (int i = 0; i < STACKS; ++i) {
         for (int j = 0; j < STACKS; ++j) {
-            double x = 2.0 * i - (STACKS - 1);   /* odd coordinates: -49 .. 49 */
+            double x = 2.0 * i - (STACKS - 1);   /* ⟦奇数坐标：-49 .. 49|odd coordinates: -49 .. 49⟧ */
             double z = 2.0 * j - (STACKS - 1);
             for (int k = 0; k < PER_STACK; ++k)
                 add_cube(world, x, HALF + DROP + 2.0 * HALF * k, z);
@@ -134,7 +134,7 @@ int main(void) {
     }
     if (last_error_code() != ERR_OK) return 2;
 
-    /* enable_sleeping = 1. A 0 pins both thresholds to -1 and wakes every body. */
+    /* ⟦enable_sleeping = 1。为 0 会把两个阈值固定为 -1 并唤醒每个刚体。|enable_sleeping = 1. A 0 pins both thresholds to -1 and wakes every body.⟧ */
     if (world_apply_runtime_settings(world, 4, 1, 0, 0, 0, 1)._0 != 1) return 3;
 
     double timings[7];
@@ -142,15 +142,15 @@ int main(void) {
         world_step(world, 1.0 / 60.0);
         if (last_error_code() != ERR_OK) return 4;
 
-        if (step == 180) {          /* t = 3 s: one impulse wakes one 4-cube island */
+        if (step == 180) {          /* ⟦t = 3 s：一次冲量唤醒一个 4 立方体组成的岛|t = 3 s: one impulse wakes one 4-cube island⟧ */
             if (rigid_body_apply_impulse(world, bodies[(25 * STACKS + 25) * PER_STACK],
                                          (struct Vec3){ 1.2, 0.0, 0.0 }, Bool_TRUE)._0 != 1)
                 return 5;
         }
-        if (step == 420)            /* t = 7 s: the 16 stacks inside 5 m wake and stay awake */
+        if (step == 420)            /* ⟦t = 7 s：5 m 内的 16 个堆叠醒来并保持清醒|t = 7 s: the 16 stacks inside 5 m wake and stay awake⟧ */
             printf("region wake %u\n",
                    world_wake_region(world, (struct Vec3){ 0.0, 1.6, 0.0 }, 5.0));
-        if (step == 540)            /* t = 9 s: an inactive region pins them asleep again */
+        if (step == 540)            /* ⟦t = 9 s：一个非活动区域把它们重新固定为休眠|t = 9 s: an inactive region pins them asleep again⟧ */
             printf("region sleep %u\n",
                    world_set_region_active(world, (struct Vec3){ 0.0, 1.6, 0.0 }, 5.0,
                                            Bool_FALSE));
@@ -168,21 +168,21 @@ int main(void) {
     return 0;
 }"##;
 
-const SL_MAIN_JNI: &str = r##"// SleepScene.java - the same ten seconds through org.polaris2023.mps.MPSNative.
-// On top of the recipes page, these published JNI declarations are used here:
-//   void    rigidBodyBuilderSetCanSleep(long builder, int value)
-//   boolean rigidBodySleep(long world, long body)
-//   boolean rigidBodyWakeUp(long world, long body, int strong)
-//   boolean rigidBodyIsSleeping(long world, long body)
-//   boolean rigidBodyApplyImpulse(long world, long body, double x, double y, double z, int wakeUp)
-//   long    worldInsertCollider(long world, long memory_handle)
-//   long    colliderBuilderCreate(int shape_type, double a, double b, double c)
-//   long    colliderBuilderCreateHalfSpace(double nx, double ny, double nz)
-//   int     worldWakeRegion(long world, double x, double y, double z, double radius)
-//   int     worldSetRegionActive(long world, double x, double y, double z, double radius, boolean active)
-//   boolean worldApplyRuntimeSettings(long world, int it, int sub, int coll, int contact, int ccd, int sleeping)
-//   int     worldGetPipelineTimings(long world, long outValues, int capacity)
-//   int     worldGetRegionBodyCount(long world, double x, double y, double z, double radius)
+const SL_MAIN_JNI: &str = r##"// ⟦SleepScene.java - 通过 org.polaris2023.mps.MPSNative 实现的同样十秒。|SleepScene.java - the same ten seconds through org.polaris2023.mps.MPSNative.⟧
+// ⟦在 recipes 页面之外，这里还使用以下已发布的 JNI 声明：|On top of the recipes page, these published JNI declarations are used here:⟧
+//   ⟦void    rigidBodyBuilderSetCanSleep(long builder, int value)|void    rigidBodyBuilderSetCanSleep(long builder, int value)⟧
+//   ⟦boolean rigidBodySleep(long world, long body)|boolean rigidBodySleep(long world, long body)⟧
+//   ⟦boolean rigidBodyWakeUp(long world, long body, int strong)|boolean rigidBodyWakeUp(long world, long body, int strong)⟧
+//   ⟦boolean rigidBodyIsSleeping(long world, long body)|boolean rigidBodyIsSleeping(long world, long body)⟧
+//   ⟦boolean rigidBodyApplyImpulse(long world, long body, double x, double y, double z, int wakeUp)|boolean rigidBodyApplyImpulse(long world, long body, double x, double y, double z, int wakeUp)⟧
+//   ⟦long    worldInsertCollider(long world, long memory_handle)|long    worldInsertCollider(long world, long memory_handle)⟧
+//   ⟦long    colliderBuilderCreate(int shape_type, double a, double b, double c)|long    colliderBuilderCreate(int shape_type, double a, double b, double c)⟧
+//   ⟦long    colliderBuilderCreateHalfSpace(double nx, double ny, double nz)|long    colliderBuilderCreateHalfSpace(double nx, double ny, double nz)⟧
+//   ⟦int     worldWakeRegion(long world, double x, double y, double z, double radius)|int     worldWakeRegion(long world, double x, double y, double z, double radius)⟧
+//   ⟦int     worldSetRegionActive(long world, double x, double y, double z, double radius, boolean active)|int     worldSetRegionActive(long world, double x, double y, double z, double radius, boolean active)⟧
+//   ⟦boolean worldApplyRuntimeSettings(long world, int it, int sub, int coll, int contact, int ccd, int sleeping)|boolean worldApplyRuntimeSettings(long world, int it, int sub, int coll, int contact, int ccd, int sleeping)⟧
+//   ⟦int     worldGetPipelineTimings(long world, long outValues, int capacity)|int     worldGetPipelineTimings(long world, long outValues, int capacity)⟧
+//   ⟦int     worldGetRegionBodyCount(long world, double x, double y, double z, double radius)|int     worldGetRegionBodyCount(long world, double x, double y, double z, double radius)⟧
 package org.polaris2023.mps;
 
 import java.lang.foreign.Arena;
@@ -192,7 +192,7 @@ import java.lang.foreign.ValueLayout;
 import static org.polaris2023.mps.MPSNative.*;
 
 public final class SleepScene {
-    private static final int DYNAMIC = 0;               // BodyStatus_Dynamic
+    private static final int DYNAMIC = 0;               // ⟦BodyStatus_Dynamic|BodyStatus_Dynamic⟧
     private static final int STACKS = 50;
     private static final int PER_STACK = 4;
     private static final long[] bodies = new long[STACKS * STACKS * PER_STACK];
@@ -201,9 +201,9 @@ public final class SleepScene {
     private static void addCube(long world, double x, double y, double z) {
         long builder = rigidBodyBuilderCreate(DYNAMIC);
         rigidBodyBuilderSetTranslation(builder, x, y, z);
-        rigidBodyBuilderSetCanSleep(builder, 1);        // the default, written out
+        rigidBodyBuilderSetCanSleep(builder, 1);        // ⟦默认值，显式写出|the default, written out⟧
         long body = worldInsertRigidBody(world, rigidBodyBuilderBuild(builder));
-        // 1 = Cuboid; the three doubles are the half extents.
+        // ⟦1 = 长方体；三个 double 是半尺寸。|1 = Cuboid; the three doubles are the half extents.⟧
         worldInsertColliderWithParent(world,
                 colliderBuilderBuild(colliderBuilderCreate(1, 0.4, 0.4, 0.4)), body);
         bodies[bodyCount++] = body;
@@ -260,7 +260,7 @@ public final class SleepScene {
     }
 }"##;
 
-const SL_MAIN_FFM: &str = r##"// SleepSceneFfm.java - the same program through Linker/SymbolLookup; no wrapper layer.
+const SL_MAIN_FFM: &str = r##"// ⟦SleepSceneFfm.java - 通过 Linker/SymbolLookup 实现的同一程序；没有包装层。|SleepSceneFfm.java - the same program through Linker/SymbolLookup; no wrapper layer.⟧
 import java.lang.foreign.Arena;
 import java.lang.foreign.FunctionDescriptor;
 import java.lang.foreign.Linker;
@@ -296,7 +296,7 @@ public final class SleepSceneFfm {
         int[] count = { 0 };
 
         try (Arena arena = Arena.ofConfined()) {
-            // Probe first: mps-ffm answers whether the surface is plain extern "C".
+            // ⟦先探测：mps-ffm 会回答接口是否为普通 extern "C"。|Probe first: mps-ffm answers whether the surface is plain extern "C".⟧
             SymbolLookup probe = SymbolLookup.libraryLookup(Path.of(args[0]), arena);
             MethodHandle supports = down(probe, "abi_supports_ffm", FunctionDescriptor.of(BOOL));
             if (((MemorySegment) supports.invokeExact()).get(ValueLayout.JAVA_BYTE, 0) == 0)
@@ -423,9 +423,9 @@ public final class SleepSceneFfm {
     }
 }"##;
 
-const SL_MAIN_RUST: &str = r##"// sleep_scene.rs - the same ten seconds against the C ABI from Rust.
-// Build: cargo build --release -p mps-jni
-//        rustc sleep_scene.rs --edition 2024 -L target/release -lmps
+const SL_MAIN_RUST: &str = r##"// ⟦sleep_scene.rs - 从 Rust 调用 C ABI 实现的同样十秒。|sleep_scene.rs - the same ten seconds against the C ABI from Rust.⟧
+// ⟦构建：cargo build --release -p mps-jni|Build: cargo build --release -p mps-jni⟧
+//        ⟦rustc sleep_scene.rs --edition 2024 -L target/release -lmps|rustc sleep_scene.rs --edition 2024 -L target/release -lmps⟧
 
 #[derive(Clone, Copy)]
 #[repr(C)]
@@ -435,13 +435,13 @@ struct Vec3 {
     z: f64,
 }
 
-// rigid_body.h: struct Bool is one uint8_t.
+// ⟦rigid_body.h：struct Bool 是一个 uint8_t。|rigid_body.h: struct Bool is one uint8_t.⟧
 #[derive(Clone, Copy)]
 #[repr(C)]
 struct Bool(u8);
 
-// Opaque handles: the ABI never publishes a layout, so empty markers keep the
-// pointers typed.
+// ⟦不透明句柄：ABI 从不公布布局，因此用空标记保持|Opaque handles: the ABI never publishes a layout, so empty markers keep the⟧
+// ⟦指针的类型。|pointers typed.⟧
 #[repr(C)]
 struct WorldHandle {
     _opaque: [u8; 0],
@@ -511,17 +511,17 @@ unsafe extern "C" {
 
 const STACKS: usize = 50;
 const PER_STACK: usize = 4;
-const HALF: f64 = 0.4;                // 0.8 m cube edge
-const DROP: f64 = 0.6;                // gap between the bottom cube and the ground
+const HALF: f64 = 0.4;                // ⟦0.8 m 立方体边长|0.8 m cube edge⟧
+const DROP: f64 = 0.6;                // ⟦底部立方体与地面之间的间隙|gap between the bottom cube and the ground⟧
 
 fn add_cube(world: *mut WorldHandle, bodies: &mut Vec<u64>, x: f64, y: f64, z: f64) {
     unsafe {
-        let builder = rigid_body_builder_create(0);              // BodyStatus_Dynamic
+        let builder = rigid_body_builder_create(0);              // ⟦BodyStatus_Dynamic|BodyStatus_Dynamic⟧
         rigid_body_builder_set_translation(builder, Vec3 { x, y, z });
-        rigid_body_builder_set_can_sleep(builder, Bool(1));      // the default, written out
+        rigid_body_builder_set_can_sleep(builder, Bool(1));      // ⟦默认值，显式写出|the default, written out⟧
         let body = world_insert_rigid_body(world, rigid_body_builder_build(builder));
 
-        // 1 = Cuboid; the three doubles are the half extents.
+        // ⟦1 = 长方体；三个 double 是半尺寸。|1 = Cuboid; the three doubles are the half extents.⟧
         let half_extents = Vec3 { x: HALF, y: HALF, z: HALF };
         world_insert_collider_with_parent(
             world,
@@ -546,7 +546,7 @@ fn main() {
             panic!("world_create");
         }
 
-        // A parentless halfspace: infinite ground at y = 0.
+        // ⟦一个无父级的半空间：y = 0 处的无限地面。|A parentless halfspace: infinite ground at y = 0.⟧
         world_insert_collider(
             world,
             collider_builder_build(collider_builder_create_halfspace(
@@ -557,7 +557,7 @@ fn main() {
         let mut bodies = Vec::with_capacity(STACKS * STACKS * PER_STACK);
         for i in 0..STACKS {
             for j in 0..STACKS {
-                // Odd coordinates: -49 .. 49.
+                // ⟦奇数坐标：-49 .. 49。|Odd coordinates: -49 .. 49.⟧
                 let x = 2.0 * i as f64 - (STACKS - 1) as f64;
                 let z = 2.0 * j as f64 - (STACKS - 1) as f64;
                 for k in 0..PER_STACK {
@@ -569,7 +569,7 @@ fn main() {
             panic!("insert: {}", last_error_code());
         }
 
-        // enable_sleeping = 1; a 0 pins both thresholds to -1 and wakes every body.
+        // ⟦enable_sleeping = 1；为 0 会把两个阈值固定为 -1 并唤醒每个刚体。|enable_sleeping = 1; a 0 pins both thresholds to -1 and wakes every body.⟧
         if world_apply_runtime_settings(world, 4, 1, 0, 0, 0, 1).0 != 1 {
             panic!("settings: {}", last_error_code());
         }
@@ -583,7 +583,7 @@ fn main() {
             }
 
             if step == 180 {
-                // t = 3 s: one impulse wakes one 4-cube island.
+                // ⟦t = 3 s：一次冲量唤醒一个 4 立方体组成的岛。|t = 3 s: one impulse wakes one 4-cube island.⟧
                 let impulse = Vec3 { x: 1.2, y: 0.0, z: 0.0 };
                 let target = bodies[(25 * STACKS + 25) * PER_STACK];
                 if rigid_body_apply_impulse(world, target, impulse, Bool(1)).0 != 1 {
@@ -591,11 +591,11 @@ fn main() {
                 }
             }
             if step == 420 {
-                // t = 7 s: the 16 stacks inside 5 m wake and stay awake.
+                // ⟦t = 7 s：5 m 内的 16 个堆叠醒来并保持清醒。|t = 7 s: the 16 stacks inside 5 m wake and stay awake.⟧
                 println!("region wake {}", world_wake_region(world, center, 5.0));
             }
             if step == 540 {
-                // t = 9 s: an inactive region pins them asleep again.
+                // ⟦t = 9 s：一个非活动区域把它们重新固定为休眠。|t = 9 s: an inactive region pins them asleep again.⟧
                 println!("region sleep {}",
                          world_set_region_active(world, center, 5.0, Bool(0)));
             }
@@ -647,7 +647,7 @@ pub fn SleepTutorial() -> Element {
             p { class: "p-lead", { t!("sl-s1-lead") } }
             p { class: "p-muted", { t!("sl-s1-thresholds") } }
             div { class: "code-block",
-                pre { code { { SL_SWITCH_C } } }
+                pre { code { { crate::code_loc::loc(SL_SWITCH_C) } } }
             }
             p { class: "p-muted", { t!("sl-s1-strong") } }
             p { class: "p-muted", { t!("sl-s1-never") } }
@@ -662,11 +662,11 @@ pub fn SleepTutorial() -> Element {
             p { class: "p-lead", { t!("sl-s2-lead") } }
             p { class: "p-muted", { t!("sl-s2-layout") } }
             div { class: "code-block",
-                pre { code { { SL_COMMAND_C } } }
+                pre { code { { crate::code_loc::loc(SL_COMMAND_C) } } }
             }
             p { class: "p-muted", { t!("sl-s2-drain") } }
             div { class: "code-block",
-                pre { code { { SL_COMMAND_JAVA } } }
+                pre { code { { crate::code_loc::loc(SL_COMMAND_JAVA) } } }
             }
             p { class: "p-note", { t!("sl-s2-java") } }
         }
@@ -686,7 +686,7 @@ pub fn SleepTutorial() -> Element {
             h2 { class: "section-heading", { t!("sl-s4-title") } }
             p { class: "p-lead", { t!("sl-s4-lead") } }
             div { class: "code-block",
-                pre { code { { SL_MEASURE_C } } }
+                pre { code { { crate::code_loc::loc(SL_MEASURE_C) } } }
             }
             p { class: "p-muted", { t!("sl-s4-cost") } }
             p { class: "p-muted", { t!("sl-s4-arithmetic") } }
@@ -719,10 +719,10 @@ pub fn SleepTutorial() -> Element {
             p { class: "p-muted", { t!("sl-s6-jni") } }
             p { class: "p-muted", { t!("sl-s6-ffm") } }
             div { class: "code-lang-group",
-                pre { "data-lang": "c", code { { SL_MAIN_C } } }
-                pre { "data-lang": "jni", code { { SL_MAIN_JNI } } }
-                pre { "data-lang": "ffm", code { { SL_MAIN_FFM } } }
-                pre { "data-lang": "rust", code { { SL_MAIN_RUST } } }
+                pre { "data-lang": "c", code { { crate::code_loc::loc(SL_MAIN_C) } } }
+                pre { "data-lang": "jni", code { { crate::code_loc::loc(SL_MAIN_JNI) } } }
+                pre { "data-lang": "ffm", code { { crate::code_loc::loc(SL_MAIN_FFM) } } }
+                pre { "data-lang": "rust", code { { crate::code_loc::loc(SL_MAIN_RUST) } } }
             }
             p { class: "p-note", { t!("sl-s6-omitted") } }
         }

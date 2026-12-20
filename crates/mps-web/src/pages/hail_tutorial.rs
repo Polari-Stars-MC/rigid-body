@@ -14,28 +14,28 @@ use dioxus_i18n::t;
 // `mps_formula::disasters` (G0 = 9.80665 m/s2, ice 917 kg/m3, air 1.225
 // kg/m3, hail drag coefficient 0.47).
 
-const HD_SCENE: &str = r##"// One row of four fracture-mesh panels under a hail cell
-long world = worldCreate(0, 0, 0);   // zero gravity: the damage ledger is hail only
+const HD_SCENE: &str = r##"// ⟦一个冰雹单元下方的一排四块断裂网格板|One row of four fracture-mesh panels under a hail cell⟧
+long world = worldCreate(0, 0, 0);   // ⟦零重力：损伤账本只统计冰雹|zero gravity: the damage ledger is hail only⟧
 
-// Static ground slab, 40 m x 40 m, top face at y = 0
+// ⟦静态地面板，40 m x 40 m，顶面位于 y = 0|Static ground slab, 40 m x 40 m, top face at y = 0⟧
 long ground = worldInsertCollider(world, colliderBuilderBuild(
         colliderBuilderCreateObb(0, -0.5, 0, 20, 0.5, 20, 0, 0, 0, 1)));
 if (ground < 0) throw new IllegalStateException("ground: " + abiLastErrorCode());
 
-// FractureMaterial: five doubles in the order the JNI entry reads them
+// ⟦FractureMaterial：五个 double，顺序与 JNI 入口读取它们的顺序一致|FractureMaterial: five doubles in the order the JNI entry reads them⟧
 MemorySegment material = arena.allocate(40);
-material.set(ValueLayout.JAVA_DOUBLE, 0, 50e9);        // youngs_modulus (Pa)
-material.set(ValueLayout.JAVA_DOUBLE, 8, 0.25);        // poisson_ratio
-material.set(ValueLayout.JAVA_DOUBLE, 16, 1.2e6);      // fracture_toughness
-material.set(ValueLayout.JAVA_DOUBLE, 24, 120.0);      // surface_energy
-material.set(ValueLayout.JAVA_DOUBLE, 32, 2500.0);     // density (kg/m3)
+material.set(ValueLayout.JAVA_DOUBLE, 0, 50e9);        // ⟦youngs_modulus (Pa)|youngs_modulus (Pa)⟧
+material.set(ValueLayout.JAVA_DOUBLE, 8, 0.25);        // ⟦poisson_ratio|poisson_ratio⟧
+material.set(ValueLayout.JAVA_DOUBLE, 16, 1.2e6);      // ⟦fracture_toughness|fracture_toughness⟧
+material.set(ValueLayout.JAVA_DOUBLE, 24, 120.0);      // ⟦surface_energy|surface_energy⟧
+material.set(ValueLayout.JAVA_DOUBLE, 32, 2500.0);     // ⟦density (kg/m3)|density (kg/m3)⟧
 
 int[] panels = new int[4];
-MemorySegment seeds = arena.allocate(24L * 216);       // 216 Vec3 seeds, body-local
-MemorySegment outId = arena.allocate(4);               // u32 out slot
+MemorySegment seeds = arena.allocate(24L * 216);       // ⟦216 个 Vec3 种子，体局部坐标|216 Vec3 seeds, body-local⟧
+MemorySegment outId = arena.allocate(4);               // ⟦u32 输出槽|u32 out slot⟧
 
 for (int p = 0; p < 4; p++) {
-    // 12 seeds across the 2 m width, 18 along the 3 m depth, on the mid-plane
+    // ⟦沿 2 m 宽度方向 12 个种子，沿 3 m 深度方向 18 个，位于中平面|12 seeds across the 2 m width, 18 along the 3 m depth, on the mid-plane⟧
     for (int s = 0; s < 216; s++) {
         int ix = s % 12, iz = s / 12;
         seeds.set(ValueLayout.JAVA_DOUBLE, 24L * s,      -1.0 + 2.0 * (ix + 0.5) / 12.0);
@@ -44,21 +44,21 @@ for (int p = 0; p < 4; p++) {
     }
 
     long raw = fractureMeshBodyCreateWithVoronoi(world,
-            1 /* Cuboid */, 1.0, 0.04, 1.5, 0,          // half extents: 2 m x 0.08 m x 3 m
-            -4.5 + p * 3.0, 0.04, 0,                    // laid flat, bottom face on the ground
-            -1.0, -0.04, -1.5, 1.0, 0.04, 1.5,          // local bounds of the cut
+            1 /* ⟦Cuboid|Cuboid⟧ */, 1.0, 0.04, 1.5, 0,          // ⟦半尺寸：2 m x 0.08 m x 3 m|half extents: 2 m x 0.08 m x 3 m⟧
+            -4.5 + p * 3.0, 0.04, 0,                    // ⟦平放，底面接触地面|laid flat, bottom face on the ground⟧
+            -1.0, -0.04, -1.5, 1.0, 0.04, 1.5,          // ⟦切割的局部边界|local bounds of the cut⟧
             seeds.address(), 216, material.address(),
-            1 /* connect_fragments */, 0.05 /* edge_shrink */);
-    // This entry answers u32::MAX on failure, so the Java long is 4294967295
+            1 /* ⟦connect_fragments|connect_fragments⟧ */, 0.05 /* ⟦edge_shrink|edge_shrink⟧ */);
+    // ⟦该入口在失败时返回 u32::MAX，因此 Java 的 long 为 4294967295|This entry answers u32::MAX on failure, so the Java long is 4294967295⟧
     if (raw == 0xFFFFFFFFL) throw new IllegalStateException("panel: " + abiLastErrorCode());
-    panels[p] = (int) raw;                              // every other entry takes an int id
+    panels[p] = (int) raw;                              // ⟦其他每个入口都接收 int id|every other entry takes an int id⟧
 
-    // Per-panel ledger: damage per N s, and the damage value that fractures the body
+    // ⟦逐板账本：每 N s 的损伤，以及使该体断裂的损伤值|Per-panel ledger: damage per N s, and the damage value that fractures the body⟧
     if (!fractureMeshBodyEnableImpactDamage(world, panels[p], 1.0e-4, 1.0))
         throw new IllegalStateException("impact damage: " + abiLastErrorCode());
 }
 
-// One hail cell: a 7.5 m disc, 100 expected impacts per m2 per second, 6 cm stones
+// ⟦一个冰雹单元：7.5 m 圆盘，每 m2 每秒预期 100 次撞击，6 cm 冰雹|One hail cell: a 7.5 m disc, 100 expected impacts per m2 per second, 6 cm stones⟧
 if (disasterAddHail(world, 0, 0, 0, 7.5, 100.0, 0.03, outId.address()) != 0)
     throw new IllegalStateException("hail: " + abiLastErrorCode());
 int hail = outId.get(ValueLayout.JAVA_INT, 0);"##;
@@ -67,17 +67,17 @@ const HD_FORMULA: &str = r##"use mps_formula::disasters::{
     hail_impulse, hail_kinetic_energy, hail_mass, hail_terminal_velocity, ICE_DENSITY,
 };
 
-let r = 0.03;                                                   // the cell's hail_radius
-let m = hail_mass(r, ICE_DENSITY);                              // 0.1037 kg
-let vt = hail_terminal_velocity(r, ICE_DENSITY, 1.225, 0.47);   // 35.35 m/s
-let j = hail_impulse(m, vt);                                    // 3.666 N s
-let e = hail_kinetic_energy(m, vt);                             // 64.8 J
+let r = 0.03;                                                   // ⟦该单元的 hail_radius|the cell's hail_radius⟧
+let m = hail_mass(r, ICE_DENSITY);                              // ⟦0.1037 kg|0.1037 kg⟧
+let vt = hail_terminal_velocity(r, ICE_DENSITY, 1.225, 0.47);   // ⟦35.35 m/s|35.35 m/s⟧
+let j = hail_impulse(m, vt);                                    // ⟦3.666 N s|3.666 N s⟧
+let e = hail_kinetic_energy(m, vt);                             // ⟦64.8 J|64.8 J⟧
 
-// The core hail path calls the same three functions per stone: mass from
-// ICE_DENSITY, terminal speed from the caller's air density and 0.47, then
-// mass times speed. The world gravity is not an input to any of them."##;
+// ⟦核心冰雹路径对每颗冰雹调用同样的三个函数：质量来自|The core hail path calls the same three functions per stone: mass from⟧
+// ⟦ICE_DENSITY，终端速度由调用方的空气密度和 0.47 计算，然后|ICE_DENSITY, terminal speed from the caller's air density and 0.47, then⟧
+// ⟦质量乘以速度。世界重力不是其中任何一个的输入。|mass times speed. The world gravity is not an input to any of them.⟧"##;
 
-const HD_READ: &str = r##"// The read-back: one f64 out slot, a boolean status, and a separate state flag
+const HD_READ: &str = r##"// ⟦读回：一个 f64 输出槽、一个布尔状态，以及一个独立的状态标志|The read-back: one f64 out slot, a boolean status, and a separate state flag⟧
 MemorySegment damage = arena.allocate(8);
 
 for (int p = 0; p < panels.length; p++) {
@@ -87,15 +87,15 @@ for (int p = 0; p < panels.length; p++) {
     double d = damage.get(ValueLayout.JAVA_DOUBLE, 0);
     boolean broken = fractureMeshBodyIsFractured(world, panels[p]);
 
-    // The read stays legal after the break: the value then stops at the trigger level
+    // ⟦断裂之后读取仍然合法：此时数值停在触发阈值|The read stays legal after the break: the value then stops at the trigger level⟧
     System.out.printf("panel %d: damage %.4f, ratio %.3f, broken %b%n",
             p, d, d / 1.0, broken);
 }"##;
 
-const HD_STATS: &str = r##"// One row per second: the mean of the four per-panel damage ratios
+const HD_STATS: &str = r##"// ⟦每秒一行：四块板各自损伤比的平均值|One row per second: the mean of the four per-panel damage ratios⟧
 MemorySegment damage = arena.allocate(8);
-MemorySegment outBodies = arena.allocate(4);    // u32: bodies that received wind force
-MemorySegment outImpacts = arena.allocate(4);   // u32: hail impulses in this call
+MemorySegment outBodies = arena.allocate(4);    // ⟦u32：承受风力的体数量|u32: bodies that received wind force⟧
+MemorySegment outImpacts = arena.allocate(4);   // ⟦u32：本次调用中的冰雹冲量数|u32: hail impulses in this call⟧
 
 for (int f = 0; f < 600; f++) {
     if (disasterAdvance(world, 1.0 / 60.0) != 0)
@@ -112,7 +112,7 @@ for (int f = 0; f < 600; f++) {
     for (int p = 0; p < panels.length; p++) {
         if (!fractureMeshBodyGetImpactDamage(world, panels[p], damage.address()))
             throw new IllegalStateException("damage: " + abiLastErrorCode());
-        sum += damage.get(ValueLayout.JAVA_DOUBLE, 0);   // threshold is 1.0, so this is the ratio
+        sum += damage.get(ValueLayout.JAVA_DOUBLE, 0);   // ⟦阈值为 1.0，因此这就是比值|threshold is 1.0, so this is the ratio⟧
         if (fractureMeshBodyIsFractured(world, panels[p])) broken++;
     }
     System.out.printf("t=%4.1f s mean ratio %.3f, broken %d, impacts %d%n",
@@ -120,55 +120,55 @@ for (int f = 0; f < 600; f++) {
             outImpacts.get(ValueLayout.JAVA_INT, 0));
 }"##;
 
-const HD_DEBRIS: &str = r##"// A DEM body with no initial grains: it exists to receive the small pieces
-long debrisId = softGranularCreate(world, 0, 0, 0,   // gravity zero, like the world
-        0.02,            // particle_radius (m)
-        900.0,           // normal_stiffness (N/m)
-        0.6,             // normal_damping (N*s/m)
-        0.65,            // friction
-        0.35);           // tangential_damping, 0..1
+const HD_DEBRIS: &str = r##"// ⟦一个没有初始颗粒的 DEM 体：它存在的目的就是接收小碎片|A DEM body with no initial grains: it exists to receive the small pieces⟧
+long debrisId = softGranularCreate(world, 0, 0, 0,   // ⟦重力为零，与世界相同|gravity zero, like the world⟧
+        0.02,            // ⟦particle_radius (m)|particle_radius (m)⟧
+        900.0,           // ⟦normal_stiffness (N/m)|normal_stiffness (N/m)⟧
+        0.6,             // ⟦normal_damping (N*s/m)|normal_damping (N*s/m)⟧
+        0.65,            // ⟦friction|friction⟧
+        0.35);           // ⟦tangential_damping，0..1|tangential_damping, 0..1⟧
 if (debrisId < 0) throw new IllegalStateException("debris: " + abiLastErrorCode());
 int debris = (int) debrisId;
 
-// Link every panel before any trigger: the route is read when the fracture runs
+// ⟦在任何触发之前链接每块板：断裂运行时才读取该路由|Link every panel before any trigger: the route is read when the fracture runs⟧
 for (int p = 0; p < panels.length; p++)
     if (!fractureMeshBodyLinkGranularDebris(world, panels[p], debris,
-            0.12,        // size_threshold: largest fragment half-extent, metres
-            0.0005,      // grain_mass (kg), caller-chosen
-            0.02))       // grain_radius (m), the same radius as the DEM body
+            0.12,        // ⟦size_threshold：最大碎片半尺寸，单位米|size_threshold: largest fragment half-extent, metres⟧
+            0.0005,      // ⟦grain_mass (kg)，由调用方选择|grain_mass (kg), caller-chosen⟧
+            0.02))       // ⟦grain_radius (m)，与 DEM 体相同的半径|grain_radius (m), the same radius as the DEM body⟧
         throw new IllegalStateException("debris link: " + abiLastErrorCode());
 
-// Unlink with -1 in the granular slot; the remaining arguments are then ignored
-// fractureMeshBodyLinkGranularDebris(world, panels[0], -1, 0.0, 0.0, 0.0);
+// ⟦在颗粒 id 槽中传 -1 即可解除链接；其余参数随后被忽略|Unlink with -1 in the granular slot; the remaining arguments are then ignored⟧
+// ⟦fractureMeshBodyLinkGranularDebris(world, panels[0], -1, 0.0, 0.0, 0.0);|fractureMeshBodyLinkGranularDebris(world, panels[0], -1, 0.0, 0.0, 0.0);⟧
 
-// After the breaks: how many grains the body received
+// ⟦断裂之后：该体接收了多少个颗粒|After the breaks: how many grains the body received⟧
 System.out.printf("grains in the debris body: %d%n",
         softGranularParticleCount(world, debris));"##;
 
-const HD_ALL: &str = r##"// Complete scene: four panels, one hail cell, 600 steps, damage statistics each second.
+const HD_ALL: &str = r##"// ⟦完整场景：四块板、一个冰雹单元、600 步，每秒输出损伤统计。|Complete scene: four panels, one hail cell, 600 steps, damage statistics each second.⟧
 public static void main(String[] args) {
-    System.load(args[0]);                              // libmps.so / mps.dll / libmps.dylib
+    System.load(args[0]);                              // ⟦libmps.so / mps.dll / libmps.dylib|libmps.so / mps.dll / libmps.dylib⟧
 
-    long world = worldCreate(0, 0, 0);                 // zero gravity: hail load is the whole ledger
+    long world = worldCreate(0, 0, 0);                 // ⟦零重力：冰雹载荷就是整个账本|zero gravity: hail load is the whole ledger⟧
 
     try (Arena arena = Arena.ofConfined()) {
-        // 1. Static ground, 40 m x 40 m, top face at y = 0
+        // ⟦1. 静态地面，40 m x 40 m，顶面位于 y = 0|1. Static ground, 40 m x 40 m, top face at y = 0⟧
         long ground = worldInsertCollider(world, colliderBuilderBuild(
                 colliderBuilderCreateObb(0, -0.5, 0, 20, 0.5, 20, 0, 0, 0, 1)));
         if (ground < 0) throw new IllegalStateException("ground: " + abiLastErrorCode());
 
-        // 2. The DEM body that receives the small fragments
+        // ⟦2. 接收小碎片的 DEM 体|2. The DEM body that receives the small fragments⟧
         long debrisId = softGranularCreate(world, 0, 0, 0, 0.02, 900.0, 0.6, 0.65, 0.35);
         if (debrisId < 0) throw new IllegalStateException("debris: " + abiLastErrorCode());
         int debris = (int) debrisId;
 
-        // 3. Four 2 m x 0.08 m x 3 m panels, each cut into 216 Voronoi cells
+        // ⟦3. 四块 2 m x 0.08 m x 3 m 的板，每块切成 216 个 Voronoi 单元|3. Four 2 m x 0.08 m x 3 m panels, each cut into 216 Voronoi cells⟧
         MemorySegment material = arena.allocate(40);
-        material.set(ValueLayout.JAVA_DOUBLE, 0, 50e9);        // youngs_modulus (Pa)
-        material.set(ValueLayout.JAVA_DOUBLE, 8, 0.25);        // poisson_ratio
-        material.set(ValueLayout.JAVA_DOUBLE, 16, 1.2e6);      // fracture_toughness
-        material.set(ValueLayout.JAVA_DOUBLE, 24, 120.0);      // surface_energy
-        material.set(ValueLayout.JAVA_DOUBLE, 32, 2500.0);     // density (kg/m3)
+        material.set(ValueLayout.JAVA_DOUBLE, 0, 50e9);        // ⟦youngs_modulus (Pa)|youngs_modulus (Pa)⟧
+        material.set(ValueLayout.JAVA_DOUBLE, 8, 0.25);        // ⟦poisson_ratio|poisson_ratio⟧
+        material.set(ValueLayout.JAVA_DOUBLE, 16, 1.2e6);      // ⟦fracture_toughness|fracture_toughness⟧
+        material.set(ValueLayout.JAVA_DOUBLE, 24, 120.0);      // ⟦surface_energy|surface_energy⟧
+        material.set(ValueLayout.JAVA_DOUBLE, 32, 2500.0);     // ⟦density (kg/m3)|density (kg/m3)⟧
 
         int[] panels = new int[4];
         MemorySegment seeds = arena.allocate(24L * 216);
@@ -180,7 +180,7 @@ public static void main(String[] args) {
                 seeds.set(ValueLayout.JAVA_DOUBLE, 24L * s + 16, -1.5 + 3.0 * (iz + 0.5) / 18.0);
             }
             long raw = fractureMeshBodyCreateWithVoronoi(world,
-                    1 /* Cuboid */, 1.0, 0.04, 1.5, 0,
+                    1 /* ⟦Cuboid|Cuboid⟧ */, 1.0, 0.04, 1.5, 0,
                     -4.5 + p * 3.0, 0.04, 0,
                     -1.0, -0.04, -1.5, 1.0, 0.04, 1.5,
                     seeds.address(), 216, material.address(), 1, 0.05);
@@ -188,20 +188,20 @@ public static void main(String[] args) {
                 throw new IllegalStateException("panel: " + abiLastErrorCode());
             panels[p] = (int) raw;
 
-            // The ledger is installed before the first step; there is no disable entry
+            // ⟦账本在第一步之前安装；没有禁用入口|The ledger is installed before the first step; there is no disable entry⟧
             if (!fractureMeshBodyEnableImpactDamage(world, panels[p], 1.0e-4, 1.0))
                 throw new IllegalStateException("impact damage: " + abiLastErrorCode());
             if (!fractureMeshBodyLinkGranularDebris(world, panels[p], debris, 0.12, 0.0005, 0.02))
                 throw new IllegalStateException("debris link: " + abiLastErrorCode());
         }
 
-        // 4. One hail cell over the row: 7.5 m disc, 100 impacts per m2 per second, 6 cm stones
+        // ⟦4. 横跨这一排的一个冰雹单元：7.5 m 圆盘，每 m2 每秒 100 次撞击，|4. One hail cell over the row: 7.5 m disc, 100 impacts per m2 per second, 6 cm stones⟧
         MemorySegment outId = arena.allocate(4);
         if (disasterAddHail(world, 0, 0, 0, 7.5, 100.0, 0.03, outId.address()) != 0)
             throw new IllegalStateException("hail: " + abiLastErrorCode());
         int hail = outId.get(ValueLayout.JAVA_INT, 0);
 
-        // 5. 600 frames of 1/60 s; a statistics line every second
+        // ⟦5. 600 帧，每帧 1/60 s；每秒输出一行统计|5. 600 frames of 1/60 s; a statistics line every second⟧
         MemorySegment damage = arena.allocate(8);
         MemorySegment outBodies = arena.allocate(4);
         MemorySegment outImpacts = arena.allocate(4);
@@ -231,7 +231,7 @@ public static void main(String[] args) {
                     softGranularParticleCount(world, debris));
         }
 
-        // Tear down: the source first, the world last
+        // ⟦拆除：先移除源，最后销毁世界|Tear down: the source first, the world last⟧
         if (disasterRemove(world, hail) != 0)
             throw new IllegalStateException("remove: " + abiLastErrorCode());
     } finally {
@@ -239,8 +239,8 @@ public static void main(String[] args) {
     }
 }"##;
 
-const HD_ALL_C: &str = r##"/* hail.c -- four fracture panels under one hail cell, 600 frames.
-   Build: cc hail.c -I crates/mps-core/include -L target/release -lmps -lm */
+const HD_ALL_C: &str = r##"/* ⟦hail.c -- 一个冰雹单元下方的四块断裂板，600 帧。|hail.c -- four fracture panels under one hail cell, 600 frames.⟧
+   ⟦构建：cc hail.c -I crates/mps-core/include -L target/release -lmps -lm|Build: cc hail.c -I crates/mps-core/include -L target/release -lmps -lm⟧ */
 #include <stdint.h>
 #include <stdio.h>
 
@@ -256,19 +256,19 @@ int main(void) {
 
     if (world == NULL) goto fail;
 
-    /* 1. Static ground, 40 m x 40 m, top face at y = 0. */
+    /* ⟦1. 静态地面，40 m x 40 m，顶面位于 y = 0。|1. Static ground, 40 m x 40 m, top face at y = 0.⟧ */
     if (world_insert_collider(world, collider_builder_build(
             collider_builder_create_obb(
                 (struct Obb){ { 0.0, -0.5, 0.0 }, { 20.0, 0.5, 20.0 },
                               { 0.0, 0.0, 0.0, 1.0 } }))) == 0)
         goto fail;
 
-    /* 2. The DEM body that receives the small fragments. */
+    /* ⟦2. 接收小碎片的 DEM 体。|2. The DEM body that receives the small fragments.⟧ */
     debris = granular_create(world, (struct Vec3){ 0.0, 0.0, 0.0 },
                              0.02, 900.0, 0.6, 0.65, 0.35);
     if (debris == UINT32_MAX) goto fail;
 
-    /* 3. Four 2 m x 0.08 m x 3 m panels, each cut into 216 Voronoi cells. */
+    /* ⟦3. 四块 2 m x 0.08 m x 3 m 的板，每块切成 216 个 Voronoi 单元。|3. Four 2 m x 0.08 m x 3 m panels, each cut into 216 Voronoi cells.⟧ */
     struct FractureMaterial material = { 50e9, 0.25, 1.2e6, 120.0, 2500.0 };
 
     struct Vec3 seeds[216];
@@ -279,7 +279,7 @@ int main(void) {
         seeds[s].z = -1.5 + 3.0 * (iz + 0.5) / 18.0;
     }
 
-    struct ShapeDesc shape = { 1 /* ShapeType_Cuboid */, 1.0, 0.04, 1.5, 0.0 };
+    struct ShapeDesc shape = { 1 /* ⟦ShapeType_Cuboid|ShapeType_Cuboid⟧ */, 1.0, 0.04, 1.5, 0.0 };
     for (int p = 0; p < 4; p++) {
         panels[p] = fracture_mesh_body_create_with_voronoi(
             world, shape, (struct Vec3){ -4.5 + p * 3.0, 0.04, 0.0 },
@@ -287,7 +287,7 @@ int main(void) {
             seeds, 216, material, Bool_TRUE, 0.05);
         if (panels[p] == UINT32_MAX) goto fail;
 
-        /* The ledger is installed before the first step; there is no disable entry. */
+        /* ⟦账本在第一步之前安装；没有禁用入口。|The ledger is installed before the first step; there is no disable entry.⟧ */
         if (!fracture_mesh_body_enable_impact_damage(world, panels[p], 1.0e-4, 1.0)._0)
             goto fail;
         if (!fracture_mesh_body_link_granular_debris(world, panels[p], debris,
@@ -295,13 +295,13 @@ int main(void) {
             goto fail;
     }
 
-    /* 4. One hail cell over the row: 7.5 m disc, 100 impacts per m2 per second,
-          6 cm stones. */
+    /* ⟦4. 横跨这一排的一个冰雹单元：7.5 m 圆盘，每 m2 每秒 100 次撞击，|4. One hail cell over the row: 7.5 m disc, 100 impacts per m2 per second,⟧
+          ⟦6 cm 冰雹。|6 cm stones.⟧ */
     if (disaster_add_hail(world, (struct Vec3){ 0.0, 0.0, 0.0 },
                           7.5, 100.0, 0.03, &hail) != ERR_OK)
         goto fail;
 
-    /* 5. 600 frames of 1/60 s; a statistics line every second. */
+    /* ⟦5. 600 帧，每帧 1/60 s；每秒输出一行统计。|5. 600 frames of 1/60 s; a statistics line every second.⟧ */
     for (int f = 0; f < 600; f++) {
         if (disaster_advance(world, DT) != ERR_OK) goto fail;
         if (disaster_apply_forces(world, 1.225, 1.0, 6.0, DT, Bool_TRUE,
@@ -324,7 +324,7 @@ int main(void) {
                granular_particle_count(world, debris));
     }
 
-    /* Tear down: the source first, the world last. */
+    /* ⟦拆除：先移除源，最后销毁世界。|Tear down: the source first, the world last.⟧ */
     if (disaster_remove(world, hail) != ERR_OK) goto fail;
 
     world_destroy(world);
@@ -345,7 +345,7 @@ import java.nio.file.Path;
 
 import static java.lang.foreign.ValueLayout.*;
 
-/** The complete hail scene with no binding layer. */
+/** ⟦没有绑定层的完整冰雹场景。|The complete hail scene with no binding layer.⟧ */
 public final class HailFfm {
     private static final Linker LINKER = Linker.nativeLinker();
 
@@ -356,12 +356,12 @@ public final class HailFfm {
             JAVA_DOUBLE.withName("k"), JAVA_DOUBLE.withName("w"));
     private static final MemoryLayout OBB = MemoryLayout.structLayout(
             VEC3.withName("center"), VEC3.withName("half_extents"), QUAT.withName("rotation"));
-    // struct ShapeDesc: u32 shape_type, four f64 after the 4-byte pad = 40 bytes.
+    // ⟦struct ShapeDesc：u32 shape_type，4 字节填充后是四个 f64，共 40 字节。|struct ShapeDesc: u32 shape_type, four f64 after the 4-byte pad = 40 bytes.⟧
     private static final MemoryLayout SHAPE = MemoryLayout.structLayout(
             JAVA_INT.withName("shape_type"), MemoryLayout.paddingLayout(4),
             JAVA_DOUBLE.withName("a"), JAVA_DOUBLE.withName("b"),
             JAVA_DOUBLE.withName("c"), JAVA_DOUBLE.withName("d"));
-    // struct FractureMaterial: five f64, 40 bytes.
+    // ⟦struct FractureMaterial：五个 f64，40 字节。|struct FractureMaterial: five f64, 40 bytes.⟧
     private static final MemoryLayout MATERIAL = MemoryLayout.structLayout(
             JAVA_DOUBLE.withName("youngs_modulus"), JAVA_DOUBLE.withName("poisson_ratio"),
             JAVA_DOUBLE.withName("fracture_toughness"), JAVA_DOUBLE.withName("surface_energy"),
@@ -429,7 +429,7 @@ public final class HailFfm {
             MemorySegment world = (MemorySegment) worldCreate.invokeExact(vec(arena, 0.0, 0.0, 0.0));
             if (world.address() == 0) throw new IllegalStateException("world_create");
             try {
-                // 1. Static ground, 40 m x 40 m, top face at y = 0.
+                // ⟦1. 静态地面，40 m x 40 m，顶面位于 y = 0。|1. Static ground, 40 m x 40 m, top face at y = 0.⟧
                 MemorySegment groundObb = arena.allocate(OBB);
                 groundObb.set(JAVA_DOUBLE, 0, 0.0);
                 groundObb.set(JAVA_DOUBLE, 8, -0.5);
@@ -446,22 +446,22 @@ public final class HailFfm {
                                 (MemorySegment) obbBuilder.invokeExact(groundObb)));
                 if (ground == 0L) throw new IllegalStateException("ground");
 
-                // 2. The DEM body that receives the small fragments.
+                // ⟦2. 接收小碎片的 DEM 体。|2. The DEM body that receives the small fragments.⟧
                 int debris = (int) granularCreate.invokeExact(world, vec(arena, 0.0, 0.0, 0.0),
                         0.02, 900.0, 0.6, 0.65, 0.35);
                 if (debris == -1) throw new IllegalStateException("debris");
 
-                // 3. Four 2 m x 0.08 m x 3 m panels, each cut into 216 Voronoi cells.
+                // ⟦3. 四块 2 m x 0.08 m x 3 m 的板，每块切成 216 个 Voronoi 单元。|3. Four 2 m x 0.08 m x 3 m panels, each cut into 216 Voronoi cells.⟧
                 MemorySegment material = arena.allocate(MATERIAL);
-                material.set(JAVA_DOUBLE, 0, 50e9);        // youngs_modulus (Pa)
-                material.set(JAVA_DOUBLE, 8, 0.25);        // poisson_ratio
-                material.set(JAVA_DOUBLE, 16, 1.2e6);      // fracture_toughness
-                material.set(JAVA_DOUBLE, 24, 120.0);      // surface_energy
-                material.set(JAVA_DOUBLE, 32, 2500.0);     // density (kg/m3)
+                material.set(JAVA_DOUBLE, 0, 50e9);        // ⟦youngs_modulus (Pa)|youngs_modulus (Pa)⟧
+                material.set(JAVA_DOUBLE, 8, 0.25);        // ⟦poisson_ratio|poisson_ratio⟧
+                material.set(JAVA_DOUBLE, 16, 1.2e6);      // ⟦fracture_toughness|fracture_toughness⟧
+                material.set(JAVA_DOUBLE, 24, 120.0);      // ⟦surface_energy|surface_energy⟧
+                material.set(JAVA_DOUBLE, 32, 2500.0);     // ⟦density (kg/m3)|density (kg/m3)⟧
 
                 MemorySegment shape = arena.allocate(SHAPE);
-                shape.set(JAVA_INT, 0, 1);                 // ShapeType_Cuboid
-                shape.set(JAVA_DOUBLE, 8, 1.0);            // half extents, 2 m x 0.08 m x 3 m
+                shape.set(JAVA_INT, 0, 1);                 // ⟦ShapeType_Cuboid|ShapeType_Cuboid⟧
+                shape.set(JAVA_DOUBLE, 8, 1.0);            // ⟦半尺寸，2 m x 0.08 m x 3 m|half extents, 2 m x 0.08 m x 3 m⟧
                 shape.set(JAVA_DOUBLE, 16, 0.04);
                 shape.set(JAVA_DOUBLE, 24, 1.5);
 
@@ -482,21 +482,21 @@ public final class HailFfm {
                     if (raw == -1) throw new IllegalStateException("panel " + p);
                     panels[p] = raw;
 
-                    // The ledger is installed before the first step; there is no disable entry.
+                    // ⟦账本在第一步之前安装；没有禁用入口。|The ledger is installed before the first step; there is no disable entry.⟧
                     if ((byte) enableDamage.invokeExact(world, panels[p], 1.0e-4, 1.0) == 0)
                         throw new IllegalStateException("impact damage " + p);
                     if ((byte) linkDebris.invokeExact(world, panels[p], debris, 0.12, 0.0005, 0.02) == 0)
                         throw new IllegalStateException("debris link " + p);
                 }
 
-                // 4. One hail cell over the row: 7.5 m disc, 100 impacts per m2 per second.
+                // ⟦4. 横跨这一排的一个冰雹单元：7.5 m 圆盘，每 m2 每秒 100 次撞击。|4. One hail cell over the row: 7.5 m disc, 100 impacts per m2 per second.⟧
                 MemorySegment outId = arena.allocate(4);
                 if ((byte) addHail.invokeExact(world, vec(arena, 0.0, 0.0, 0.0),
                         7.5, 100.0, 0.03, outId) != 0)
                     throw new IllegalStateException("hail");
                 int hail = outId.get(JAVA_INT, 0);
 
-                // 5. 600 frames of 1/60 s; a statistics line every second.
+                // ⟦5. 600 帧，每帧 1/60 s；每秒输出一行统计。|5. 600 frames of 1/60 s; a statistics line every second.⟧
                 MemorySegment damage = arena.allocate(8);
                 MemorySegment outBodies = arena.allocate(4);
                 MemorySegment outImpacts = arena.allocate(4);
@@ -516,7 +516,7 @@ public final class HailFfm {
                     for (int p = 0; p < 4; p++) {
                         if ((byte) getDamage.invokeExact(world, panels[p], damage) == 0)
                             throw new IllegalStateException("damage " + p);
-                        sum += damage.get(JAVA_DOUBLE, 0);   // threshold 1.0: the ratio
+                        sum += damage.get(JAVA_DOUBLE, 0);   // ⟦阈值为 1.0：该比值|threshold 1.0: the ratio⟧
                         if ((byte) isFractured.invokeExact(world, panels[p]) != 0) broken++;
                     }
                     System.out.printf(
@@ -526,7 +526,7 @@ public final class HailFfm {
                             (int) particleCount.invokeExact(world, debris));
                 }
 
-                // Tear down: the source first, the world last.
+                // ⟦拆除：先移除源，最后销毁世界。|Tear down: the source first, the world last.⟧
                 if ((byte) remove.invokeExact(world, hail) != 0)
                     throw new IllegalStateException("remove " + (int) lastError.invokeExact());
             } finally {
@@ -536,37 +536,37 @@ public final class HailFfm {
     }
 }"##;
 
-const HD_ALL_RUST: &str = r##"// hail.rs -- the same scene on the public C ABI: `#[repr(C)]` mirrors of the
-// header's value types and `unsafe extern "C"` declarations of its exports.
+const HD_ALL_RUST: &str = r##"// ⟦hail.rs -- 公共 C ABI 上的同一场景：`#[repr(C)]` 镜像|hail.rs -- the same scene on the public C ABI: `#[repr(C)]` mirrors of the⟧
+// ⟦头文件的值类型，以及其导出的 `unsafe extern "C"` 声明。|header's value types and `unsafe extern "C"` declarations of its exports.⟧
 use std::ffi::{c_char, c_void, CStr};
 
 const DT: f64 = 1.0 / 60.0;
 
-/// struct Vec3 { double x, y, z; }
+/// ⟦struct Vec3 { double x, y, z; }|struct Vec3 { double x, y, z; }⟧
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct Vec3 { x: f64, y: f64, z: f64 }
 
-/// struct Quat { double i, j, k, w; }
+/// ⟦struct Quat { double i, j, k, w; }|struct Quat { double i, j, k, w; }⟧
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct Quat { i: f64, j: f64, k: f64, w: f64 }
 
-/// struct Obb { Vec3 center; Vec3 half_extents; Quat rotation; }
+/// ⟦struct Obb { Vec3 center; Vec3 half_extents; Quat rotation; }|struct Obb { Vec3 center; Vec3 half_extents; Quat rotation; }⟧
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct Obb { center: Vec3, half_extents: Vec3, rotation: Quat }
 
-/// struct Bool { uint8_t _0; } -- one byte, passed and returned by value.
+/// ⟦struct Bool { uint8_t _0; } —— 一个字节，按值传入和返回。|struct Bool { uint8_t _0; } -- one byte, passed and returned by value.⟧
 #[repr(C)]
 struct Bool { _0: u8 }
 
-/// struct ShapeDesc { uint32_t shape_type; double a, b, c, d; }
+/// ⟦struct ShapeDesc { uint32_t shape_type; double a, b, c, d; }|struct ShapeDesc { uint32_t shape_type; double a, b, c, d; }⟧
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct ShapeDesc { shape_type: u32, a: f64, b: f64, c: f64, d: f64 }
 
-/// struct FractureMaterial { double youngs_modulus, poisson_ratio, ...; }
+/// ⟦struct FractureMaterial { double youngs_modulus, poisson_ratio, ...; }|struct FractureMaterial { double youngs_modulus, poisson_ratio, ...; }⟧
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct FractureMaterial {
@@ -657,7 +657,7 @@ unsafe extern "C" {
     fn last_error_message() -> *const c_char;
 }
 
-/// The C ABI reports failure through the thread-local error slot, never a panic.
+/// ⟦C ABI 通过线程局部错误槽报告失败，绝不 panic。|The C ABI reports failure through the thread-local error slot, never a panic.⟧
 fn fail(context: &str) -> ! {
     let code = unsafe { last_error_code() };
     let message = unsafe { CStr::from_ptr(last_error_message()) };
@@ -666,13 +666,13 @@ fn fail(context: &str) -> ! {
 
 fn main() {
     unsafe {
-        // Zero gravity: the hail load is the whole ledger.
+        // ⟦零重力：冰雹载荷就是整个账本。|Zero gravity: the hail load is the whole ledger.⟧
         let world = world_create(Vec3 { x: 0.0, y: 0.0, z: 0.0 });
         if world.is_null() {
             fail("world_create");
         }
 
-        // 1. Static ground, 40 m x 40 m, top face at y = 0.
+        // ⟦1. 静态地面，40 m x 40 m，顶面位于 y = 0。|1. Static ground, 40 m x 40 m, top face at y = 0.⟧
         let slab = Obb {
             center: Vec3 { x: 0.0, y: -0.5, z: 0.0 },
             half_extents: Vec3 { x: 20.0, y: 0.5, z: 20.0 },
@@ -686,7 +686,7 @@ fn main() {
             fail("ground");
         }
 
-        // 2. The DEM body that receives the small fragments.
+        // ⟦2. 接收小碎片的 DEM 体。|2. The DEM body that receives the small fragments.⟧
         let debris = granular_create(
             world,
             Vec3 { x: 0.0, y: 0.0, z: 0.0 },
@@ -700,7 +700,7 @@ fn main() {
             fail("debris");
         }
 
-        // 3. Four 2 m x 0.08 m x 3 m panels, each cut into 216 Voronoi cells.
+        // ⟦3. 四块 2 m x 0.08 m x 3 m 的板，每块切成 216 个 Voronoi 单元。|3. Four 2 m x 0.08 m x 3 m panels, each cut into 216 Voronoi cells.⟧
         let material = FractureMaterial {
             youngs_modulus: 50e9,
             poisson_ratio: 0.25,
@@ -717,7 +717,7 @@ fn main() {
             seed.z = -1.5 + 3.0 * (iz as f64 + 0.5) / 18.0;
         }
 
-        let shape = ShapeDesc { shape_type: 1 /* Cuboid */, a: 1.0, b: 0.04, c: 1.5, d: 0.0 };
+        let shape = ShapeDesc { shape_type: 1 /* ⟦Cuboid|Cuboid⟧ */, a: 1.0, b: 0.04, c: 1.5, d: 0.0 };
         let mut panels = [0u32; 4];
         for p in 0..4 {
             panels[p] = fracture_mesh_body_create_with_voronoi(
@@ -729,14 +729,14 @@ fn main() {
                 seeds.as_ptr(),
                 216,
                 material,
-                BOOL_TRUE, // connect_fragments
-                0.05,      // edge_shrink
+                BOOL_TRUE, // ⟦connect_fragments|connect_fragments⟧
+                0.05,      // ⟦edge_shrink|edge_shrink⟧
             );
             if panels[p] == u32::MAX {
                 fail("panel");
             }
 
-            // The ledger is installed before the first step; there is no disable entry.
+            // ⟦账本在第一步之前安装；没有禁用入口。|The ledger is installed before the first step; there is no disable entry.⟧
             if fracture_mesh_body_enable_impact_damage(world, panels[p], 1.0e-4, 1.0)._0 == 0 {
                 fail("impact damage");
             }
@@ -748,8 +748,8 @@ fn main() {
             }
         }
 
-        // 4. One hail cell over the row: 7.5 m disc, 100 impacts per m2 per
-        //    second, 6 cm stones.
+        // ⟦4. 横跨这一排的一个冰雹单元：7.5 m 圆盘，每 m2 每秒 100 次撞击，|4. One hail cell over the row: 7.5 m disc, 100 impacts per m2 per⟧
+        //    ⟦6 cm 冰雹。|second, 6 cm stones.⟧
         let mut hail = 0u32;
         if disaster_add_hail(
             world,
@@ -763,7 +763,7 @@ fn main() {
             fail("hail");
         }
 
-        // 5. 600 frames of 1/60 s; a statistics line every second.
+        // ⟦5. 600 帧，每帧 1/60 s；每秒输出一行统计。|5. 600 frames of 1/60 s; a statistics line every second.⟧
         let mut out_bodies = 0u32;
         let mut out_impacts = 0u32;
         let mut damage = 0.0f64;
@@ -797,7 +797,7 @@ fn main() {
                 if fracture_mesh_body_get_impact_damage(world, panels[p], &mut damage)._0 == 0 {
                     fail("damage");
                 }
-                sum += damage; // threshold 1.0: the ratio
+                sum += damage; // ⟦阈值为 1.0：该比值|threshold 1.0: the ratio⟧
                 if fracture_mesh_body_is_fractured(world, panels[p])._0 != 0 {
                     broken += 1;
                 }
@@ -811,7 +811,7 @@ fn main() {
             );
         }
 
-        // Tear down: the source first, the world last.
+        // ⟦拆除：先移除源，最后销毁世界。|Tear down: the source first, the world last.⟧
         if disaster_remove(world, hail) != 0 {
             fail("remove");
         }
@@ -852,7 +852,7 @@ pub fn HailTutorial() -> Element {
             p { class: "p-muted", { t!("hd-s1-p2") } }
             p { class: "p-muted", { t!("hd-s1-p3") } }
             div { class: "code-block",
-                pre { code { { HD_SCENE } } }
+                pre { code { { crate::code_loc::loc(HD_SCENE) } } }
             }
         }
 
@@ -904,7 +904,7 @@ pub fn HailTutorial() -> Element {
             }
             p { class: "p-muted", { t!("hd-s2-p2") } }
             div { class: "code-block",
-                pre { code { { HD_FORMULA } } }
+                pre { code { { crate::code_loc::loc(HD_FORMULA) } } }
             }
             p { class: "p-muted", { t!("hd-s2-p3") } }
         }
@@ -917,7 +917,7 @@ pub fn HailTutorial() -> Element {
             p { class: "p-muted", { t!("hd-s3-p3") } }
             p { class: "p-muted", { t!("hd-s3-p4") } }
             div { class: "code-block",
-                pre { code { { HD_READ } } }
+                pre { code { { crate::code_loc::loc(HD_READ) } } }
             }
         }
 
@@ -928,7 +928,7 @@ pub fn HailTutorial() -> Element {
             p { class: "p-muted", { t!("hd-s4-p2") } }
             p { class: "p-muted", { t!("hd-s4-p3") } }
             div { class: "code-block",
-                pre { code { { HD_STATS } } }
+                pre { code { { crate::code_loc::loc(HD_STATS) } } }
             }
         }
 
@@ -939,7 +939,7 @@ pub fn HailTutorial() -> Element {
             p { class: "p-muted", { t!("hd-s5-p2") } }
             p { class: "p-muted", { t!("hd-s5-p3") } }
             div { class: "code-block",
-                pre { code { { HD_DEBRIS } } }
+                pre { code { { crate::code_loc::loc(HD_DEBRIS) } } }
             }
         }
 
@@ -951,10 +951,10 @@ pub fn HailTutorial() -> Element {
             div { class: "code-lang-group",
                 // Four frames: the C ABI is the reference, the JNI and FFM hosts
                 // reach the same exports, and the Rust host links them directly.
-                pre { "data-lang": "c", code { { HD_ALL_C } } }
-                pre { "data-lang": "jni", code { { HD_ALL } } }
-                pre { "data-lang": "ffm", code { { HD_ALL_FFM } } }
-                pre { "data-lang": "rust", code { { HD_ALL_RUST } } }
+                pre { "data-lang": "c", code { { crate::code_loc::loc(HD_ALL_C) } } }
+                pre { "data-lang": "jni", code { { crate::code_loc::loc(HD_ALL) } } }
+                pre { "data-lang": "ffm", code { { crate::code_loc::loc(HD_ALL_FFM) } } }
+                pre { "data-lang": "rust", code { { crate::code_loc::loc(HD_ALL_RUST) } } }
             }
         }
 

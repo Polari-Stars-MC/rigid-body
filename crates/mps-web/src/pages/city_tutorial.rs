@@ -7,40 +7,40 @@ use dioxus_i18n::t;
 // every number quoted in the prose was checked against the header or the model
 // it comes from.
 
-const CT_BLOCK: &str = r##"// Ground, pile and six fracture meshes: the block the storms hit
+const CT_BLOCK: &str = r##"// ⟦地面、颗粒堆和六个断裂网格：风暴袭击的街区|Ground, pile and six fracture meshes: the block the storms hit⟧
 long world = worldCreate(0, -9.81, 0);
 
-// The ground: one fixed slab so the block and the debris have something to land on
-long ground = worldInsertRigidBody(world, rigidBodyBuilderBuild(rigidBodyBuilderCreate(1))); // BodyStatus_Fixed
+// ⟦地面：一块固定平板，让街区与碎片有落脚之处|The ground: one fixed slab so the block and the debris have something to land on⟧
+long ground = worldInsertRigidBody(world, rigidBodyBuilderBuild(rigidBodyBuilderCreate(1))); // ⟦BodyStatus_Fixed|BodyStatus_Fixed⟧
 worldInsertColliderWithParent(world,
         colliderBuilderBuild(colliderBuilderCreateObb(0, -0.5, 0, 200, 0.5, 200, 0, 0, 0, 1)),
         ground);
 
-// The pile: one DEM body, a grain radius plus the four contact parameters
+// ⟦颗粒堆：一个 DEM 体，一个颗粒半径加四个接触参数|The pile: one DEM body, a grain radius plus the four contact parameters⟧
 long pileId = softGranularCreate(world, 0, -9.81, 0,
-        0.6,     // particle_radius (m): validated here and not stored
-        2.0e5,   // normal_stiffness (N/m)
-        40.0,    // normal_damping (N s/m)
-        0.6,     // friction
-        0.2);    // tangential_damping, 0..1
+        0.6,     // ⟦particle_radius (m)：在此校验，不存储|particle_radius (m): validated here and not stored⟧
+        2.0e5,   // ⟦normal_stiffness (N/m)|normal_stiffness (N/m)⟧
+        40.0,    // ⟦normal_damping (N s/m)|normal_damping (N s/m)⟧
+        0.6,     // ⟦friction|friction⟧
+        0.2);    // ⟦tangential_damping, 0..1|tangential_damping, 0..1⟧
 if (pileId < 0) throw new IllegalStateException("pile: " + abiLastErrorCode());
 int pile = (int) pileId;
 
-// One material for every building: FractureMaterial is five f64 slots
+// ⟦所有建筑共用一种材料：FractureMaterial 包含五个 f64 槽位|One material for every building: FractureMaterial is five f64 slots⟧
 MemorySegment material = arena.allocate(40);
-material.set(ValueLayout.JAVA_DOUBLE, 0, 30e9);      // youngs_modulus (Pa)
-material.set(ValueLayout.JAVA_DOUBLE, 8, 0.2);       // poisson_ratio
-material.set(ValueLayout.JAVA_DOUBLE, 16, 1.0e6);    // fracture_toughness
-material.set(ValueLayout.JAVA_DOUBLE, 24, 100.0);    // surface_energy
-material.set(ValueLayout.JAVA_DOUBLE, 32, 400.0);    // density (kg/m3)
+material.set(ValueLayout.JAVA_DOUBLE, 0, 30e9);      // ⟦youngs_modulus (Pa)|youngs_modulus (Pa)⟧
+material.set(ValueLayout.JAVA_DOUBLE, 8, 0.2);       // ⟦poisson_ratio|poisson_ratio⟧
+material.set(ValueLayout.JAVA_DOUBLE, 16, 1.0e6);    // ⟦fracture_toughness|fracture_toughness⟧
+material.set(ValueLayout.JAVA_DOUBLE, 24, 100.0);    // ⟦surface_energy|surface_energy⟧
+material.set(ValueLayout.JAVA_DOUBLE, 32, 400.0);    // ⟦density (kg/m3)|density (kg/m3)⟧
 
 int[] buildings = new int[6];
-MemorySegment seeds = arena.allocate(24L * 24);      // 24 Vec3 seeds, reused per building
+MemorySegment seeds = arena.allocate(24L * 24);      // ⟦24 个 Vec3 种子，每栋建筑复用|24 Vec3 seeds, reused per building⟧
 for (int b = 0; b < 6; b++) {
-    double bx = -12.0 + (b % 3) * 12.0;              // three columns
-    double bz = -6.0 + (b / 3) * 12.0;               // two rows
+    double bx = -12.0 + (b % 3) * 12.0;              // ⟦三列|three columns⟧
+    double bz = -6.0 + (b / 3) * 12.0;               // ⟦两行|two rows⟧
 
-    // 24 seeds on a 2 x 4 x 3 lattice inside the local box of a 4 x 8 x 4 m block
+    // ⟦24 个种子，位于 4 x 8 x 4 m 块体局部盒内的 2 x 4 x 3 晶格上|24 seeds on a 2 x 4 x 3 lattice inside the local box of a 4 x 8 x 4 m block⟧
     int s = 0;
     for (int ix = 0; ix < 2; ix++)
         for (int iy = 0; iy < 4; iy++)
@@ -52,77 +52,77 @@ for (int b = 0; b < 6; b++) {
             }
 
     long raw = fractureMeshBodyCreateWithVoronoi(world,
-            1 /* ShapeType_Cuboid */, 2.0, 4.0, 2.0, 0,   // half extents; d is unused
-            bx, 4.0, bz,                                  // centre: the base sits at y = 0
-            -2.0, -4.0, -2.0, 2.0, 4.0, 2.0,              // fracture box in local space
+            1 /* ⟦ShapeType_Cuboid|ShapeType_Cuboid⟧ */, 2.0, 4.0, 2.0, 0,   // ⟦半边长；d 未使用|half extents; d is unused⟧
+            bx, 4.0, bz,                                  // ⟦中心：底面位于 y = 0|centre: the base sits at y = 0⟧
+            -2.0, -4.0, -2.0, 2.0, 4.0, 2.0,              // ⟦局部空间中的断裂盒|fracture box in local space⟧
             seeds.address(), 24, material.address(),
-            0 /* connect_fragments */, 0.05 /* edge_shrink */);
-    if (raw == 0xFFFF_FFFFL)                          // u32::MAX: the create was rejected
+            0 /* ⟦connect_fragments|connect_fragments⟧ */, 0.05 /* ⟦edge_shrink|edge_shrink⟧ */);
+    if (raw == 0xFFFF_FFFFL)                          // ⟦u32::MAX：创建被拒绝|u32::MAX: the create was rejected⟧
         throw new IllegalStateException("building: " + abiLastErrorCode());
-    buildings[b] = (int) raw;                         // the stable mesh id, not a body handle
+    buildings[b] = (int) raw;                         // ⟦稳定的网格 id，不是刚体句柄|the stable mesh id, not a body handle⟧
 
-    // Low break threshold: mode 1 (stress intensity), in the units fed to setStress
+    // ⟦低断裂阈值：模式 1（应力强度），单位与传入 setStress 的相同|Low break threshold: mode 1 (stress intensity), in the units fed to setStress⟧
     if (!fractureMeshBodySetTrigger(world, buildings[b], 1, 2_000.0))
         throw new IllegalStateException("trigger: " + abiLastErrorCode());
 
-    // Every piece below 2 m of largest half-extent becomes one grain in the pile
+    // ⟦最大半边长小于 2 m 的每一块都变成颗粒堆中的一颗颗粒|Every piece below 2 m of largest half-extent becomes one grain in the pile⟧
     if (!fractureMeshBodyLinkGranularDebris(world, buildings[b], pile,
-            2.0,     // size_threshold: largest half-extent of the piece
-            2_000.0, // grain_mass (kg), caller-chosen, not derived from the piece
-            0.6))    // grain_radius (m), the radius the pile is addressed with
+            2.0,     // ⟦size_threshold：碎块的最大半边长|size_threshold: largest half-extent of the piece⟧
+            2_000.0, // ⟦grain_mass (kg)，由调用方选定，不由碎块推导|grain_mass (kg), caller-chosen, not derived from the piece⟧
+            0.6))    // ⟦grain_radius (m)，颗粒堆寻址所用的半径|grain_radius (m), the radius the pile is addressed with⟧
         throw new IllegalStateException("debris link: " + abiLastErrorCode());
 }"##;
 
-const CT_SOURCES: &str = r##"// Three sources, three ids: each registration writes one per-world u32 slot
+const CT_SOURCES: &str = r##"// ⟦三个源、三个 id：每次注册写入一个每世界 u32 槽位|Three sources, three ids: each registration writes one per-world u32 slot⟧
 MemorySegment outId = arena.allocate(4);
 
-// 1) Typhoon 30 km east: 45 m/s at a 30 km radius of maximum wind, drifting west-southwest
+// ⟦1) 台风位于东侧 30 km：最大风速半径 30 km 处 45 m/s，向西偏南漂移|1) Typhoon 30 km east: 45 m/s at a 30 km radius of maximum wind, drifting west-southwest⟧
 if (disasterAddTyphoon(world,
-        30_000, 0, 0,          // centre: 30 km east of the block
-        45.0, 30_000.0,        // max_wind (m/s), radius_max_wind (m)
-        -8.0, 0, -3.0,         // translation (m/s)
-        1.0,                   // spin: +1 counter-clockwise
-        0, 0, 0,               // inflow / height exponent / reference height: defaults
+        30_000, 0, 0,          // ⟦中心：位于街区东侧 30 km|centre: 30 km east of the block⟧
+        45.0, 30_000.0,        // ⟦max_wind (m/s), radius_max_wind (m)|max_wind (m/s), radius_max_wind (m)⟧
+        -8.0, 0, -3.0,         // ⟦translation (m/s)|translation (m/s)⟧
+        1.0,                   // ⟦spin：+1 为逆时针|spin: +1 counter-clockwise⟧
+        0, 0, 0,               // ⟦流入 / 高度指数 / 参考高度：默认值|inflow / height exponent / reference height: defaults⟧
         outId.address()) != 0)
     throw new IllegalStateException("typhoon: " + abiLastErrorCode());
 int typhoon = outId.get(ValueLayout.JAVA_INT, 0);
 
-// 2) Tornado crossing the block: 80 m/s on a 12 m core edge, moving 4 m/s east
+// ⟦2) 龙卷风横穿街区：12 m 核心边缘处 80 m/s，以 4 m/s 向东移动|2) Tornado crossing the block: 80 m/s on a 12 m core edge, moving 4 m/s east⟧
 if (disasterAddTornado(world,
-        0, 0, 0,               // base: the block centre, axis vertical
-        80.0, 12.0,            // max_wind (m/s), core_radius (m)
-        600.0,                 // top_height (m): the wind is gone at 1.2 km
-        4.0, 0, 0,             // translation (m/s): the funnel drifts east
-        1.0, 0.35,             // spin: +1, updraft: 35 % of max_wind
+        0, 0, 0,               // ⟦base：街区中心，轴垂直|base: the block centre, axis vertical⟧
+        80.0, 12.0,            // ⟦max_wind (m/s), core_radius (m)|max_wind (m/s), core_radius (m)⟧
+        600.0,                 // ⟦top_height (m)：1.2 km 处风力消失|top_height (m): the wind is gone at 1.2 km⟧
+        4.0, 0, 0,             // ⟦translation (m/s)：漏斗向东漂移|translation (m/s): the funnel drifts east⟧
+        1.0, 0.35,             // ⟦spin：+1，updraft：max_wind 的 35 %|spin: +1, updraft: 35 % of max_wind⟧
         outId.address()) != 0)
     throw new IllegalStateException("tornado: " + abiLastErrorCode());
 int tornado = outId.get(ValueLayout.JAVA_INT, 0);
 
-// 3) Hail over the block: a 40 m disc, 400 expected impacts per m2 of reference area
+// ⟦3) 街区上空的冰雹：40 m 圆盘，参考面积每 m2 期望 400 次撞击|3) Hail over the block: a 40 m disc, 400 expected impacts per m2 of reference area⟧
 if (disasterAddHail(world,
-        0, 0, 0,               // disc centre: the block
-        40.0,                  // radius (m), a horizontal footprint
-        400.0,                 // intensity: expected impacts per m2 of reference area per second
-        0.01,                  // hail radius (m)
+        0, 0, 0,               // ⟦圆盘中心：街区|disc centre: the block⟧
+        40.0,                  // ⟦radius (m)，水平覆盖范围|radius (m), a horizontal footprint⟧
+        400.0,                 // ⟦intensity：参考面积每 m2 每秒期望撞击次数|intensity: expected impacts per m2 of reference area per second⟧
+        0.01,                  // ⟦hail radius (m)|hail radius (m)⟧
         outId.address()) != 0)
     throw new IllegalStateException("hail: " + abiLastErrorCode());
 int hail = outId.get(ValueLayout.JAVA_INT, 0);"##;
 
-const CT_FRAME: &str = r##"MemorySegment outBodies  = arena.allocate(4);    // u32: bodies that took wind force this call
-MemorySegment outImpacts = arena.allocate(4);    // u32: hail impulses delivered this call
-MemorySegment wind       = arena.allocate(24);   // Vec3: the sampled gust
+const CT_FRAME: &str = r##"MemorySegment outBodies  = arena.allocate(4);    // ⟦u32：本次调用受到风力的刚体数|u32: bodies that took wind force this call⟧
+MemorySegment outImpacts = arena.allocate(4);    // ⟦u32：本次调用施加的冰雹冲量数|u32: hail impulses delivered this call⟧
+MemorySegment wind       = arena.allocate(24);   // ⟦Vec3：采样的阵风|Vec3: the sampled gust⟧
 double dt = 1.0 / 60.0;
 int collapsed = 0;
 
 for (int f = 0; f < 600; f++) {
-    // 1. advance: every storm centre moves by translation * dt, the hail clock ticks
+    // ⟦1. 推进：每个风暴中心按 translation * dt 移动，冰雹时钟前进|1. advance: every storm centre moves by translation * dt, the hail clock ticks⟧
     if (disasterAdvance(world, dt) != 0)
         throw new IllegalStateException("advance: " + abiLastErrorCode());
 
-    // 2. the host's break rule: sample the gust at each roof and report it as stress
+    // ⟦2. 宿主的断裂规则：在每个屋顶采样阵风并作为应力上报|2. the host's break rule: sample the gust at each roof and report it as stress⟧
     for (int b = 0; b < 6; b++) {
         boolean broken = fractureMeshBodyIsFractured(world, buildings[b]);
-        if (abiLastErrorCode() != 0)                 // false also answers for a stale id
+        if (abiLastErrorCode() != 0)                 // ⟦过期的 id 也会得到 false|false also answers for a stale id⟧
             throw new IllegalStateException("mesh " + buildings[b]);
         if (broken) continue;
 
@@ -133,22 +133,22 @@ for (int f = 0; f < 600; f++) {
         double vx = wind.get(ValueLayout.JAVA_DOUBLE, 0);
         double vy = wind.get(ValueLayout.JAVA_DOUBLE, 8);
         double vz = wind.get(ValueLayout.JAVA_DOUBLE, 16);
-        double stress = 0.5 * 1.225 * (vx * vx + vy * vy + vz * vz);   // dynamic pressure (Pa)
+        double stress = 0.5 * 1.225 * (vx * vx + vy * vy + vz * vz);   // ⟦动压 (Pa)|dynamic pressure (Pa)⟧
         if (!fractureMeshBodySetStress(world, buildings[b], stress))
             throw new IllegalStateException("stress: " + abiLastErrorCode());
     }
 
-    // 3. apply: wind drag and hail impulses on every dynamic body, before the step
+    // ⟦3. 施加：在每个动态体上施加风阻和冰雹冲量，位于步进之前|3. apply: wind drag and hail impulses on every dynamic body, before the step⟧
     if (disasterApplyForces(world, 1.225, 1.0, 4.0, dt, 1,
             outBodies.address(), outImpacts.address()) != 0)
         throw new IllegalStateException("apply: " + abiLastErrorCode());
 
-    // 4. step: integrate, tick the pile, and run the automatic fracture paths
+    // ⟦4. 步进：积分、推进颗粒堆，并执行自动断裂路径|4. step: integrate, tick the pile, and run the automatic fracture paths⟧
     worldStep(world, dt);
     if (abiLastErrorCode() != 0)
         throw new IllegalStateException("step: " + abiLastErrorCode());
 
-    // 5. count after the step, then re-sync the pile to the grains born this frame
+    // ⟦5. 步进后计数，然后让颗粒堆与这一帧新生的颗粒重新同步|5. count after the step, then re-sync the pile to the grains born this frame⟧
     int down = 0;
     for (int b = 0; b < 6; b++) {
         if (fractureMeshBodyIsFractured(world, buildings[b])) down++;
@@ -157,76 +157,76 @@ for (int f = 0; f < 600; f++) {
     }
     if (down != collapsed) {
         collapsed = down;
-        if (!softGranularEnableCollision(world, pile, 0.6, 1))   // one proxy ball per grain
+        if (!softGranularEnableCollision(world, pile, 0.6, 1))   // ⟦每颗颗粒一个代理球|one proxy ball per grain⟧
             throw new IllegalStateException("coupling: " + abiLastErrorCode());
     }
 }"##;
 
-const CT_COUNT: &str = r##"// The collapse count asks the mesh, never a body handle
+const CT_COUNT: &str = r##"// ⟦坍塌计数询问网格，从不使用刚体句柄|The collapse count asks the mesh, never a body handle⟧
 int down = 0;
 for (int b = 0; b < 6; b++) {
     boolean broken = fractureMeshBodyIsFractured(world, buildings[b]);
-    if (abiLastErrorCode() != 0)          // false also answers for an unknown id
+    if (abiLastErrorCode() != 0)          // ⟦对未知 id 也返回 false|false also answers for an unknown id⟧
         throw new IllegalStateException("mesh " + buildings[b] + ": " + abiLastErrorCode());
     if (broken) down++;
 }
 
-// The two apply counters describe this call only: bodies that took wind, and
-// hail impulses delivered. They are load, not collapse: they jump once the
-// debris and the pile's proxy bodies enter the body loop
+// ⟦两个施加计数器只描述本次调用：受到风力的刚体，以及|The two apply counters describe this call only: bodies that took wind, and⟧
+// ⟦施加的冰雹冲量。它们反映负载而非坍塌：一旦|hail impulses delivered. They are load, not collapse: they jump once the⟧
+// ⟦碎片和颗粒堆的代理体进入刚体循环，它们就会跃升|debris and the pile's proxy bodies enter the body loop⟧
 int windy   = outBodies.get(ValueLayout.JAVA_INT, 0);
 int impacts = outImpacts.get(ValueLayout.JAVA_INT, 0);
 
-// Debris total: the grains the six meshes routed into the pile
-long grains = softGranularParticleCount(world, pile);   // 0xFFFFFFFF for an unknown id
+// ⟦碎片总数：六个网格送入颗粒堆的颗粒数|Debris total: the grains the six meshes routed into the pile⟧
+long grains = softGranularParticleCount(world, pile);   // ⟦未知 id 返回 0xFFFFFFFF|0xFFFFFFFF for an unknown id⟧
 
-// Accumulated contact damage is a separate number in N s; this page never
-// enables the automatic path, so it keeps the value it was created with
+// ⟦累积接触损伤是另一个以 N s 计的数；本页从不|Accumulated contact damage is a separate number in N s; this page never⟧
+// ⟦启用自动路径，因此它保持创建时的值|enables the automatic path, so it keeps the value it was created with⟧
 MemorySegment damage = arena.allocate(8);
 if (!fractureMeshBodyGetImpactDamage(world, buildings[0], damage.address()))
     throw new IllegalStateException("damage: " + abiLastErrorCode());
 double contactDamage = damage.get(ValueLayout.JAVA_DOUBLE, 0);
 
-// A body handle you do hold: 1 means Fixed, and a destroyed handle answers 1 too
+// ⟦你确实持有的刚体句柄：1 表示 Fixed，已销毁的句柄也回答 1|A body handle you do hold: 1 means Fixed, and a destroyed handle answers 1 too⟧
 int status = rigidBodyGetStatus(world, ground);
-int error  = abiLastErrorCode();       // 0 = found, 3 = ERR_NOT_FOUND"##;
+int error  = abiLastErrorCode();       // ⟦0 = 已找到，3 = ERR_NOT_FOUND|0 = found, 3 = ERR_NOT_FOUND⟧"##;
 
-const CT_DEAD: &str = r##"// A break happens between frames (trigger, setStress) or inside world_step
-// (the automatic impact-damage path): either way the source body is removed
+const CT_DEAD: &str = r##"// ⟦断裂发生在帧间（trigger、setStress）或 world_step 内部|A break happens between frames (trigger, setStress) or inside world_step⟧
+// ⟦（自动冲击损伤路径）：两种情况下源刚体都会被移除|(the automatic impact-damage path): either way the source body is removed⟧
 if (fractureMeshBodyTrigger(world, buildings[2])) {
-    // the body behind buildings[2] is gone; its pieces are grains or fragments
+    // ⟦buildings[2] 背后的刚体已消失；其碎块是颗粒或碎片|the body behind buildings[2] is gone; its pieces are grains or fragments⟧
 }
 
-// The mesh id survives the break; the body handle never reached Java
+// ⟦网格 id 在断裂后仍存在；刚体句柄从未传到 Java|The mesh id survives the break; the body handle never reached Java⟧
 boolean down = fractureMeshBodyIsFractured(world, buildings[2]);
 if (abiLastErrorCode() != 0)
     throw new IllegalStateException("mesh: " + abiLastErrorCode());
 
-// A stale body handle answers BodyStatus_Fixed (1) with ERR_NOT_FOUND (3);
-// a live fixed body answers 1 with the error slot cleared
+// ⟦过期的刚体句柄回答 BodyStatus_Fixed (1) 并带 ERR_NOT_FOUND (3)；|A stale body handle answers BodyStatus_Fixed (1) with ERR_NOT_FOUND (3);⟧
+// ⟦存活的固定刚体回答 1，且错误槽清零|a live fixed body answers 1 with the error slot cleared⟧
 int status = rigidBodyGetStatus(world, ground);
 if (status == 1 && abiLastErrorCode() == 3) {
-    // destroyed: drop it from the array and never read it again
+    // ⟦已销毁：将它从数组移除，再也不读取|destroyed: drop it from the array and never read it again⟧
 }
 
-// A pose read on a destroyed handle writes (0, 0, 0) into the buffer and sets
-// the error slot; it does not leave the old pose in place
+// ⟦在已销毁句柄上读取位姿会把 (0, 0, 0) 写入缓冲区并设置|A pose read on a destroyed handle writes (0, 0, 0) into the buffer and sets⟧
+// ⟦错误槽；它不会保留旧位姿|the error slot; it does not leave the old pose in place⟧
 MemorySegment pose = arena.allocate(24);
 rigidBodyGetTranslationOut(world, ground, pose.address());
-int why = abiLastErrorCode();                    // 0 while the ground is live
+int why = abiLastErrorCode();                    // ⟦地面存活时为 0|0 while the ground is live⟧
 
-// Cleanup: remove the ground and the colliders attached to it
+// ⟦清理：移除地面及其附属碰撞体|Cleanup: remove the ground and the colliders attached to it⟧
 if (!worldRemoveRigidBody(world, ground, 1))
     throw new IllegalStateException("remove: " + abiLastErrorCode());
-int gone = rigidBodyGetStatus(world, ground);    // 1 again, and why is now 3"##;
+int gone = rigidBodyGetStatus(world, ground);    // ⟦又是 1，而 why 现在是 3|1 again, and why is now 3⟧"##;
 
-const CT_ALL: &str = r##"// The complete city simulation: six fracture meshes, three sources, 600 frames
+const CT_ALL: &str = r##"// ⟦完整的城市模拟：六个断裂网格、三个源、600 帧|The complete city simulation: six fracture meshes, three sources, 600 frames⟧
 public static void main(String[] args) {
-    System.load(args[0]);                                   // libmps.so / mps.dll / libmps.dylib
+    System.load(args[0]);                                   // ⟦libmps.so / mps.dll / libmps.dylib|libmps.so / mps.dll / libmps.dylib⟧
     long world = worldCreate(0, -9.81, 0);
 
     try (Arena arena = Arena.ofConfined()) {
-        // 1. Ground, pile, material and the six buildings
+        // ⟦1. 地面、颗粒堆、材料和六栋建筑|1. Ground, pile, material and the six buildings⟧
         long ground = worldInsertRigidBody(world, rigidBodyBuilderBuild(rigidBodyBuilderCreate(1)));
         worldInsertColliderWithParent(world,
                 colliderBuilderBuild(colliderBuilderCreateObb(0, -0.5, 0, 200, 0.5, 200, 0, 0, 0, 1)),
@@ -237,11 +237,11 @@ public static void main(String[] args) {
         int pile = (int) pileId;
 
         MemorySegment material = arena.allocate(40);
-        material.set(ValueLayout.JAVA_DOUBLE, 0, 30e9);     // youngs_modulus (Pa)
-        material.set(ValueLayout.JAVA_DOUBLE, 8, 0.2);      // poisson_ratio
-        material.set(ValueLayout.JAVA_DOUBLE, 16, 1.0e6);   // fracture_toughness
-        material.set(ValueLayout.JAVA_DOUBLE, 24, 100.0);   // surface_energy
-        material.set(ValueLayout.JAVA_DOUBLE, 32, 400.0);   // density (kg/m3)
+        material.set(ValueLayout.JAVA_DOUBLE, 0, 30e9);     // ⟦youngs_modulus (Pa)|youngs_modulus (Pa)⟧
+        material.set(ValueLayout.JAVA_DOUBLE, 8, 0.2);      // ⟦poisson_ratio|poisson_ratio⟧
+        material.set(ValueLayout.JAVA_DOUBLE, 16, 1.0e6);   // ⟦fracture_toughness|fracture_toughness⟧
+        material.set(ValueLayout.JAVA_DOUBLE, 24, 100.0);   // ⟦surface_energy|surface_energy⟧
+        material.set(ValueLayout.JAVA_DOUBLE, 32, 400.0);   // ⟦density (kg/m3)|density (kg/m3)⟧
 
         MemorySegment seeds = arena.allocate(24L * 24);
         int[] buildings = new int[6];
@@ -260,11 +260,11 @@ public static void main(String[] args) {
                     }
 
             long raw = fractureMeshBodyCreateWithVoronoi(world,
-                    1 /* Cuboid */, 2.0, 4.0, 2.0, 0,
+                    1 /* ⟦Cuboid|Cuboid⟧ */, 2.0, 4.0, 2.0, 0,
                     bx, 4.0, bz,
                     -2.0, -4.0, -2.0, 2.0, 4.0, 2.0,
                     seeds.address(), 24, material.address(),
-                    0 /* connect_fragments */, 0.05 /* edge_shrink */);
+                    0 /* ⟦connect_fragments|connect_fragments⟧ */, 0.05 /* ⟦edge_shrink|edge_shrink⟧ */);
             if (raw == 0xFFFF_FFFFL)
                 throw new IllegalStateException("building: " + abiLastErrorCode());
             buildings[b] = (int) raw;
@@ -275,7 +275,7 @@ public static void main(String[] args) {
                 throw new IllegalStateException("debris link: " + abiLastErrorCode());
         }
 
-        // 2. The three sources
+        // ⟦2. 三个源|2. The three sources⟧
         MemorySegment outId = arena.allocate(4);
         if (disasterAddTyphoon(world, 30_000, 0, 0, 45.0, 30_000.0,
                 -8.0, 0, -3.0, 1.0, 0, 0, 0, outId.address()) != 0)
@@ -291,7 +291,7 @@ public static void main(String[] args) {
             throw new IllegalStateException("hail: " + abiLastErrorCode());
         int hail = outId.get(ValueLayout.JAVA_INT, 0);
 
-        // 3. The frame loop
+        // ⟦3. 帧循环|3. The frame loop⟧
         MemorySegment outBodies  = arena.allocate(4);
         MemorySegment outImpacts = arena.allocate(4);
         MemorySegment wind       = arena.allocate(24);
@@ -348,7 +348,7 @@ public static void main(String[] args) {
                         outImpacts.get(ValueLayout.JAVA_INT, 0));
         }
 
-        // 4. The summary
+        // ⟦4. 汇总|4. The summary⟧
         int down = 0;
         for (int b = 0; b < 6; b++)
             if (fractureMeshBodyIsFractured(world, buildings[b])) down++;
@@ -357,9 +357,9 @@ public static void main(String[] args) {
         System.out.printf("collapsed %d of 6, %d grains%n",
                 down, softGranularParticleCount(world, pile));
 
-        // 5. Teardown in dependency order: meshes, sources, world
+        // ⟦5. 按依赖顺序拆除：网格、源、世界|5. Teardown in dependency order: meshes, sources, world⟧
         for (int b = 0; b < 6; b++)
-            fractureMeshBodyRemove(world, buildings[b]);          // a no-op after a break
+            fractureMeshBodyRemove(world, buildings[b]);          // ⟦断裂后为空操作|a no-op after a break⟧
         if (disasterRemove(world, hail) != 0) throw new IllegalStateException("hail id");
         if (disasterRemove(world, tornado) != 0) throw new IllegalStateException("tornado id");
         if (disasterRemove(world, typhoon) != 0) throw new IllegalStateException("typhoon id");
@@ -368,8 +368,8 @@ public static void main(String[] args) {
     }
 }"##;
 
-const CT_ALL_C: &str = r##"/* city.c -- six fracture-mesh buildings, a granular pile and three sources.
-   Build: cc city.c -I crates/mps-core/include -L target/release -lmps -lm */
+const CT_ALL_C: &str = r##"/* ⟦city.c -- 六座断裂网格建筑、一个颗粒堆和三个源。|city.c -- six fracture-mesh buildings, a granular pile and three sources.⟧
+   ⟦构建：cc city.c -I crates/mps-core/include -L target/release -lmps -lm|Build: cc city.c -I crates/mps-core/include -L target/release -lmps -lm⟧ */
 #include <stdint.h>
 #include <stdio.h>
 
@@ -387,7 +387,7 @@ int main(void) {
 
     if (world == NULL) goto fail;
 
-    /* 1. Ground, pile, material and the six buildings. */
+    /* ⟦1. 地面、颗粒堆、材料和六栋建筑。|1. Ground, pile, material and the six buildings.⟧ */
     RigidBodyHandleRaw ground =
         world_insert_rigid_body(world, rigid_body_builder_build(rigid_body_builder_create(1)));
     struct Obb slab = { { 0.0, -0.5, 0.0 }, { 200.0, 0.5, 200.0 }, { 0.0, 0.0, 0.0, 1.0 } };
@@ -410,7 +410,7 @@ int main(void) {
                 seeds[s].z = -1.2 + iz * 1.2;
             }
 
-    struct ShapeDesc shape = { 1 /* ShapeType_Cuboid */, 2.0, 4.0, 2.0, 0.0 };
+    struct ShapeDesc shape = { 1 /* ⟦ShapeType_Cuboid|ShapeType_Cuboid⟧ */, 2.0, 4.0, 2.0, 0.0 };
     for (int b = 0; b < 6; b++) {
         double bx = -12.0 + (b % 3) * 12.0;
         double bz = -6.0 + (b / 3) * 12.0;
@@ -427,7 +427,7 @@ int main(void) {
             goto fail;
     }
 
-    /* 2. The three sources. */
+    /* ⟦2. 三个源。|2. The three sources.⟧ */
     if (disaster_add_typhoon(world, (struct Vec3){ 30000.0, 0.0, 0.0 }, 45.0, 30000.0,
                              (struct Vec3){ -8.0, 0.0, -3.0 }, 1.0,
                              0.0, 0.0, 0.0, &typhoon) != ERR_OK)
@@ -439,7 +439,7 @@ int main(void) {
                           40.0, 400.0, 0.01, &hail) != ERR_OK)
         goto fail;
 
-    /* 3. The frame loop: the wind at each standing building sets its stress. */
+    /* ⟦3. 帧循环：每栋站立建筑处的风决定其应力。|3. The frame loop: the wind at each standing building sets its stress.⟧ */
     for (int f = 0; f < 600; f++) {
         if (disaster_advance(world, DT) != ERR_OK) goto fail;
 
@@ -475,15 +475,15 @@ int main(void) {
                    out_bodies, out_impacts);
     }
 
-    /* 4. The summary. */
+    /* ⟦4. 汇总。|4. The summary.⟧ */
     int down = 0;
     for (int b = 0; b < 6; b++)
         if (fracture_mesh_body_is_fractured(world, buildings[b])._0) down++;
     printf("collapsed %d of 6, %u grains\n", down, granular_particle_count(world, pile));
 
-    /* 5. Teardown in dependency order: meshes, sources, world. */
+    /* ⟦5. 按依赖顺序拆除：网格、源、世界。|5. Teardown in dependency order: meshes, sources, world.⟧ */
     for (int b = 0; b < 6; b++)
-        fracture_mesh_body_remove(world, buildings[b]);   /* a no-op after a break */
+        fracture_mesh_body_remove(world, buildings[b]);   /* ⟦断裂后为空操作|a no-op after a break⟧ */
     if (disaster_remove(world, hail) != ERR_OK) goto fail;
     if (disaster_remove(world, tornado) != ERR_OK) goto fail;
     if (disaster_remove(world, typhoon) != ERR_OK) goto fail;
@@ -497,8 +497,8 @@ fail:
     return 1;
 }"##;
 
-const CT_ALL_FFM: &str = r##"// CityFfm.java -- the same simulation through java.lang.foreign: six fracture
-// meshes, three sources, 600 frames, and every entry by its C symbol name.
+const CT_ALL_FFM: &str = r##"// ⟦CityFfm.java -- 通过 java.lang.foreign 的同一模拟：六个断裂|CityFfm.java -- the same simulation through java.lang.foreign: six fracture⟧
+// ⟦网格、三个源、600 帧，每个入口都通过其 C 符号名调用。|meshes, three sources, 600 frames, and every entry by its C symbol name.⟧
 package org.polaris2023.mps;
 
 import java.lang.foreign.Arena;
@@ -518,12 +518,12 @@ public final class CityFfm {
     private static final MemoryLayout VEC3 = MemoryLayout.structLayout(C_DOUBLE, C_DOUBLE, C_DOUBLE);
     private static final MemoryLayout QUAT = MemoryLayout.structLayout(C_DOUBLE, C_DOUBLE, C_DOUBLE, C_DOUBLE);
     private static final MemoryLayout BOOL = MemoryLayout.structLayout(JAVA_BYTE);
-    // struct Obb { Vec3 center; Vec3 half_extents; Quat rotation; }
+    // ⟦struct Obb { Vec3 center; Vec3 half_extents; Quat rotation; }|struct Obb { Vec3 center; Vec3 half_extents; Quat rotation; }⟧
     private static final MemoryLayout OBB  = MemoryLayout.structLayout(VEC3, VEC3, QUAT);
-    // struct ShapeDesc { uint32_t shape_type; double a, b, c, d; } -- 4 pad bytes.
+    // ⟦struct ShapeDesc { uint32_t shape_type; double a, b, c, d; } -- 4 字节填充。|struct ShapeDesc { uint32_t shape_type; double a, b, c, d; } -- 4 pad bytes.⟧
     private static final MemoryLayout SHAPE = MemoryLayout.structLayout(
             JAVA_INT, MemoryLayout.paddingLayout(4), C_DOUBLE, C_DOUBLE, C_DOUBLE, C_DOUBLE);
-    // struct FractureMaterial { double youngs, poisson, toughness, energy, density; }
+    // ⟦struct FractureMaterial { double youngs, poisson, toughness, energy, density; }|struct FractureMaterial { double youngs, poisson, toughness, energy, density; }⟧
     private static final MemoryLayout MATERIAL = MemoryLayout.structLayout(
             C_DOUBLE, C_DOUBLE, C_DOUBLE, C_DOUBLE, C_DOUBLE);
 
@@ -550,21 +550,21 @@ public final class CityFfm {
         o.set(C_DOUBLE, 24, hx);
         o.set(C_DOUBLE, 32, hy);
         o.set(C_DOUBLE, 40, hz);
-        o.set(C_DOUBLE, 48, 0.0);   // Quat.i
-        o.set(C_DOUBLE, 56, 0.0);   // Quat.j
-        o.set(C_DOUBLE, 64, 0.0);   // Quat.k
-        o.set(C_DOUBLE, 72, 1.0);   // Quat.w
+        o.set(C_DOUBLE, 48, 0.0);   // ⟦Quat.i|Quat.i⟧
+        o.set(C_DOUBLE, 56, 0.0);   // ⟦Quat.j|Quat.j⟧
+        o.set(C_DOUBLE, 64, 0.0);   // ⟦Quat.k|Quat.k⟧
+        o.set(C_DOUBLE, 72, 1.0);   // ⟦Quat.w|Quat.w⟧
         return o;
     }
 
     public static void main(String[] args) throws Throwable {
         try (Arena arena = Arena.ofConfined()) {
-            SymbolLookup probe = SymbolLookup.libraryLookup(Path.of(args[0]), arena);  // mps_ffm
+            SymbolLookup probe = SymbolLookup.libraryLookup(Path.of(args[0]), arena);  // ⟦mps_ffm|mps_ffm⟧
             MethodHandle supports = down(probe, "abi_supports_ffm", FunctionDescriptor.of(BOOL));
             if (((MemorySegment) supports.invokeExact((SegmentAllocator) arena)).get(JAVA_BYTE, 0) == 0)
                 throw new IllegalStateException("cdylib reports no FFM surface");
 
-            SymbolLookup lib = SymbolLookup.libraryLookup(Path.of(args[1]), arena);    // libmps
+            SymbolLookup lib = SymbolLookup.libraryLookup(Path.of(args[1]), arena);    // ⟦libmps|libmps⟧
             MethodHandle worldCreate  = down(lib, "world_create", FunctionDescriptor.of(ADDRESS, VEC3));
             MethodHandle worldStep    = down(lib, "world_step", FunctionDescriptor.ofVoid(ADDRESS, C_DOUBLE));
             MethodHandle worldDestroy = down(lib, "world_destroy", FunctionDescriptor.ofVoid(ADDRESS));
@@ -590,8 +590,8 @@ public final class CityFfm {
             MethodHandle grainCount       = down(lib, "granular_particle_count",
                     FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT));
 
-            // Ten parameters: the shape, the placement, the fracture box, a Vec3 seed
-            // array, the material by value and the one-byte connect flag.
+            // ⟦十个参数：形状、位置、断裂盒、一个 Vec3 种子|Ten parameters: the shape, the placement, the fracture box, a Vec3 seed⟧
+            // ⟦数组、按值传入的材料，以及一字节的 connect 标志。|array, the material by value and the one-byte connect flag.⟧
             MethodHandle meshCreate = down(lib, "fracture_mesh_body_create_with_voronoi",
                     FunctionDescriptor.of(JAVA_INT, ADDRESS, SHAPE, VEC3, VEC3, VEC3,
                             ADDRESS, JAVA_INT, MATERIAL, BOOL, C_DOUBLE));
@@ -630,10 +630,10 @@ public final class CityFfm {
             MemorySegment world = (MemorySegment) worldCreate.invokeExact(vec(arena, 0.0, -9.81, 0.0));
             if (world.address() == 0L) throw new IllegalStateException("world_create refused");
             try {
-                // 1. Ground, pile, material and the six buildings.
+                // ⟦1. 地面、颗粒堆、材料和六栋建筑。|1. Ground, pile, material and the six buildings.⟧
                 long ground = (long) bodyInsert.invokeExact(world,
                         (MemorySegment) bodyBuild.invokeExact(
-                                (MemorySegment) bodyCreate.invokeExact(1)));   // BodyStatus_Fixed
+                                (MemorySegment) bodyCreate.invokeExact(1)));   // ⟦BodyStatus_Fixed|BodyStatus_Fixed⟧
                 colliderInsert.invokeExact(world,
                         (MemorySegment) colliderBuild.invokeExact(
                                 (MemorySegment) obbCreate.invokeExact(
@@ -645,22 +645,22 @@ public final class CityFfm {
                 if (pile < 0) throw new IllegalStateException("pile");
 
                 MemorySegment material = arena.allocate(MATERIAL);
-                material.set(C_DOUBLE, 0, 30e9);      // youngs_modulus (Pa)
-                material.set(C_DOUBLE, 8, 0.2);       // poisson_ratio
-                material.set(C_DOUBLE, 16, 1.0e6);    // fracture_toughness
-                material.set(C_DOUBLE, 24, 100.0);    // surface_energy
-                material.set(C_DOUBLE, 32, 400.0);    // density (kg/m3)
+                material.set(C_DOUBLE, 0, 30e9);      // ⟦youngs_modulus (Pa)|youngs_modulus (Pa)⟧
+                material.set(C_DOUBLE, 8, 0.2);       // ⟦poisson_ratio|poisson_ratio⟧
+                material.set(C_DOUBLE, 16, 1.0e6);    // ⟦fracture_toughness|fracture_toughness⟧
+                material.set(C_DOUBLE, 24, 100.0);    // ⟦surface_energy|surface_energy⟧
+                material.set(C_DOUBLE, 32, 400.0);    // ⟦density (kg/m3)|density (kg/m3)⟧
 
-                MemorySegment seeds = arena.allocate(24L * 24, 8);   // 24 Vec3, reused per building
+                MemorySegment seeds = arena.allocate(24L * 24, 8);   // ⟦24 个 Vec3，每栋建筑复用|24 Vec3, reused per building⟧
                 MemorySegment shape = arena.allocate(SHAPE);
-                shape.set(JAVA_INT, 0, 1);            // ShapeType_Cuboid
-                shape.set(C_DOUBLE, 8, 2.0);          // half extents, after the padded u32
+                shape.set(JAVA_INT, 0, 1);            // ⟦ShapeType_Cuboid|ShapeType_Cuboid⟧
+                shape.set(C_DOUBLE, 8, 2.0);          // ⟦半边长，位于补齐后的 u32 之后|half extents, after the padded u32⟧
                 shape.set(C_DOUBLE, 16, 4.0);
                 shape.set(C_DOUBLE, 24, 2.0);
-                shape.set(C_DOUBLE, 32, 0.0);         // d is unused
+                shape.set(C_DOUBLE, 32, 0.0);         // ⟦d 未使用|d is unused⟧
 
                 MemorySegment noConnect = arena.allocate(BOOL);
-                noConnect.set(JAVA_BYTE, 0, (byte) 0);   // connect_fragments 0
+                noConnect.set(JAVA_BYTE, 0, (byte) 0);   // ⟦connect_fragments 0|connect_fragments 0⟧
 
                 int[] buildings = new int[6];
                 for (int b = 0; b < 6; b++) {
@@ -682,9 +682,9 @@ public final class CityFfm {
                             vec(arena, -2.0, -4.0, -2.0),
                             vec(arena, 2.0, 4.0, 2.0),
                             seeds, 24, material, noConnect, 0.05);
-                    if (raw < 0)                     // 0xFFFF_FFFF: the create was rejected
+                    if (raw < 0)                     // ⟦0xFFFF_FFFF：创建被拒绝|0xFFFF_FFFF: the create was rejected⟧
                         throw new IllegalStateException("building");
-                    buildings[b] = raw;              // the stable mesh id, not a body handle
+                    buildings[b] = raw;              // ⟦稳定的网格 id，不是刚体句柄|the stable mesh id, not a body handle⟧
 
                     if (((MemorySegment) meshTrigger.invokeExact(arena, world, buildings[b],
                             1, 2_000.0)).get(JAVA_BYTE, 0) == 0)
@@ -694,7 +694,7 @@ public final class CityFfm {
                         throw new IllegalStateException("debris link");
                 }
 
-                // 2. The three sources.
+                // ⟦2. 三个源。|2. The three sources.⟧
                 MemorySegment outId = arena.allocate(4);
                 if ((byte) typhoon.invokeExact(world, vec(arena, 30_000, 0, 0), 45.0, 30_000.0,
                         vec(arena, -8.0, 0, -3.0), 1.0, 0.0, 0.0, 0.0, outId) != 0)
@@ -711,7 +711,7 @@ public final class CityFfm {
                     throw new IllegalStateException("hail");
                 int hailId = outId.get(JAVA_INT, 0);
 
-                // 3. The frame loop.
+                // ⟦3. 帧循环。|3. The frame loop.⟧
                 MemorySegment outBodies  = arena.allocate(4);
                 MemorySegment outImpacts = arena.allocate(4);
                 MemorySegment wind       = arena.allocate(VEC3);
@@ -727,7 +727,7 @@ public final class CityFfm {
                     for (int b = 0; b < 6; b++) {
                         boolean broken = ((MemorySegment) meshFractured.invokeExact(
                                 arena, world, buildings[b])).get(JAVA_BYTE, 0) != 0;
-                        if (broken) continue;        // false also answers for a stale id
+                        if (broken) continue;        // ⟦过期的 id 也会得到 false|false also answers for a stale id⟧
 
                         if ((byte) sampleWind.invokeExact(world,
                                 vec(arena, -12.0 + (b % 3) * 12.0, 8.0, -6.0 + (b / 3) * 12.0),
@@ -767,7 +767,7 @@ public final class CityFfm {
                                 outImpacts.get(JAVA_INT, 0));
                 }
 
-                // 4. The summary.
+                // ⟦4. 汇总。|4. The summary.⟧
                 int down = 0;
                 for (int b = 0; b < 6; b++)
                     if (((MemorySegment) meshFractured.invokeExact(arena, world, buildings[b]))
@@ -775,9 +775,9 @@ public final class CityFfm {
                 System.out.printf("collapsed %d of 6, %d grains%n",
                         down, (int) grainCount.invokeExact(world, pile));
 
-                // 5. Teardown in dependency order: meshes, sources, world.
+                // ⟦5. 按依赖顺序拆除：网格、源、世界。|5. Teardown in dependency order: meshes, sources, world.⟧
                 for (int b = 0; b < 6; b++)
-                    meshRemove.invokeExact(arena, world, buildings[b]);   // a no-op after a break
+                    meshRemove.invokeExact(arena, world, buildings[b]);   // ⟦断裂后为空操作|a no-op after a break⟧
                 if ((byte) disasterRemove.invokeExact(world, hailId) != 0) throw new IllegalStateException("hail id");
                 if ((byte) disasterRemove.invokeExact(world, tornadoId) != 0) throw new IllegalStateException("tornado id");
                 if ((byte) disasterRemove.invokeExact(world, typhoonId) != 0) throw new IllegalStateException("typhoon id");
@@ -788,37 +788,37 @@ public final class CityFfm {
     }
 }"##;
 
-const CT_ALL_RUST: &str = r##"// city.rs -- the same simulation on the public C ABI: `#[repr(C)]` mirrors of
-// the header's value types and `unsafe extern "C"` declarations of its exports.
+const CT_ALL_RUST: &str = r##"// ⟦city.rs -- 通过公开 C ABI 的同一模拟：头文件值类型的 `#[repr(C)]` 镜像|city.rs -- the same simulation on the public C ABI: `#[repr(C)]` mirrors of⟧
+// ⟦及其导出的 `unsafe extern "C"` 声明。|the header's value types and `unsafe extern "C"` declarations of its exports.⟧
 use std::ffi::{c_char, c_void, CStr};
 
 const DT: f64 = 1.0 / 60.0;
 
-/// struct Vec3 { double x, y, z; }
+/// ⟦struct Vec3 { double x, y, z; }|struct Vec3 { double x, y, z; }⟧
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct Vec3 { x: f64, y: f64, z: f64 }
 
-/// struct Quat { double i, j, k, w; }
+/// ⟦struct Quat { double i, j, k, w; }|struct Quat { double i, j, k, w; }⟧
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct Quat { i: f64, j: f64, k: f64, w: f64 }
 
-/// struct Obb { Vec3 center; Vec3 half_extents; Quat rotation; }
+/// ⟦struct Obb { Vec3 center; Vec3 half_extents; Quat rotation; }|struct Obb { Vec3 center; Vec3 half_extents; Quat rotation; }⟧
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct Obb { center: Vec3, half_extents: Vec3, rotation: Quat }
 
-/// struct Bool { uint8_t _0; } -- one byte, passed and returned by value.
+/// ⟦struct Bool { uint8_t _0; } -- 一个字节，按值传入和返回。|struct Bool { uint8_t _0; } -- one byte, passed and returned by value.⟧
 #[repr(C)]
 struct Bool { _0: u8 }
 
-/// struct ShapeDesc { uint32_t shape_type; double a, b, c, d; }
+/// ⟦struct ShapeDesc { uint32_t shape_type; double a, b, c, d; }|struct ShapeDesc { uint32_t shape_type; double a, b, c, d; }⟧
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct ShapeDesc { shape_type: u32, a: f64, b: f64, c: f64, d: f64 }
 
-/// struct FractureMaterial { double youngs_modulus, poisson_ratio, ...; }
+/// ⟦struct FractureMaterial { double youngs_modulus, poisson_ratio, ...; }|struct FractureMaterial { double youngs_modulus, poisson_ratio, ...; }⟧
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct FractureMaterial {
@@ -941,7 +941,7 @@ unsafe extern "C" {
     fn last_error_message() -> *const c_char;
 }
 
-/// The C ABI reports failure through the thread-local error slot, never a panic.
+/// ⟦C ABI 通过线程局部错误槽报告失败，从不 panic。|The C ABI reports failure through the thread-local error slot, never a panic.⟧
 fn fail(context: &str) -> ! {
     let code = unsafe { last_error_code() };
     let message = unsafe { CStr::from_ptr(last_error_message()) };
@@ -955,10 +955,10 @@ fn main() {
             fail("world_create");
         }
 
-        // 1. Ground, pile, material and the six buildings.
+        // ⟦1. 地面、颗粒堆、材料和六栋建筑。|1. Ground, pile, material and the six buildings.⟧
         let ground = world_insert_rigid_body(
             world,
-            rigid_body_builder_build(rigid_body_builder_create(1)), // BodyStatus_Fixed
+            rigid_body_builder_build(rigid_body_builder_create(1)), // ⟦BodyStatus_Fixed|BodyStatus_Fixed⟧
         );
         let slab = Obb {
             center: Vec3 { x: 0.0, y: -0.5, z: 0.0 },
@@ -1005,7 +1005,7 @@ fn main() {
             }
         }
 
-        let shape = ShapeDesc { shape_type: 1 /* Cuboid */, a: 2.0, b: 4.0, c: 2.0, d: 0.0 };
+        let shape = ShapeDesc { shape_type: 1 /* ⟦Cuboid|Cuboid⟧ */, a: 2.0, b: 4.0, c: 2.0, d: 0.0 };
         let mut buildings = [0u32; 6];
         for b in 0..6 {
             let bx = -12.0 + (b % 3) as f64 * 12.0;
@@ -1020,8 +1020,8 @@ fn main() {
                 seeds.as_ptr(),
                 24,
                 material,
-                BOOL_FALSE, // connect_fragments
-                0.05,       // edge_shrink
+                BOOL_FALSE, // ⟦connect_fragments|connect_fragments⟧
+                0.05,       // ⟦edge_shrink|edge_shrink⟧
             );
             if buildings[b] == u32::MAX {
                 fail("building");
@@ -1038,7 +1038,7 @@ fn main() {
             }
         }
 
-        // 2. The three sources.
+        // ⟦2. 三个源。|2. The three sources.⟧
         let mut typhoon = 0u32;
         let mut tornado = 0u32;
         let mut hail = 0u32;
@@ -1083,7 +1083,7 @@ fn main() {
             fail("hail");
         }
 
-        // 3. The frame loop: the wind at each standing building sets its stress.
+        // ⟦3. 帧循环：每栋站立建筑处的风决定其应力。|3. The frame loop: the wind at each standing building sets its stress.⟧
         let mut out_bodies = 0u32;
         let mut out_impacts = 0u32;
         let mut collapsed = 0usize;
@@ -1095,7 +1095,7 @@ fn main() {
 
             for b in 0..6 {
                 if fracture_mesh_body_is_fractured(world, buildings[b])._0 != 0 {
-                    continue; // false also answers for a stale id
+                    continue; // ⟦过期的 id 也会得到 false|false also answers for a stale id⟧
                 }
 
                 let mut wind = Vec3 { x: 0.0, y: 0.0, z: 0.0 };
@@ -1156,7 +1156,7 @@ fn main() {
             }
         }
 
-        // 4. The summary.
+        // ⟦4. 汇总。|4. The summary.⟧
         let mut down = 0usize;
         for b in 0..6 {
             if fracture_mesh_body_is_fractured(world, buildings[b])._0 != 0 {
@@ -1168,9 +1168,9 @@ fn main() {
             granular_particle_count(world, pile)
         );
 
-        // 5. Teardown in dependency order: meshes, sources, world.
+        // ⟦5. 按依赖顺序拆除：网格、源、世界。|5. Teardown in dependency order: meshes, sources, world.⟧
         for b in 0..6 {
-            fracture_mesh_body_remove(world, buildings[b]); // a no-op after a break
+            fracture_mesh_body_remove(world, buildings[b]); // ⟦断裂后为空操作|a no-op after a break⟧
         }
         if disaster_remove(world, hail) != 0 {
             fail("hail id");
@@ -1214,7 +1214,7 @@ pub fn CityTutorial() -> Element {
             h2 { class: "section-heading", { t!("ct-s1-title") } }
             p { class: "p-lead", { t!("ct-s1-p1") } }
             div { class: "code-block",
-                pre { code { { CT_BLOCK } } }
+                pre { code { { crate::code_loc::loc(CT_BLOCK) } } }
             }
             p { class: "p-muted", { t!("ct-s1-p2") } }
             p { class: "p-muted", { t!("ct-s1-p3") } }
@@ -1272,7 +1272,7 @@ pub fn CityTutorial() -> Element {
             }
             p { class: "p-muted", { t!("ct-s2-p2") } }
             div { class: "code-block",
-                pre { code { { CT_SOURCES } } }
+                pre { code { { crate::code_loc::loc(CT_SOURCES) } } }
             }
         }
 
@@ -1282,7 +1282,7 @@ pub fn CityTutorial() -> Element {
             p { class: "p-lead", { t!("ct-s3-p1") } }
             p { class: "p-muted", { t!("ct-s3-p2") } }
             div { class: "code-block",
-                pre { code { { CT_FRAME } } }
+                pre { code { { crate::code_loc::loc(CT_FRAME) } } }
             }
             div { class: "callout-note",
                 p { { t!("ct-s3-p3") } }
@@ -1295,7 +1295,7 @@ pub fn CityTutorial() -> Element {
             h2 { class: "section-heading", { t!("ct-s4-title") } }
             p { class: "p-lead", { t!("ct-s4-p1") } }
             div { class: "code-block",
-                pre { code { { CT_COUNT } } }
+                pre { code { { crate::code_loc::loc(CT_COUNT) } } }
             }
             p { class: "p-muted", { t!("ct-s4-p2") } }
             p { class: "p-muted", { t!("ct-s4-p3") } }
@@ -1307,7 +1307,7 @@ pub fn CityTutorial() -> Element {
             p { class: "p-lead", { t!("ct-s5-p1") } }
             p { class: "p-muted", { t!("ct-s5-p2") } }
             div { class: "code-block",
-                pre { code { { CT_DEAD } } }
+                pre { code { { crate::code_loc::loc(CT_DEAD) } } }
             }
             p { class: "p-muted", { t!("ct-s5-p3") } }
             div { class: "callout-note",
@@ -1322,10 +1322,10 @@ pub fn CityTutorial() -> Element {
             // Four frames: the C ABI is the reference, the JNI and FFM hosts
             // reach the same exports, and the Rust host links them directly.
             div { class: "code-lang-group",
-                pre { "data-lang": "c", code { { CT_ALL_C } } }
-                pre { "data-lang": "jni", code { { CT_ALL } } }
-                pre { "data-lang": "ffm", code { { CT_ALL_FFM } } }
-                pre { "data-lang": "rust", code { { CT_ALL_RUST } } }
+                pre { "data-lang": "c", code { { crate::code_loc::loc(CT_ALL_C) } } }
+                pre { "data-lang": "jni", code { { crate::code_loc::loc(CT_ALL) } } }
+                pre { "data-lang": "ffm", code { { crate::code_loc::loc(CT_ALL_FFM) } } }
+                pre { "data-lang": "rust", code { { crate::code_loc::loc(CT_ALL_RUST) } } }
             }
             p { class: "p-muted", { t!("ct-s6-p2") } }
         }

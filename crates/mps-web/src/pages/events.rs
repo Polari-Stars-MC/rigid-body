@@ -88,7 +88,7 @@ pub fn Events() -> Element {
             h2 { class: "section-heading", { t!("evt-abi-title") } }
             div { class: "code-block",
                 pre { code {
-                    "// register a collision callback; it fires on the physics thread\n// inside world_step and must not call back into the world\ntypedef void (*CollisionEventFn)\n    (const void* world,\n     const CollisionEventRecord* event,\n     void* user_data);\nEventCallbackHandle world_register_collision_callback(\n    struct WorldHandle *world,\n    uintptr_t callback,   // 0 = unset\n    uintptr_t user_data);"
+                    { crate::code_loc::loc("// ⟦注册碰撞回调；它在物理线程上触发|register a collision callback; it fires on the physics thread⟧\n// ⟦位于 world_step 内部，且不得回调世界|inside world_step and must not call back into the world⟧\ntypedef void (*CollisionEventFn)\n    (const void* world,\n     const CollisionEventRecord* event,\n     void* user_data);\nEventCallbackHandle world_register_collision_callback(\n    struct WorldHandle *world,\n    uintptr_t callback,   // ⟦0 = 未设置|0 = unset⟧\n    uintptr_t user_data);") }
                 } }
             }
         }

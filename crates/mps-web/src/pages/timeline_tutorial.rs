@@ -7,16 +7,16 @@ use dioxus_i18n::t;
 // the C header and of the JNI surface, and every phase number was chosen to be
 // a whole second at 60 frames per second.
 
-const TL_CLOCK: &str = r##"// Java -- the whole timeline is a function of the frame number.
-static final int FPS = 60;                 // 1/60 s is a legal worldStep step
+const TL_CLOCK: &str = r##"// ⟦Java -- 整个时间线是帧号的函数。|Java -- the whole timeline is a function of the frame number.⟧
+static final int FPS = 60;                 // ⟦1/60 s 是合法的 worldStep 步长|1/60 s is a legal worldStep step⟧
 static final double DT = 1.0 / FPS;
-static final int END = 81 * FPS;           // the last frame; the report runs after it
+static final int END = 81 * FPS;           // ⟦最后一帧；报告在其后运行|the last frame; the report runs after it⟧
 
-static final int CLEAR_END    = 9 * FPS;   // 0.0 .. 9.0 s: clear weather
-static final int TYPHOON_END  = 33 * FPS;  // 9.0 .. 33.0 s: typhoon
-static final int STORM_END    = 57 * FPS;  // 33.0 .. 57.0 s: tornado and hail
-static final int ERUPTION_END = 75 * FPS;  // 57.0 .. 75.0 s: eruption
-                                           // 75.0 .. 81.0 s: cleanup
+static final int CLEAR_END    = 9 * FPS;   // ⟦0.0 .. 9.0 s：晴朗天气|0.0 .. 9.0 s: clear weather⟧
+static final int TYPHOON_END  = 33 * FPS;  // ⟦9.0 .. 33.0 s：台风|9.0 .. 33.0 s: typhoon⟧
+static final int STORM_END    = 57 * FPS;  // ⟦33.0 .. 57.0 s：龙卷风与冰雹|33.0 .. 57.0 s: tornado and hail⟧
+static final int ERUPTION_END = 75 * FPS;  // ⟦57.0 .. 75.0 s：喷发|57.0 .. 75.0 s: eruption⟧
+                                           // ⟦75.0 .. 81.0 s：清理|75.0 .. 81.0 s: cleanup⟧
 
 enum Phase { CLEAR, TYPHOON, STORM, ERUPTION, CLEANUP, REPORT }
 
@@ -29,22 +29,22 @@ static Phase phaseAt(int frame) {
     return Phase.REPORT;
 }"##;
 
-const TL_SOURCES: &str = r##"// Java -- source ids: dense u32 ids start at 0, so -1 means "not registered".
+const TL_SOURCES: &str = r##"// ⟦Java -- 源 ID：稠密的 u32 ID 从 0 开始，因此 -1 表示“未注册”。|Java -- source ids: dense u32 ids start at 0, so -1 means "not registered".⟧
 static int typhoon = -1, tornado = -1, hail = -1, volcano = -1;
-static MemorySegment outId;                                  // one u32, reused by every add
+static MemorySegment outId;                                  // ⟦一个 u32，每次添加都复用|one u32, reused by every add⟧
 
-static long phaseWind, phaseHail, phaseBombs, phaseMelted;   // this phase only
+static long phaseWind, phaseHail, phaseBombs, phaseMelted;   // ⟦仅本阶段|this phase only⟧
 
-// Add at the phase start. Each registration returns 0 for ERR_OK and writes
-// the stable id to outId.
+// ⟦在阶段开始时添加。每次注册成功时返回 0 表示 ERR_OK，并写入|Add at the phase start. Each registration returns 0 for ERR_OK and writes⟧
+// ⟦稳定 ID 到 outId。|the stable id to outId.⟧
 static void enter(Phase phase) {
     phaseWind = phaseHail = phaseBombs = phaseMelted = 0;
     switch (phase) {
         case TYPHOON:
             if (disasterAddTyphoon(world, 30_000, 0, 0,
-                    45.0, 30_000.0,        // max_wind (m/s), radius_max_wind (m)
-                    -8.0, 0, -3.0,         // the eye drifts west-southwest (m/s)
-                    1.0, 0, 0, 0,          // spin, then the three model defaults
+                    45.0, 30_000.0,        // ⟦max_wind（m/s），radius_max_wind（m）|max_wind (m/s), radius_max_wind (m)⟧
+                    -8.0, 0, -3.0,         // ⟦风眼向西南偏西漂移（m/s）|the eye drifts west-southwest (m/s)⟧
+                    1.0, 0, 0, 0,          // ⟦旋转，然后是三个模型默认值|spin, then the three model defaults⟧
                     outId.address()) != 0)
                 throw new IllegalStateException("typhoon: " + abiLastErrorCode());
             typhoon = outId.get(ValueLayout.JAVA_INT, 0);
@@ -54,14 +54,14 @@ static void enter(Phase phase) {
 
         case STORM:
             if (disasterAddTornado(world, -30, 0, 0,
-                    80.0, 12.0, 600.0,     // max_wind, core_radius, top_height
-                    3.0, 0, 0,             // it crosses the block at 3 m/s east
-                    1.0, 0.35,             // spin, updraft fraction
+                    80.0, 12.0, 600.0,     // ⟦max_wind、core_radius、top_height|max_wind, core_radius, top_height⟧
+                    3.0, 0, 0,             // ⟦它以 3 m/s 向东穿过街区|it crosses the block at 3 m/s east⟧
+                    1.0, 0.35,             // ⟦旋转，上升气流比例|spin, updraft fraction⟧
                     outId.address()) != 0)
                 throw new IllegalStateException("tornado: " + abiLastErrorCode());
             tornado = outId.get(ValueLayout.JAVA_INT, 0);
             if (disasterAddHail(world, 0, 0, 0,
-                    200.0, 400.0, 0.01,    // radius (m), intensity, hail_radius (m)
+                    200.0, 400.0, 0.01,    // ⟦半径（m），强度，hail_radius（m）|radius (m), intensity, hail_radius (m)⟧
                     outId.address()) != 0)
                 throw new IllegalStateException("hail: " + abiLastErrorCode());
             hail = outId.get(ValueLayout.JAVA_INT, 0);
@@ -71,9 +71,9 @@ static void enter(Phase phase) {
 
         case ERUPTION:
             if (volcanoAdd(world, 0, 0, 0,
-                    500.0, 5_000.0, 60.0,  // plume radius, height, updraft (m/s)
-                    0.0,                   // 0 selects the basaltic 1473.15 K
-                    3.0,                   // ejecta rate: bombs per second
+                    500.0, 5_000.0, 60.0,  // ⟦烟柱半径、高度、上升气流（m/s）|plume radius, height, updraft (m/s)⟧
+                    0.0,                   // ⟦0 选择玄武岩的 1473.15 K|0 selects the basaltic 1473.15 K⟧
+                    3.0,                   // ⟦喷射率：每秒炸弹数|ejecta rate: bombs per second⟧
                     outId.address()) != 0)
                 throw new IllegalStateException("volcano: " + abiLastErrorCode());
             volcano = outId.get(ValueLayout.JAVA_INT, 0);
@@ -82,12 +82,12 @@ static void enter(Phase phase) {
             break;
 
         default:
-            break;                         // CLEAR, CLEANUP and REPORT add nothing
+            break;                         // ⟦CLEAR、CLEANUP 和 REPORT 不添加任何内容|CLEAR, CLEANUP and REPORT add nothing⟧
     }
 }
 
-// Remove at the phase end, print the phase total, and clear the id so a second
-// remove can never see a live id twice.
+// ⟦在阶段结束时移除，打印阶段总计，并清空 ID，使第二次|Remove at the phase end, print the phase total, and clear the id so a second⟧
+// ⟦移除永远不会两次看到同一个有效 ID。|remove can never see a live id twice.⟧
 static void leave(Phase phase) {
     System.out.printf("phase %-8s wind=%d hail=%d bombs=%d melted=%d fractured=%d/%d grains=%d%n",
             phase, phaseWind, phaseHail, phaseBombs, phaseMelted,
@@ -106,46 +106,46 @@ static void leave(Phase phase) {
             volcano = -1;
             break;
         default:
-            break;                         // nothing was registered
+            break;                         // ⟦没有注册任何内容|nothing was registered⟧
     }
 }
 
 static int removeDisaster(int id) {
-    if (id < 0) return -1;                 // not registered in this phase
-    if (disasterRemove(world, id) != 0)    // 0 = ERR_OK, 3 = stale id
+    if (id < 0) return -1;                 // ⟦本阶段未注册|not registered in this phase⟧
+    if (disasterRemove(world, id) != 0)    // ⟦0 = ERR_OK，3 = 过期 ID|0 = ERR_OK, 3 = stale id⟧
         throw new IllegalStateException("disaster remove: " + abiLastErrorCode());
     return -1;
 }"##;
 
-const TL_WRECK: &str = r##"// Java -- the set: ground, pile, witness, three fracture huts.
+const TL_WRECK: &str = r##"// ⟦Java -- 场景：地面、颗粒堆、见证球、三座碎裂小屋。|Java -- the set: ground, pile, witness, three fracture huts.⟧
 static void buildScene(Arena arena) {
     long ground = worldInsertRigidBody(world, rigidBodyBuilderBuild(rigidBodyBuilderCreate(1)));
     worldInsertColliderWithParent(world,
             colliderBuilderBuild(colliderBuilderCreateObb(0, -0.5, 0, 100, 0.5, 100, 0, 0, 0, 1)),
             ground);
 
-    // One DEM pile for every piece: gravity (0, -9.81, 0), 0.25 m grains.
+    // ⟦每一块碎片共用一个 DEM 堆：重力 (0, -9.81, 0)，0.25 m 颗粒。|One DEM pile for every piece: gravity (0, -9.81, 0), 0.25 m grains.⟧
     long pileRaw = softGranularCreate(world, 0, -9.81, 0, 0.25, 2.0e5, 40.0, 0.6, 0.2);
     if (pileRaw < 0) throw new IllegalStateException("pile: " + abiLastErrorCode());
     pile = (int) pileRaw;
 
-    // The witness: a 1 m stone sphere 8 m from the vent, inside the plume.
-    long wb = rigidBodyBuilderCreate(0);                   // 0 = BodyStatus_Dynamic
+    // ⟦见证物：一个 1 m 的石球，距喷口 8 m，位于烟柱内。|The witness: a 1 m stone sphere 8 m from the vent, inside the plume.⟧
+    long wb = rigidBodyBuilderCreate(0);                   // ⟦0 = BodyStatus_Dynamic|0 = BodyStatus_Dynamic⟧
     rigidBodyBuilderSetTranslation(wb, 0, 1, 8);
     witness = worldInsertRigidBody(world, rigidBodyBuilderBuild(wb));
     long sphere = colliderBuilderCreateSphere(0, 0, 0, 1.0);
-    colliderBuilderSetDensity(sphere, 2700.0);             // kg/m3
+    colliderBuilderSetDensity(sphere, 2700.0);             // ⟦kg/m3|kg/m3⟧
     worldInsertColliderWithParent(world, colliderBuilderBuild(sphere), witness);
 
-    // FractureMaterial is five f64 slots, in this order.
+    // ⟦FractureMaterial 是五个 f64 槽位，按此顺序排列。|FractureMaterial is five f64 slots, in this order.⟧
     MemorySegment material = arena.allocate(40);
-    material.set(ValueLayout.JAVA_DOUBLE, 0, 30e9);        // youngs_modulus (Pa)
-    material.set(ValueLayout.JAVA_DOUBLE, 8, 0.2);         // poisson_ratio
-    material.set(ValueLayout.JAVA_DOUBLE, 16, 1.0e6);      // fracture_toughness
-    material.set(ValueLayout.JAVA_DOUBLE, 24, 100.0);      // surface_energy
-    material.set(ValueLayout.JAVA_DOUBLE, 32, 2700.0);     // density (kg/m3)
+    material.set(ValueLayout.JAVA_DOUBLE, 0, 30e9);        // ⟦youngs_modulus (Pa)|youngs_modulus (Pa)⟧
+    material.set(ValueLayout.JAVA_DOUBLE, 8, 0.2);         // ⟦poisson_ratio|poisson_ratio⟧
+    material.set(ValueLayout.JAVA_DOUBLE, 16, 1.0e6);      // ⟦fracture_toughness|fracture_toughness⟧
+    material.set(ValueLayout.JAVA_DOUBLE, 24, 100.0);      // ⟦surface_energy|surface_energy⟧
+    material.set(ValueLayout.JAVA_DOUBLE, 32, 2700.0);     // ⟦density (kg/m3)|density (kg/m3)⟧
 
-    // Eight seeds on a 2 x 2 x 2 lattice inside the local box.
+    // ⟦局部盒体内 2 x 2 x 2 晶格上的八个种子点。|Eight seeds on a 2 x 2 x 2 lattice inside the local box.⟧
     MemorySegment seeds = arena.allocate(8 * 24L);
     int s = 0;
     for (int ix = 0; ix < 2; ix++)
@@ -159,29 +159,29 @@ static void buildScene(Arena arena) {
 
     for (int i = 0; i < huts.length; i++) {
         long raw = fractureMeshBodyCreateWithVoronoi(world,
-                1 /* ShapeType_Cuboid */, 0.5, 0.6, 0.5, 0,    // half extents; d unused
-                -3.0 + i * 3.0, 0.6, 0,                        // centre: base at y = 0
-                -0.5, -0.6, -0.5, 0.5, 0.6, 0.5,               // fracture box, local space
+                1 /* ⟦ShapeType_Cuboid|ShapeType_Cuboid⟧ */, 0.5, 0.6, 0.5, 0,    // ⟦半尺寸；d 未使用|half extents; d unused⟧
+                -3.0 + i * 3.0, 0.6, 0,                        // ⟦中心：底面位于 y = 0|centre: base at y = 0⟧
+                -0.5, -0.6, -0.5, 0.5, 0.6, 0.5,               // ⟦碎裂盒，局部空间|fracture box, local space⟧
                 seeds.address(), 8, material.address(),
-                0 /* connect_fragments */, 0.05 /* edge_shrink */);
-        if (raw == 0xFFFF_FFFFL)                               // u32::MAX: rejected
+                0 /* ⟦connect_fragments|connect_fragments⟧ */, 0.05 /* ⟦edge_shrink|edge_shrink⟧ */);
+        if (raw == 0xFFFF_FFFFL)                               // ⟦u32::MAX：被拒绝|u32::MAX: rejected⟧
             throw new IllegalStateException("hut " + i + ": " + abiLastErrorCode());
         huts[i] = (int) raw;
 
-        // Every piece is below 1 m of largest half-extent, so it becomes a grain
-        // in the pile instead of an independent rigid fragment body.
+        // ⟦每一片的最大半尺寸都小于 1 m，因此它会成为一颗颗粒|Every piece is below 1 m of largest half-extent, so it becomes a grain⟧
+        // ⟦进入堆中，而不是独立的刚体碎片。|in the pile instead of an independent rigid fragment body.⟧
         if (!fractureMeshBodyLinkGranularDebris(world, huts[i], pile, 1.0, 50.0, 0.25))
             throw new IllegalStateException("debris link: " + abiLastErrorCode());
     }
 }
 
-// The report's two wreckage reads: the fracture flag is asked by mesh id, and
-// the pile answers with a u32 particle count (0xFFFFFFFF for an unknown id).
+// ⟦报告的两项残骸读取：碎裂标志按网格 ID 查询，而|The report's two wreckage reads: the fracture flag is asked by mesh id, and⟧
+// ⟦颗粒堆以 u32 粒子数作答（未知 ID 为 0xFFFFFFFF）。|the pile answers with a u32 particle count (0xFFFFFFFF for an unknown id).⟧
 static int fracturedCount() {
     int n = 0;
     for (int mesh : huts) {
         boolean broken = fractureMeshBodyIsFractured(world, mesh);
-        if (abiLastErrorCode() != 0)              // false also answers for a stale id
+        if (abiLastErrorCode() != 0)              // ⟦过期 ID 也会回答 false|false also answers for a stale id⟧
             throw new IllegalStateException("mesh " + mesh + ": " + abiLastErrorCode());
         if (broken) n++;
     }
@@ -192,7 +192,7 @@ static long grainCount() {
     return softGranularParticleCount(world, pile);
 }"##;
 
-const TL_STEP: &str = r##"// Java -- one frame: both families are ticked, then the world steps.
+const TL_STEP: &str = r##"// ⟦Java -- 一帧：两族模块先推进，然后世界步进。|Java -- one frame: both families are ticked, then the world steps.⟧
 static void step() {
     if (disasterAdvance(world, DT) != 0)
         throw new IllegalStateException("advance: " + abiLastErrorCode());
@@ -203,10 +203,10 @@ static void step() {
     if (volcanoAdvance(world, DT) != 0)
         throw new IllegalStateException("volcano advance: " + abiLastErrorCode());
     if (volcanoApply(world, DT,
-            1_200.0,                        // melt point (K)
-            0.2,                            // melt rate at twice the superheat, per second
-            0.8,                            // heat exchange rate (1/s)
-            1,                              // wake up
+            1_200.0,                        // ⟦熔点（K）|melt point (K)⟧
+            0.2,                            // ⟦两倍过热度下的熔化率，每秒|melt rate at twice the superheat, per second⟧
+            0.8,                            // ⟦热交换率（1/s）|heat exchange rate (1/s)⟧
+            1,                              // ⟦唤醒|wake up⟧
             bombCount.address(), meltedOut.address(), 8, meltedOutCount.address()) != 0)
         throw new IllegalStateException("volcano apply: " + abiLastErrorCode());
 
@@ -214,7 +214,7 @@ static void step() {
     if (abiLastErrorCode() != 0)
         throw new IllegalStateException("step: " + abiLastErrorCode());
 
-    // Read the counters after the step: state and counts describe the same frame.
+    // ⟦步进后读取计数器：状态和计数描述同一帧。|Read the counters after the step: state and counts describe the same frame.⟧
     long wind  = Integer.toUnsignedLong(outBodies.get(ValueLayout.JAVA_INT, 0));
     long hail  = Integer.toUnsignedLong(outImpacts.get(ValueLayout.JAVA_INT, 0));
     long bombs = Integer.toUnsignedLong(bombCount.get(ValueLayout.JAVA_INT, 0));
@@ -225,26 +225,26 @@ static void step() {
     phaseMelted += melt;  allMelted += melt;
 }"##;
 
-const TL_REPORT: &str = r##"// Java -- the report is read-only: it never registers, removes or steps.
+const TL_REPORT: &str = r##"// ⟦Java -- 报告是只读的：它从不注册、移除或步进。|Java -- the report is read-only: it never registers, removes or steps.⟧
 static void report(Arena arena) {
     int fractured = fracturedCount();
     long grains = grainCount();
 
-    MemorySegment pose = arena.allocate(24);   // Vec3 = 3 x f64
+    MemorySegment pose = arena.allocate(24);   // ⟦Vec3 = 3 个 f64|Vec3 = 3 x f64⟧
     MemorySegment vel  = arena.allocate(24);
-    MemorySegment temp = arena.allocate(8);    // f64, kelvin
+    MemorySegment temp = arena.allocate(8);    // ⟦f64，开尔文|f64, kelvin⟧
 
     rigidBodyGetTranslationOut(world, witness, pose.address());
     rigidBodyGetLinvelOut(world, witness, vel.address());
     double mass = rigidBodyGetMass(world, witness);
 
-    // Read the status last: a live handle clears the error slot, a dead one
-    // reports Fixed (1) and leaves ERR_NOT_FOUND (3) behind.
-    int status = rigidBodyGetStatus(world, witness);   // 0 = BodyStatus_Dynamic
+    // ⟦最后读取状态：有效句柄会清除错误槽，失效句柄|Read the status last: a live handle clears the error slot, a dead one⟧
+    // ⟦报告 Fixed（1），并留下 ERR_NOT_FOUND（3）。|reports Fixed (1) and leaves ERR_NOT_FOUND (3) behind.⟧
+    int status = rigidBodyGetStatus(world, witness);   // ⟦0 = BodyStatus_Dynamic|0 = BodyStatus_Dynamic⟧
     int why = abiLastErrorCode();
 
-    // The thermal state outlives the source: volcanoRemove keeps it, so this
-    // still answers ERR_OK after the eruption phase ended.
+    // ⟦热状态比源更持久：volcanoRemove 会保留它，因此这里|The thermal state outlives the source: volcanoRemove keeps it, so this⟧
+    // ⟦在喷发阶段结束后仍回答 ERR_OK。|still answers ERR_OK after the eruption phase ended.⟧
     int thermal = volcanoBodyTemperature(world, witness, temp.address());
 
     System.out.printf("fractured %d/%d, grains %d, wind %d, hail %d, bombs %d, melted %d%n",
@@ -263,8 +263,8 @@ static void report(Arena arena) {
                 temp.get(ValueLayout.JAVA_DOUBLE, 0));
 }"##;
 
-const TL_ALL: &str = r##"// One program for the whole timeline: set, state machine, two modules per
-// frame, cleanup and a read-only report.
+const TL_ALL: &str = r##"// ⟦整个时间线的单个程序：场景、状态机、每帧两个模块、|One program for the whole timeline: set, state machine, two modules per⟧
+// ⟦清理以及一份只读报告。|frame, cleanup and a read-only report.⟧
 package org.polaris2023.tutorial;
 
 import java.lang.foreign.Arena;
@@ -297,7 +297,7 @@ public final class Timeline {
     static long allWind, allHail, allBombs, allMelted;
 
     public static void main(String[] args) {
-        System.load(args[0]);                       // libmps.so / mps.dll / libmps.dylib
+        System.load(args[0]);                       // ⟦libmps.so / mps.dll / libmps.dylib|libmps.so / mps.dll / libmps.dylib⟧
         world = worldCreate(0, -9.81, 0);
         if (world == 0)
             throw new IllegalStateException("worldCreate: " + abiLastErrorCode());
@@ -307,7 +307,7 @@ public final class Timeline {
             outBodies      = arena.allocate(4);
             outImpacts     = arena.allocate(4);
             bombCount      = arena.allocate(4);
-            meltedOut      = arena.allocate(8 * 8L);   // up to 8 raw handles
+            meltedOut      = arena.allocate(8 * 8L);   // ⟦最多 8 个原始句柄|up to 8 raw handles⟧
             meltedOutCount = arena.allocate(4);
 
             buildScene(arena);
@@ -317,18 +317,18 @@ public final class Timeline {
             for (int frame = 0; frame < END; frame++) {
                 Phase next = phaseAt(frame);
                 if (next != phase) {
-                    leave(phase);                   // remove at the old phase's end
-                    enter(next);                    // add at the new phase's start
+                    leave(phase);                   // ⟦在旧阶段结束时移除|remove at the old phase's end⟧
+                    enter(next);                    // ⟦在新阶段开始时添加|add at the new phase's start⟧
                     phase = next;
                 }
                 step();
             }
-            leave(phase);                           // the cleanup phase ends at END
+            leave(phase);                           // ⟦清理阶段在 END 结束|the cleanup phase ends at END⟧
 
             report(arena);
         } finally {
             for (int mesh : huts)
-                fractureMeshBodyRemove(world, mesh);   // a no-op after a break
+                fractureMeshBodyRemove(world, mesh);   // ⟦break 后是空操作|a no-op after a break⟧
             worldDestroy(world);
         }
     }
@@ -360,11 +360,11 @@ public final class Timeline {
         worldInsertColliderWithParent(world, colliderBuilderBuild(sphere), witness);
 
         MemorySegment material = arena.allocate(40);
-        material.set(ValueLayout.JAVA_DOUBLE, 0, 30e9);    // youngs_modulus (Pa)
-        material.set(ValueLayout.JAVA_DOUBLE, 8, 0.2);     // poisson_ratio
-        material.set(ValueLayout.JAVA_DOUBLE, 16, 1.0e6);  // fracture_toughness
-        material.set(ValueLayout.JAVA_DOUBLE, 24, 100.0);  // surface_energy
-        material.set(ValueLayout.JAVA_DOUBLE, 32, 2700.0); // density (kg/m3)
+        material.set(ValueLayout.JAVA_DOUBLE, 0, 30e9);    // ⟦youngs_modulus (Pa)|youngs_modulus (Pa)⟧
+        material.set(ValueLayout.JAVA_DOUBLE, 8, 0.2);     // ⟦poisson_ratio|poisson_ratio⟧
+        material.set(ValueLayout.JAVA_DOUBLE, 16, 1.0e6);  // ⟦fracture_toughness|fracture_toughness⟧
+        material.set(ValueLayout.JAVA_DOUBLE, 24, 100.0);  // ⟦surface_energy|surface_energy⟧
+        material.set(ValueLayout.JAVA_DOUBLE, 32, 2700.0); // ⟦density (kg/m3)|density (kg/m3)⟧
 
         MemorySegment seeds = arena.allocate(8 * 24L);
         int s = 0;
@@ -379,11 +379,11 @@ public final class Timeline {
 
         for (int i = 0; i < huts.length; i++) {
             long raw = fractureMeshBodyCreateWithVoronoi(world,
-                    1 /* ShapeType_Cuboid */, 0.5, 0.6, 0.5, 0,
+                    1 /* ⟦ShapeType_Cuboid|ShapeType_Cuboid⟧ */, 0.5, 0.6, 0.5, 0,
                     -3.0 + i * 3.0, 0.6, 0,
                     -0.5, -0.6, -0.5, 0.5, 0.6, 0.5,
                     seeds.address(), 8, material.address(),
-                    0 /* connect_fragments */, 0.05 /* edge_shrink */);
+                    0 /* ⟦connect_fragments|connect_fragments⟧ */, 0.05 /* ⟦edge_shrink|edge_shrink⟧ */);
             if (raw == 0xFFFF_FFFFL)
                 throw new IllegalStateException("hut " + i + ": " + abiLastErrorCode());
             huts[i] = (int) raw;
@@ -535,9 +535,9 @@ public final class Timeline {
     }
 }"##;
 
-const TL_ALL_C: &str = r##"/* timeline.c -- the whole timeline: set, state machine, two modules per frame,
-   cleanup and a read-only report.
-   Build: cc timeline.c -I crates/mps-core/include -L target/release -lmps -lm */
+const TL_ALL_C: &str = r##"/* ⟦timeline.c -- 整个时间线：场景、状态机、每帧两个模块、|timeline.c -- the whole timeline: set, state machine, two modules per frame,⟧
+   ⟦清理以及一份只读报告。|cleanup and a read-only report.⟧
+   ⟦构建：cc timeline.c -I crates/mps-core/include -L target/release -lmps -lm|Build: cc timeline.c -I crates/mps-core/include -L target/release -lmps -lm⟧ */
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -618,7 +618,7 @@ static void build_scene(struct Scene *s) {
                 seeds[i].z = -0.25 + iz * 0.5;
             }
 
-    struct ShapeDesc shape = { 1 /* ShapeType_Cuboid */, 0.5, 0.6, 0.5, 0.0 };
+    struct ShapeDesc shape = { 1 /* ⟦ShapeType_Cuboid|ShapeType_Cuboid⟧ */, 0.5, 0.6, 0.5, 0.0 };
     for (int i = 0; i < 3; i++) {
         s->huts[i] = fracture_mesh_body_create_with_voronoi(
             s->world, shape, (struct Vec3){ -3.0 + i * 3.0, 0.6, 0.0 },
@@ -763,18 +763,18 @@ int main(void) {
     for (int frame = 0; frame < END; frame++) {
         enum Phase next = phase_at(frame);
         if (next != phase) {
-            leave(&s, phase);          /* remove at the old phase's end */
-            enter(&s, next);           /* add at the new phase's start */
+            leave(&s, phase);          /* ⟦在旧阶段结束时移除|remove at the old phase's end⟧ */
+            enter(&s, next);           /* ⟦在新阶段开始时添加|add at the new phase's start⟧ */
             phase = next;
         }
         step(&s);
     }
-    leave(&s, phase);                  /* the cleanup phase ends at END */
+    leave(&s, phase);                  /* ⟦清理阶段在 END 结束|the cleanup phase ends at END⟧ */
 
     report(&s);
 
     for (int i = 0; i < 3; i++)
-        fracture_mesh_body_remove(s.world, s.huts[i]);   /* a no-op after a break */
+        fracture_mesh_body_remove(s.world, s.huts[i]);   /* ⟦break 后是空操作|a no-op after a break⟧ */
     world_destroy(s.world);
     return 0;
 }"##;
@@ -788,7 +788,7 @@ import java.nio.file.Path;
 
 import static java.lang.foreign.ValueLayout.*;
 
-/** The complete timeline with no binding layer: one world, five phases. */
+/** ⟦无绑定层的完整时间线：一个世界，五个阶段。|The complete timeline with no binding layer: one world, five phases.⟧ */
 public final class TimelineFfm {
     static final int FPS = 60;
     static final double DT = 1.0 / FPS;
@@ -870,14 +870,14 @@ public final class TimelineFfm {
                 (MemorySegment) api.colliderBuild.invokeExact(
                         (MemorySegment) api.obbBuilder.invokeExact(groundObb)), ground);
 
-        // One DEM pile for every piece: gravity (0, -9.81, 0), 0.25 m grains.
+        // ⟦每一块碎片共用一个 DEM 堆：重力 (0, -9.81, 0)，0.25 m 颗粒。|One DEM pile for every piece: gravity (0, -9.81, 0), 0.25 m grains.⟧
         int pileRaw = (int) api.granularCreate.invokeExact(world, vec(arena, 0.0, -9.81, 0.0),
                 0.25, 2.0e5, 40.0, 0.6, 0.2);
         if (pileRaw == -1) throw new IllegalStateException("pile");
         pile = pileRaw;
 
-        // The witness: a 1 m stone sphere 8 m from the vent, inside the plume.
-        MemorySegment wb = (MemorySegment) api.bodyBuilder.invokeExact(0);   // dynamic
+        // ⟦见证物：一个 1 m 的石球，距喷口 8 m，位于烟柱内。|The witness: a 1 m stone sphere 8 m from the vent, inside the plume.⟧
+        MemorySegment wb = (MemorySegment) api.bodyBuilder.invokeExact(0);   // ⟦动态|dynamic⟧
         api.bodyAt.invokeExact(wb, vec(arena, 0.0, 1.0, 8.0));
         witness = (long) api.insertBody.invokeExact(world,
                 (MemorySegment) api.bodyBuild.invokeExact(wb));
@@ -887,19 +887,19 @@ public final class TimelineFfm {
         sphere.set(JAVA_DOUBLE, 16, 0.0);
         sphere.set(JAVA_DOUBLE, 24, 1.0);
         MemorySegment sphereBuilder = (MemorySegment) api.sphereBuilder.invokeExact(sphere);
-        api.colliderDensity.invokeExact(sphereBuilder, 2700.0);   // kg/m3
+        api.colliderDensity.invokeExact(sphereBuilder, 2700.0);   // ⟦kg/m3|kg/m3⟧
         api.insertChild.invokeExact(world,
                 (MemorySegment) api.colliderBuild.invokeExact(sphereBuilder), witness);
 
-        // FractureMaterial is five f64 slots, in this order.
+        // ⟦FractureMaterial 是五个 f64 槽位，按此顺序排列。|FractureMaterial is five f64 slots, in this order.⟧
         MemorySegment material = arena.allocate(MATERIAL);
-        material.set(JAVA_DOUBLE, 0, 30e9);        // youngs_modulus (Pa)
-        material.set(JAVA_DOUBLE, 8, 0.2);         // poisson_ratio
-        material.set(JAVA_DOUBLE, 16, 1.0e6);      // fracture_toughness
-        material.set(JAVA_DOUBLE, 24, 100.0);      // surface_energy
-        material.set(JAVA_DOUBLE, 32, 2700.0);     // density (kg/m3)
+        material.set(JAVA_DOUBLE, 0, 30e9);        // ⟦youngs_modulus (Pa)|youngs_modulus (Pa)⟧
+        material.set(JAVA_DOUBLE, 8, 0.2);         // ⟦poisson_ratio|poisson_ratio⟧
+        material.set(JAVA_DOUBLE, 16, 1.0e6);      // ⟦fracture_toughness|fracture_toughness⟧
+        material.set(JAVA_DOUBLE, 24, 100.0);      // ⟦surface_energy|surface_energy⟧
+        material.set(JAVA_DOUBLE, 32, 2700.0);     // ⟦density (kg/m3)|density (kg/m3)⟧
 
-        // Eight seeds on a 2 x 2 x 2 lattice inside the local box.
+        // ⟦局部盒体内 2 x 2 x 2 晶格上的八个种子点。|Eight seeds on a 2 x 2 x 2 lattice inside the local box.⟧
         MemorySegment seeds = arena.allocate(8 * 24L);
         int s = 0;
         for (int ix = 0; ix < 2; ix++)
@@ -912,8 +912,8 @@ public final class TimelineFfm {
                 }
 
         MemorySegment shape = arena.allocate(SHAPE);
-        shape.set(JAVA_INT, 0, 1);                  // ShapeType_Cuboid
-        shape.set(JAVA_DOUBLE, 8, 0.5);             // half extents; d unused
+        shape.set(JAVA_INT, 0, 1);                  // ⟦ShapeType_Cuboid|ShapeType_Cuboid⟧
+        shape.set(JAVA_DOUBLE, 8, 0.5);             // ⟦半尺寸；d 未使用|half extents; d unused⟧
         shape.set(JAVA_DOUBLE, 16, 0.6);
         shape.set(JAVA_DOUBLE, 24, 0.5);
 
@@ -926,7 +926,7 @@ public final class TimelineFfm {
             if (raw == -1) throw new IllegalStateException("hut " + i);
             huts[i] = raw;
 
-            // Every piece is below 1 m of largest half-extent, so it becomes a grain.
+            // ⟦每一片的最大半尺寸都小于 1 m，因此它会成为一颗颗粒。|Every piece is below 1 m of largest half-extent, so it becomes a grain.⟧
             if ((byte) api.linkDebris.invokeExact(world, huts[i], pile, 1.0, 50.0, 0.25) == 0)
                 throw new IllegalStateException("debris link " + i);
         }
@@ -1019,7 +1019,7 @@ public final class TimelineFfm {
         if ((int) api.lastError.invokeExact() != 0)
             throw new IllegalStateException("step");
 
-        // Read the counters after the step: state and counts describe the same frame.
+        // ⟦步进后读取计数器：状态和计数描述同一帧。|Read the counters after the step: state and counts describe the same frame.⟧
         long wind  = Integer.toUnsignedLong(outBodies.get(JAVA_INT, 0));
         long hailN = Integer.toUnsignedLong(outImpacts.get(JAVA_INT, 0));
         long bombs = Integer.toUnsignedLong(bombCount.get(JAVA_INT, 0));
@@ -1034,7 +1034,7 @@ public final class TimelineFfm {
         int n = 0;
         for (int mesh : huts) {
             boolean broken = (byte) api.isFractured.invokeExact(world, mesh) != 0;
-            if ((int) api.lastError.invokeExact() != 0)   // false also answers for a stale id
+            if ((int) api.lastError.invokeExact() != 0)   // ⟦过期 ID 也会回答 false|false also answers for a stale id⟧
                 throw new IllegalStateException("mesh " + mesh);
             if (broken) n++;
         }
@@ -1056,7 +1056,7 @@ public final class TimelineFfm {
         api.translation.invokeExact(world, witness, pose);
         api.linvel.invokeExact(world, witness, vel);
         double mass = (double) api.mass.invokeExact(world, witness);
-        int status = (int) api.status.invokeExact(world, witness);   // 0 = dynamic
+        int status = (int) api.status.invokeExact(world, witness);   // ⟦0 = 动态|0 = dynamic⟧
         int why = (int) api.lastError.invokeExact();
         int thermal = (byte) api.temperature.invokeExact(world, witness, temp);
 
@@ -1169,7 +1169,7 @@ public final class TimelineFfm {
             outBodies      = arena.allocate(4);
             outImpacts     = arena.allocate(4);
             bombCount      = arena.allocate(4);
-            meltedOut      = arena.allocate(8 * 8L);   // up to 8 raw handles
+            meltedOut      = arena.allocate(8 * 8L);   // ⟦最多 8 个原始句柄|up to 8 raw handles⟧
             meltedOutCount = arena.allocate(4);
 
             buildScene(arena);
@@ -1179,18 +1179,18 @@ public final class TimelineFfm {
             for (int frame = 0; frame < END; frame++) {
                 Phase next = phaseAt(frame);
                 if (next != phase) {
-                    leave(phase);       // remove at the old phase's end
-                    enter(next, arena); // add at the new phase's start
+                    leave(phase);       // ⟦在旧阶段结束时移除|remove at the old phase's end⟧
+                    enter(next, arena); // ⟦在新阶段开始时添加|add at the new phase's start⟧
                     phase = next;
                 }
                 step();
             }
-            leave(phase);               // the cleanup phase ends at END
+            leave(phase);               // ⟦清理阶段在 END 结束|the cleanup phase ends at END⟧
 
             report(arena);
 
             for (int mesh : huts)
-                a.removeMesh.invokeExact(world, mesh);   // a no-op after a break
+                a.removeMesh.invokeExact(world, mesh);   // ⟦break 后是空操作|a no-op after a break⟧
             a.destroy.invokeExact(world);
         }
     }
@@ -1205,9 +1205,9 @@ public final class TimelineFfm {
     }
 }"##;
 
-const TL_ALL_RUST: &str = r##"// timeline.rs -- the whole timeline on the public C ABI: `#[repr(C)]` mirrors
-// of the header's value types and `unsafe extern "C"` declarations of its
-// exports. The phase table is the only state; the world holds the rest.
+const TL_ALL_RUST: &str = r##"// ⟦timeline.rs -- 公共 C ABI 上的整个时间线：`#[repr(C)]` 镜像|timeline.rs -- the whole timeline on the public C ABI: `#[repr(C)]` mirrors⟧
+// ⟦头文件值类型，以及其|of the header's value types and `unsafe extern "C"` declarations of its⟧
+// ⟦导出符号的 `unsafe extern "C"` 声明。阶段表是唯一的状态；世界保存其余内容。|exports. The phase table is the only state; the world holds the rest.⟧
 use std::ffi::{c_char, c_void, CStr};
 
 const FPS: i32 = 60;
@@ -1218,36 +1218,36 @@ const TYPHOON_END: i32 = 33 * FPS;
 const STORM_END: i32 = 57 * FPS;
 const ERUPTION_END: i32 = 75 * FPS;
 
-/// struct Vec3 { double x, y, z; }
+/// ⟦struct Vec3 { double x, y, z; }|struct Vec3 { double x, y, z; }⟧
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct Vec3 { x: f64, y: f64, z: f64 }
 
-/// struct Quat { double i, j, k, w; }
+/// ⟦struct Quat { double i, j, k, w; }|struct Quat { double i, j, k, w; }⟧
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct Quat { i: f64, j: f64, k: f64, w: f64 }
 
-/// struct Sphere { Vec3 center; double radius; }
+/// ⟦struct Sphere { Vec3 center; double radius; }|struct Sphere { Vec3 center; double radius; }⟧
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct Sphere { center: Vec3, radius: f64 }
 
-/// struct Obb { Vec3 center; Vec3 half_extents; Quat rotation; }
+/// ⟦struct Obb { Vec3 center; Vec3 half_extents; Quat rotation; }|struct Obb { Vec3 center; Vec3 half_extents; Quat rotation; }⟧
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct Obb { center: Vec3, half_extents: Vec3, rotation: Quat }
 
-/// struct Bool { uint8_t _0; } -- one byte, passed and returned by value.
+/// ⟦struct Bool { uint8_t _0; } -- 一个字节，按值传入和返回。|struct Bool { uint8_t _0; } -- one byte, passed and returned by value.⟧
 #[repr(C)]
 struct Bool { _0: u8 }
 
-/// struct ShapeDesc { uint32_t shape_type; double a, b, c, d; }
+/// ⟦struct ShapeDesc { uint32_t shape_type; double a, b, c, d; }|struct ShapeDesc { uint32_t shape_type; double a, b, c, d; }⟧
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct ShapeDesc { shape_type: u32, a: f64, b: f64, c: f64, d: f64 }
 
-/// struct FractureMaterial { double youngs_modulus, poisson_ratio, ...; }
+/// ⟦struct FractureMaterial { double youngs_modulus, poisson_ratio, ...; }|struct FractureMaterial { double youngs_modulus, poisson_ratio, ...; }⟧
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct FractureMaterial {
@@ -1393,7 +1393,7 @@ unsafe extern "C" {
     fn last_error_message() -> *const c_char;
 }
 
-/// The C ABI reports failure through the thread-local error slot, never a panic.
+/// ⟦C ABI 通过线程局部错误槽报告失败，从不 panic。|The C ABI reports failure through the thread-local error slot, never a panic.⟧
 fn fail(context: &str) -> ! {
     let code = unsafe { last_error_code() };
     let message = unsafe { CStr::from_ptr(last_error_message()) };
@@ -1461,7 +1461,7 @@ fn build_scene(s: &mut Scene) {
     unsafe {
         let ground = world_insert_rigid_body(
             s.world,
-            rigid_body_builder_build(rigid_body_builder_create(1)), // BodyStatus_Fixed
+            rigid_body_builder_build(rigid_body_builder_create(1)), // ⟦BodyStatus_Fixed|BodyStatus_Fixed⟧
         );
         let slab = Obb {
             center: Vec3 { x: 0.0, y: -0.5, z: 0.0 },
@@ -1487,7 +1487,7 @@ fn build_scene(s: &mut Scene) {
             fail("pile");
         }
 
-        let builder = rigid_body_builder_create(0); // BodyStatus_Dynamic
+        let builder = rigid_body_builder_create(0); // ⟦BodyStatus_Dynamic|BodyStatus_Dynamic⟧
         rigid_body_builder_set_translation(builder, Vec3 { x: 0.0, y: 1.0, z: 8.0 });
         s.witness = world_insert_rigid_body(s.world, rigid_body_builder_build(builder));
         let sphere = collider_builder_create_sphere(Sphere {
@@ -1522,7 +1522,7 @@ fn build_scene(s: &mut Scene) {
             }
         }
 
-        let shape = ShapeDesc { shape_type: 1 /* Cuboid */, a: 0.5, b: 0.6, c: 0.5, d: 0.0 };
+        let shape = ShapeDesc { shape_type: 1 /* ⟦Cuboid|Cuboid⟧ */, a: 0.5, b: 0.6, c: 0.5, d: 0.0 };
         for i in 0..3 {
             s.huts[i] = fracture_mesh_body_create_with_voronoi(
                 s.world,
@@ -1533,8 +1533,8 @@ fn build_scene(s: &mut Scene) {
                 seeds.as_ptr(),
                 8,
                 material,
-                BOOL_FALSE, // connect_fragments
-                0.05,       // edge_shrink
+                BOOL_FALSE, // ⟦connect_fragments|connect_fragments⟧
+                0.05,       // ⟦edge_shrink|edge_shrink⟧
             );
             if s.huts[i] == u32::MAX {
                 fail("hut");
@@ -1822,18 +1822,18 @@ fn main() {
         for frame in 0..END {
             let next = phase_at(frame);
             if next != phase {
-                leave(&mut scene, phase); // remove at the old phase's end
-                enter(&mut scene, next); // add at the new phase's start
+                leave(&mut scene, phase); // ⟦在旧阶段结束时移除|remove at the old phase's end⟧
+                enter(&mut scene, next); // ⟦在新阶段开始时添加|add at the new phase's start⟧
                 phase = next;
             }
             step(&mut scene);
         }
-        leave(&mut scene, phase); // the cleanup phase ends at END
+        leave(&mut scene, phase); // ⟦清理阶段在 END 结束|the cleanup phase ends at END⟧
 
         report(&scene);
 
         for hut in scene.huts {
-            fracture_mesh_body_remove(world, hut); // a no-op after a break
+            fracture_mesh_body_remove(world, hut); // ⟦break 后是空操作|a no-op after a break⟧
         }
         world_destroy(world);
     }
@@ -1923,11 +1923,11 @@ pub fn TimelineTutorial() -> Element {
             h2 { class: "section-heading", { t!("tl-s2-title") } }
             p { class: "p-lead", { t!("tl-s2-p1") } }
             div { class: "code-block",
-                pre { code { { TL_CLOCK } } }
+                pre { code { { crate::code_loc::loc(TL_CLOCK) } } }
             }
             p { class: "p-muted", { t!("tl-s2-p2") } }
             div { class: "code-block",
-                pre { code { { TL_SOURCES } } }
+                pre { code { { crate::code_loc::loc(TL_SOURCES) } } }
             }
             div { class: "callout-note",
                 p { { t!("tl-s2-note") } }
@@ -1940,7 +1940,7 @@ pub fn TimelineTutorial() -> Element {
             h2 { class: "section-heading", { t!("tl-s3-title") } }
             p { class: "p-lead", { t!("tl-s3-p1") } }
             div { class: "code-block",
-                pre { code { { TL_WRECK } } }
+                pre { code { { crate::code_loc::loc(TL_WRECK) } } }
             }
             p { class: "p-muted", { t!("tl-s3-p2") } }
             p { class: "p-muted", { t!("tl-s3-p3") } }
@@ -1951,7 +1951,7 @@ pub fn TimelineTutorial() -> Element {
             h2 { class: "section-heading", { t!("tl-s4-title") } }
             p { class: "p-lead", { t!("tl-s4-p1") } }
             div { class: "code-block",
-                pre { code { { TL_STEP } } }
+                pre { code { { crate::code_loc::loc(TL_STEP) } } }
             }
             p { class: "p-muted", { t!("tl-s4-p2") } }
             p { class: "p-muted", { t!("tl-s4-p3") } }
@@ -1962,7 +1962,7 @@ pub fn TimelineTutorial() -> Element {
             h2 { class: "section-heading", { t!("tl-s5-title") } }
             p { class: "p-lead", { t!("tl-s5-p1") } }
             div { class: "code-block",
-                pre { code { { TL_REPORT } } }
+                pre { code { { crate::code_loc::loc(TL_REPORT) } } }
             }
             p { class: "p-muted", { t!("tl-s5-p2") } }
             p { class: "p-muted", { t!("tl-s5-p3") } }
@@ -1975,10 +1975,10 @@ pub fn TimelineTutorial() -> Element {
             div { class: "code-lang-group",
                 // Four frames: the C ABI is the reference, the JNI and FFM hosts
                 // reach the same exports, and the Rust host links them directly.
-                pre { "data-lang": "c", code { { TL_ALL_C } } }
-                pre { "data-lang": "jni", code { { TL_ALL } } }
-                pre { "data-lang": "ffm", code { { TL_ALL_FFM } } }
-                pre { "data-lang": "rust", code { { TL_ALL_RUST } } }
+                pre { "data-lang": "c", code { { crate::code_loc::loc(TL_ALL_C) } } }
+                pre { "data-lang": "jni", code { { crate::code_loc::loc(TL_ALL) } } }
+                pre { "data-lang": "ffm", code { { crate::code_loc::loc(TL_ALL_FFM) } } }
+                pre { "data-lang": "rust", code { { crate::code_loc::loc(TL_ALL_RUST) } } }
             }
             p { class: "p-muted", { t!("tl-s6-p2") } }
         }

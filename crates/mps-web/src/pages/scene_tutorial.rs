@@ -6,7 +6,7 @@ use dioxus_i18n::t;
 // start an interpolation. Interpolating the constant as an expression renders
 // the text verbatim.
 
-const SCENE_REQUEST_C: &str = r##"// A static box is one ColliderRequest. No builder, no per-shape insert.
+const SCENE_REQUEST_C: &str = r##"// ⟦一个静态盒子就是一个 ColliderRequest。无需构建器，也无需逐形状插入。|A static box is one ColliderRequest. No builder, no per-shape insert.⟧
 #define COLS 20
 #define ROWS 20
 #define STATIC_COUNT (COLS * ROWS + 2)
@@ -18,17 +18,17 @@ static struct InteractionGroupsDesc pair(unsigned memberships, unsigned filter) 
 
 static void cuboid_request(struct ColliderRequest *r, double x, double y, double z,
                            double hx, double hy, double hz, double tilt_x) {
-    r->shape.shape_type = 1;                  // ShapeType: 1 = Cuboid
-    r->shape.a = hx;                          // half extents, all three must be > 0
+    r->shape.shape_type = 1;                  // ⟦ShapeType：1 = Cuboid|ShapeType: 1 = Cuboid⟧
+    r->shape.a = hx;                          // ⟦半尺寸，三者都必须 > 0|half extents, all three must be > 0⟧
     r->shape.b = hy;
     r->shape.c = hz;
     r->translation = (struct Vec3){ x, y, z };
     r->rotation = (struct Quat){ sin(0.5 * tilt_x), 0.0, 0.0, cos(0.5 * tilt_x) };
-    r->friction = 0.9;                        // identical on every part: one merge key
-    r->density = 1.0;                         // ignored: parentless shapes are static
-    r->collision_groups = pair(0x1u, 0x1u);   // never leave these at zero, see the pitfall
+    r->friction = 0.9;                        // ⟦每个部件都相同：同一个合并键|identical on every part: one merge key⟧
+    r->density = 1.0;                         // ⟦被忽略：无父体的形状是静态的|ignored: parentless shapes are static⟧
+    r->collision_groups = pair(0x1u, 0x1u);   // ⟦切勿将它们留为零，见“陷阱”一节|never leave these at zero, see the pitfall⟧
     r->solver_groups = pair(0x1u, 0x1u);
-    r->erosion_margin = 0.0;                  // 0 means: take the preset's margin
+    r->erosion_margin = 0.0;                  // ⟦0 表示：采用预设的边距|0 means: take the preset's margin⟧
 }
 
 static ColliderHandleRaw bake_static_scene(struct WorldHandle *world) {
@@ -42,46 +42,46 @@ static ColliderHandleRaw bake_static_scene(struct WorldHandle *world) {
     cuboid_request(&req[COLS * ROWS + 1], -8.0, 0.9,  8.0, 2.0, 0.1, 2.0, -0.35);
 
     struct Box3DPreset preset = box3d_preset_sticky();
-    ColliderHandleRaw handles[STATIC_COUNT];  // out_capacity must be at least count
+    ColliderHandleRaw handles[STATIC_COUNT];  // ⟦out_capacity 至少为 count|out_capacity must be at least count⟧
     uint32_t written = world_merge_static_shapes(world, req, STATIC_COUNT, preset,
                                                  handles, STATIC_COUNT);
-    return written == 1 ? handles[0] : 0;     // one handle for 402 requests
+    return written == 1 ? handles[0] : 0;     // ⟦402 个请求只生成一个句柄|one handle for 402 requests⟧
 }"##;
 
-const SCENE_GROUPS_C: &str = r##"// Memberships: what this part is. Filter: what it may touch. The ABI builds the
-// pair with the AND test, so both directions must agree.
-req[i].collision_groups     = (struct InteractionGroupsDesc){ 0x1u, 0x2u };  // scenery
+const SCENE_GROUPS_C: &str = r##"// ⟦成员组：这个部件是什么。过滤组：它可以接触什么。ABI 用|Memberships: what this part is. Filter: what it may touch. The ABI builds the⟧
+// ⟦与测试构建该配对，因此两个方向必须一致。|pair with the AND test, so both directions must agree.⟧
+req[i].collision_groups     = (struct InteractionGroupsDesc){ 0x1u, 0x2u };  // ⟦景物|scenery⟧
 req[i].solver_groups        = (struct InteractionGroupsDesc){ 0x1u, 0x2u };
-ball_req.collision_groups   = (struct InteractionGroupsDesc){ 0x2u, 0x1u };  // props
+ball_req.collision_groups   = (struct InteractionGroupsDesc){ 0x2u, 0x1u };  // ⟦道具|props⟧
 ball_req.solver_groups      = (struct InteractionGroupsDesc){ 0x2u, 0x1u };
 
-// active_events is a key field: set it on every request that has to report.
-req[i].active_events = 0x2;            // 0b0010 = ActiveEvents::CONTACT_FORCE_EVENTS
+// ⟦active_events 是键字段：每个需要上报的请求都要设置它。|active_events is a key field: set it on every request that has to report.⟧
+req[i].active_events = 0x2;            // ⟦0b0010 = ActiveEvents::CONTACT_FORCE_EVENTS|0b0010 = ActiveEvents::CONTACT_FORCE_EVENTS⟧
 
-// The batch has no threshold field. After insertion: one call per returned handle.
+// ⟦批量没有阈值字段。插入后：每个返回的句柄调用一次。|The batch has no threshold field. After insertion: one call per returned handle.⟧
 collider_set_contact_force_event_threshold(world, static_scene, 500.0);
 
-// Contact-force events arrive after a step, as compound-to-mover pairs.
+// ⟦接触力事件在每步之后到达，以复合体到移动体的配对形式出现。|Contact-force events arrive after a step, as compound-to-mover pairs.⟧
 struct ContactForceEventRecord ev = world_get_contact_force_event(world, 0);
-double peak = ev.max_force_magnitude;  // collider1 / collider2 name the pair"##;
+double peak = ev.max_force_magnitude;  // ⟦collider1 / collider2 标识该配对|collider1 / collider2 name the pair⟧"##;
 
-const SCENE_PRESET_C: &str = r##"struct Box3DPreset standard = box3d_preset_default();  // friction 0.6, restitution 0.2
-struct Box3DPreset sticky   = box3d_preset_sticky();   // friction 0.9, restitution 0.0
-struct Box3DPreset bouncy   = box3d_preset_bouncy();   // friction 0.2, restitution 0.7
+const SCENE_PRESET_C: &str = r##"struct Box3DPreset standard = box3d_preset_default();  // ⟦摩擦力 0.6，恢复系数 0.2|friction 0.6, restitution 0.2⟧
+struct Box3DPreset sticky   = box3d_preset_sticky();   // ⟦摩擦力 0.9，恢复系数 0.0|friction 0.9, restitution 0.0⟧
+struct Box3DPreset bouncy   = box3d_preset_bouncy();   // ⟦摩擦力 0.2，恢复系数 0.7|friction 0.2, restitution 0.7⟧
 
-// A zeroed preset switches every replacement off, which is the only way a
-// request can express a real 0.0 friction or 0.0 restitution.
+// ⟦清零的预设会关闭所有替换，这是唯一能让|A zeroed preset switches every replacement off, which is the only way a⟧
+// ⟦请求表达真正的 0.0 摩擦力或 0.0 恢复系数的方式。|request can express a real 0.0 friction or 0.0 restitution.⟧
 struct Box3DPreset raw = (struct Box3DPreset){ 0 };
 struct ColliderRequest flat = { 0 };
-flat.shape.shape_type = 1;                 // Cuboid
+flat.shape.shape_type = 1;                 // ⟦Cuboid|Cuboid⟧
 flat.shape.a = 1.0;
 flat.shape.b = 0.5;
 flat.shape.c = 1.0;
-flat.friction = 0.0;                       // raw: stays 0.0   | standard: becomes 0.6
-flat.restitution = 0.0;                    // raw: stays 0.0   | standard: becomes 0.2
-flat.erosion_margin = 0.0;                 // raw: stays 0.0   | standard: becomes 0.01"##;
+flat.friction = 0.0;                       // ⟦原始：保持 0.0   / 标准：变为 0.6|raw: stays 0.0   / standard: becomes 0.6⟧
+flat.restitution = 0.0;                    // ⟦原始：保持 0.0   / 标准：变为 0.2|raw: stays 0.0   / standard: becomes 0.2⟧
+flat.erosion_margin = 0.0;                 // ⟦原始：保持 0.0   / 标准：变为 0.01|raw: stays 0.0   / standard: becomes 0.01⟧"##;
 
-const SCENE_PITFALL_C: &str = r##"// Zero-initialised requests leave both group masks at 0. Nothing fills them in.
+const SCENE_PITFALL_C: &str = r##"// ⟦零初始化的请求会让两个组掩码都保持为 0。没有东西会填充它们。|Zero-initialised requests leave both group masks at 0. Nothing fills them in.⟧
 struct ColliderRequest r = { 0 };
 r.shape.shape_type = 1;
 r.shape.a = 1.0;
@@ -89,18 +89,18 @@ r.shape.b = 0.5;
 r.shape.c = 1.0;
 r.translation = (struct Vec3){ 0.0, 0.0, 0.0 };
 r.rotation = (struct Quat){ 0.0, 0.0, 0.0, 1.0 };
-// r.collision_groups == { 0, 0 } and r.solver_groups == { 0, 0 }
+// ⟦r.collision_groups == { 0, 0 } 且 r.solver_groups == { 0, 0 }|r.collision_groups == { 0, 0 } and r.solver_groups == { 0, 0 }⟧
 
-// AND test of two empty masks: (0 & 0) != 0 is false, so no pair ever passes.
-// world_merge_static_shapes still returns 1 handle and last_error_code() stays
-// ERR_OK, so the bake reports success and the part is inert.
+// ⟦两个空掩码的与测试：(0 & 0) != 0 为假，所以任何配对都无法通过。|AND test of two empty masks: (0 & 0) != 0 is false, so no pair ever passes.⟧
+// ⟦world_merge_static_shapes 仍返回 1 个句柄，last_error_code() 保持|world_merge_static_shapes still returns 1 handle and last_error_code() stays⟧
+// ⟦ERR_OK，因此烘焙报告成功，而该部件处于惰性状态。|ERR_OK, so the bake reports success and the part is inert.⟧
 
-// The whole fix: give every request real masks before the bake.
+// ⟦完整的修复：在烘焙前为每个请求设置真实的掩码。|The whole fix: give every request real masks before the bake.⟧
 r.collision_groups = (struct InteractionGroupsDesc){ 0x1u, 0x1u };
 r.solver_groups = (struct InteractionGroupsDesc){ 0x1u, 0x1u };"##;
 
-const SCENE_FULL_C: &str = r##"// scene.c - bake 402 static parts into one compound, query it, run a ball over it.
-// build: cc scene.c -I crates/mps-core/include -L target/release -lmps -lm
+const SCENE_FULL_C: &str = r##"// ⟦scene.c——将 402 个静态部件烘焙为一个复合体，查询它，让一个球滚过它。|scene.c - bake 402 static parts into one compound, query it, run a ball over it.⟧
+// ⟦构建：cc scene.c -I crates/mps-core/include -L target/release -lmps -lm|build: cc scene.c -I crates/mps-core/include -L target/release -lmps -lm⟧
 #include <math.h>
 #include <stdio.h>
 #include "rigid_body.h"
@@ -116,18 +116,18 @@ static struct InteractionGroupsDesc pair(unsigned memberships, unsigned filter) 
 
 static void cuboid_request(struct ColliderRequest *r, double x, double y, double z,
                            double hx, double hy, double hz, double tilt_x) {
-    r->shape.shape_type = 1;                  // 1 = Cuboid
+    r->shape.shape_type = 1;                  // ⟦1 = Cuboid|1 = Cuboid⟧
     r->shape.a = hx;
     r->shape.b = hy;
     r->shape.c = hz;
     r->translation = (struct Vec3){ x, y, z };
     r->rotation = (struct Quat){ sin(0.5 * tilt_x), 0.0, 0.0, cos(0.5 * tilt_x) };
-    r->friction = 0.9;                        // one material: one merge group
+    r->friction = 0.9;                        // ⟦同一种材质：同一个合并组|one material: one merge group⟧
     r->density = 1.0;
     r->collision_groups = pair(0x1u, 0x1u);
     r->solver_groups = pair(0x1u, 0x1u);
-    r->active_events = 0x2;                   // CONTACT_FORCE_EVENTS
-    r->erosion_margin = 0.0;                  // take the preset margin
+    r->active_events = 0x2;                   // ⟦CONTACT_FORCE_EVENTS|CONTACT_FORCE_EVENTS⟧
+    r->erosion_margin = 0.0;                  // ⟦采用预设边距|take the preset margin⟧
 }
 
 int main(void) {
@@ -144,12 +144,12 @@ int main(void) {
     cuboid_request(&req[COLS * ROWS + 1], -8.0, 0.9,  8.0, 2.0, 0.1, 2.0, -0.35);
 
     struct Box3DPreset preset = box3d_preset_sticky();
-    ColliderHandleRaw scene[STATIC_COUNT];    // out_capacity >= count, not >= 1
+    ColliderHandleRaw scene[STATIC_COUNT];    // ⟦out_capacity >= count，而不是 >= 1|out_capacity >= count, not >= 1⟧
     uint32_t written = world_merge_static_shapes(world, req, STATIC_COUNT, preset,
                                                  scene, STATIC_COUNT);
     if (written != 1 || last_error_code() != ERR_OK) return 2;
 
-    // The query answers with the compound itself, part count included.
+    // ⟦查询返回的是复合体本身，包含部件数量。|The query answers with the compound itself, part count included.⟧
     struct RayHit hit = query_cast_ray(world,
         (struct Vec3){ 0.0, 6.0, -18.0 }, (struct Vec3){ 0.0, -1.0, 0.0 },
         20.0, Bool_TRUE, (struct QueryFilterDesc){ 0 });
@@ -158,14 +158,14 @@ int main(void) {
            6.0 - hit.time_of_impact,
            (unsigned long long)collider_get_shape_count(world, hit.collider));
 
-    // The same batch attaches the mover's collider; a parented request is never
-    // merged, so it comes back as a handle of its own.
+    // ⟦同一批次还附加移动体的碰撞体；带父体的请求永远不会|The same batch attaches the mover's collider; a parented request is never⟧
+    // ⟦被合并，因此会作为自己的句柄返回。|merged, so it comes back as a handle of its own.⟧
     struct RigidBodyBuilderHandle *builder = rigid_body_builder_create(BodyStatus_Dynamic);
     rigid_body_builder_set_translation(builder, (struct Vec3){ 0.0, 2.0, -18.0 });
     RigidBodyHandleRaw ball = world_insert_rigid_body(world, rigid_body_builder_build(builder));
 
     struct ColliderRequest ball_req = { 0 };
-    ball_req.shape.shape_type = 0;             // 0 = Ball
+    ball_req.shape.shape_type = 0;             // ⟦0 = Ball|0 = Ball⟧
     ball_req.shape.a = 0.35;
     ball_req.translation = (struct Vec3){ 0.0, 0.0, 0.0 };
     ball_req.rotation = (struct Quat){ 0.0, 0.0, 0.0, 1.0 };
@@ -179,7 +179,7 @@ int main(void) {
     if (world_batch_add_colliders(world, &ball_req, 1, preset,
                                   &ball_collider, 1) != 1) return 4;
 
-    // The batch carries no threshold and no runtime switches: set both here.
+    // ⟦批量不带阈值，也不带运行时开关：两者都在这里设置。|The batch carries no threshold and no runtime switches: set both here.⟧
     collider_set_contact_force_event_threshold(world, scene[0], 500.0);
     world_apply_runtime_settings(world, 4, 1, 0, 1, 1, 1);
 
@@ -197,8 +197,8 @@ int main(void) {
     return 0;
 }"##;
 
-const SCENE_FULL_FFM: &str = r##"// scene.c through java.lang.foreign. The batch entry is the reason this page has
-// an FFM host at all: mps-jni publishes no world_merge_static_shapes.
+const SCENE_FULL_FFM: &str = r##"// ⟦通过 java.lang.foreign 运行 scene.c。批量入口正是本页|scene.c through java.lang.foreign. The batch entry is the reason this page has⟧
+// ⟦需要 FFM 宿主的原因：mps-jni 没有发布 world_merge_static_shapes。|an FFM host at all: mps-jni publishes no world_merge_static_shapes.⟧
 import java.lang.foreign.*;
 import java.lang.invoke.MethodHandle;
 import java.nio.file.Path;
@@ -212,27 +212,27 @@ public final class SceneFfm {
     static final MemoryLayout VEC3   = MemoryLayout.structLayout(C_DOUBLE, C_DOUBLE, C_DOUBLE);
     static final MemoryLayout QUAT   = MemoryLayout.structLayout(C_DOUBLE, C_DOUBLE, C_DOUBLE, C_DOUBLE);
     static final MemoryLayout GROUPS = MemoryLayout.structLayout(JAVA_INT, JAVA_INT);
-    // ShapeDesc is u32 + four f64; structLayout sums sizes, so the pad is explicit.
+    // ⟦ShapeDesc 是 u32 加四个 f64；structLayout 会累加大小，因此填充是显式的。|ShapeDesc is u32 + four f64; structLayout sums sizes, so the pad is explicit.⟧
     static final MemoryLayout SHAPE  = MemoryLayout.structLayout(JAVA_INT, MemoryLayout.paddingLayout(4),
             C_DOUBLE, C_DOUBLE, C_DOUBLE, C_DOUBLE);
-    // Box3DPreset: six f64 then two u32, 56 bytes.
+    // ⟦Box3DPreset：六个 f64，然后两个 u32，共 56 字节。|Box3DPreset: six f64 then two u32, 56 bytes.⟧
     static final MemoryLayout PRESET = MemoryLayout.structLayout(C_DOUBLE, C_DOUBLE, C_DOUBLE,
             C_DOUBLE, C_DOUBLE, C_DOUBLE, JAVA_INT, JAVA_INT);
-    // ColliderRequest, 168 bytes, in field order.
+    // ⟦ColliderRequest，168 字节，按字段顺序。|ColliderRequest, 168 bytes, in field order.⟧
     static final MemoryLayout REQUEST = MemoryLayout.structLayout(SHAPE, VEC3, QUAT,
-            C_DOUBLE,                 // friction           96
-            C_DOUBLE,                 // restitution        104
-            C_DOUBLE,                 // density            112
-            GROUPS, GROUPS,           // collision / solver 120, 128
-            JAVA_LONG,                // body_parent        136
+            C_DOUBLE,                 // ⟦friction           96|friction           96⟧
+            C_DOUBLE,                 // ⟦restitution        104|restitution        104⟧
+            C_DOUBLE,                 // ⟦density            112|density            112⟧
+            GROUPS, GROUPS,           // ⟦collision / solver 120, 128|collision / solver 120, 128⟧
+            JAVA_LONG,                // ⟦body_parent        136|body_parent        136⟧
             BOOL, MemoryLayout.paddingLayout(3),
-            JAVA_INT,                 // active_events      148
-            JAVA_INT,                 // active_hooks       152
+            JAVA_INT,                 // ⟦active_events      148|active_events      148⟧
+            JAVA_INT,                 // ⟦active_hooks       152|active_hooks       152⟧
             MemoryLayout.paddingLayout(4),
-            C_DOUBLE);                // erosion_margin     160
-    // RayHit: u64, f64, Vec3, u32; 48 bytes with the tail pad.
+            C_DOUBLE);                // ⟦erosion_margin     160|erosion_margin     160⟧
+    // ⟦RayHit：u64、f64、Vec3、u32；带尾部填充共 48 字节。|RayHit: u64, f64, Vec3, u32; 48 bytes with the tail pad.⟧
     static final MemoryLayout RAYHIT = MemoryLayout.structLayout(JAVA_LONG, C_DOUBLE, VEC3, JAVA_INT);
-    // QueryFilterDesc, all zero here: 48 bytes.
+    // ⟦QueryFilterDesc，此处全为零：48 字节。|QueryFilterDesc, all zero here: 48 bytes.⟧
     static final MemoryLayout FILTER = MemoryLayout.structLayout(JAVA_INT, GROUPS, BOOL,
             MemoryLayout.paddingLayout(3), JAVA_LONG, BOOL, MemoryLayout.paddingLayout(7),
             JAVA_LONG, BOOL);
@@ -240,13 +240,13 @@ public final class SceneFfm {
     public static void main(String[] args) throws Throwable {
         Linker linker = Linker.nativeLinker();
         try (Arena arena = Arena.ofConfined()) {
-            // A struct return makes the handle take a SegmentAllocator first;
-            // invokeExact matches the static type, so bind it as that type.
+            // ⟦结构体返回值会让句柄先接收一个 SegmentAllocator；|A struct return makes the handle take a SegmentAllocator first;⟧
+            // ⟦invokeExact 匹配静态类型，因此要按该类型绑定。|invokeExact matches the static type, so bind it as that type.⟧
             SegmentAllocator alloc = arena;
-            SymbolLookup probe = SymbolLookup.libraryLookup(Path.of(args[0]), arena);  // mps_ffm
-            SymbolLookup lib = SymbolLookup.libraryLookup(Path.of(args[1]), arena);    // libmps
+            SymbolLookup probe = SymbolLookup.libraryLookup(Path.of(args[0]), arena);  // ⟦mps_ffm|mps_ffm⟧
+            SymbolLookup lib = SymbolLookup.libraryLookup(Path.of(args[1]), arena);    // ⟦libmps|libmps⟧
 
-            // struct Bool returns are groups: the handle takes the arena first.
+            // ⟦struct Bool 的返回值是分组：句柄首先接收 Arena。|struct Bool returns are groups: the handle takes the arena first.⟧
             MethodHandle abiVersion = linker.downcallHandle(
                     probe.find("abi_version").orElseThrow(), FunctionDescriptor.of(JAVA_INT));
             MethodHandle supportsFfm = linker.downcallHandle(
@@ -259,7 +259,7 @@ public final class SceneFfm {
                     FunctionDescriptor.of(ADDRESS, VEC3));
             MethodHandle presetSticky = linker.downcallHandle(
                     lib.find("box3d_preset_sticky").orElseThrow(),
-                    FunctionDescriptor.of(PRESET));                       // struct by value out
+                    FunctionDescriptor.of(PRESET));                       // ⟦结构体按值返回|struct by value out⟧
             MethodHandle mergeStatic = linker.downcallHandle(
                     lib.find("world_merge_static_shapes").orElseThrow(),
                     FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, JAVA_INT,
@@ -308,8 +308,8 @@ public final class SceneFfm {
             MemorySegment world = (MemorySegment) worldCreate.invokeExact(vec(arena, 0.0, -9.81, 0.0));
             if (world.address() == 0L) throw new IllegalStateException("world_create refused");
 
-            // One contiguous array of 402 requests; the arena zero-fills it, which
-            // is the C `{ 0 }` initialiser.
+            // ⟦一个包含 402 个请求的连续数组；Arena 会将其清零，这|One contiguous array of 402 requests; the arena zero-fills it, which⟧
+            // ⟦相当于 C 的 `{ 0 }` 初始化器。|is the C `{ 0 }` initialiser.⟧
             MemorySegment requests = arena.allocate(REQUEST.byteSize() * STATIC_COUNT, 8);
             for (int c = 0; c < COLS; c++)
                 for (int r = 0; r < ROWS; r++)
@@ -319,7 +319,7 @@ public final class SceneFfm {
             cuboid(requests, COLS * ROWS + 1,  -8.0, 0.9,  8.0, 2.0, 0.1, 2.0, -0.35);
 
             MemorySegment preset = (MemorySegment) presetSticky.invokeExact(alloc);
-            MemorySegment handles = arena.allocate(8L * STATIC_COUNT, 8);  // out_capacity >= count
+            MemorySegment handles = arena.allocate(8L * STATIC_COUNT, 8);  // ⟦out_capacity >= count|out_capacity >= count⟧
             int written = (int) mergeStatic.invokeExact(world, requests, STATIC_COUNT,
                     preset, handles, STATIC_COUNT);
             if (written != 1 || (int) lastCode.invokeExact() != 0) {
@@ -327,7 +327,7 @@ public final class SceneFfm {
             }
             long scene = handles.get(JAVA_LONG, 0L);
 
-            // The ray: origin, direction, max toi, solid, all-zero filter.
+            // ⟦射线：原点、方向、最大 toi、solid、全零过滤器。|The ray: origin, direction, max toi, solid, all-zero filter.⟧
             MemorySegment hit = (MemorySegment) castRay.invokeExact(alloc, world,
                     vec(arena, 0.0, 6.0, -18.0), vec(arena, 0.0, -1.0, 0.0), 20.0,
                     bool(arena, true), arena.allocate(FILTER));
@@ -337,31 +337,31 @@ public final class SceneFfm {
             System.out.printf("ray hit the scene at y = %.3f, %d parts%n",
                     6.0 - hit.get(C_DOUBLE, 8L), parts);
 
-            // The mover: one parented request, so the batch never merges it.
-            MemorySegment builder = (MemorySegment) builderCreate.invokeExact(0);  // Dynamic
+            // ⟦移动体：一个带父体的请求，因此批量永远不会合并它。|The mover: one parented request, so the batch never merges it.⟧
+            MemorySegment builder = (MemorySegment) builderCreate.invokeExact(0);  // ⟦动态|Dynamic⟧
             setTranslation.invokeExact(builder, vec(arena, 0.0, 2.0, -18.0));
             long ball = (long) insertBody.invokeExact(world,
                     (MemorySegment) builderBuild.invokeExact(builder));
             if (ball == 0L) throw new IllegalStateException("ball refused");
 
             MemorySegment ballReq = arena.allocate(REQUEST);
-            ballReq.set(JAVA_INT, 0L, 0);                  // ShapeType_Ball
-            ballReq.set(C_DOUBLE, 8L, 0.35);               // a = radius
-            ballReq.set(C_DOUBLE, 88L, 1.0);               // rotation w
-            ballReq.set(C_DOUBLE, 96L, 0.4);               // friction
-            ballReq.set(C_DOUBLE, 104L, 0.1);              // restitution
-            ballReq.set(C_DOUBLE, 112L, 1.0);              // density
-            ballReq.set(JAVA_INT, 120L, 1);                // collision memberships
-            ballReq.set(JAVA_INT, 124L, 1);                // collision filter
-            ballReq.set(JAVA_INT, 128L, 1);                // solver memberships
-            ballReq.set(JAVA_INT, 132L, 1);                // solver filter
-            ballReq.set(JAVA_LONG, 136L, ball);            // body_parent
+            ballReq.set(JAVA_INT, 0L, 0);                  // ⟦ShapeType_Ball|ShapeType_Ball⟧
+            ballReq.set(C_DOUBLE, 8L, 0.35);               // ⟦a = 半径|a = radius⟧
+            ballReq.set(C_DOUBLE, 88L, 1.0);               // ⟦旋转 w|rotation w⟧
+            ballReq.set(C_DOUBLE, 96L, 0.4);               // ⟦friction|friction⟧
+            ballReq.set(C_DOUBLE, 104L, 0.1);              // ⟦restitution|restitution⟧
+            ballReq.set(C_DOUBLE, 112L, 1.0);              // ⟦density|density⟧
+            ballReq.set(JAVA_INT, 120L, 1);                // ⟦碰撞成员组|collision memberships⟧
+            ballReq.set(JAVA_INT, 124L, 1);                // ⟦碰撞过滤组|collision filter⟧
+            ballReq.set(JAVA_INT, 128L, 1);                // ⟦求解器成员组|solver memberships⟧
+            ballReq.set(JAVA_INT, 132L, 1);                // ⟦求解器过滤组|solver filter⟧
+            ballReq.set(JAVA_LONG, 136L, ball);            // ⟦body_parent|body_parent⟧
             MemorySegment ballOut = arena.allocate(8, 8);
             if ((int) addColliders.invokeExact(world, ballReq, 1, preset, ballOut, 1) != 1) {
                 throw new IllegalStateException("ball collider refused");
             }
 
-            // The batch carries no threshold and no runtime switches: set both here.
+            // ⟦批量不带阈值，也不带运行时开关：两者都在这里设置。|The batch carries no threshold and no runtime switches: set both here.⟧
             setThreshold.invokeExact(alloc, world, scene, 500.0);
             runtimeSettings.invokeExact(alloc, world, 4, 1, 0, 1, 1, 1);
 
@@ -380,26 +380,26 @@ public final class SceneFfm {
         }
     }
 
-    // One static cuboid request; the offsets are the fields of REQUEST.
+    // ⟦一个静态长方体请求；偏移量是 REQUEST 的字段。|One static cuboid request; the offsets are the fields of REQUEST.⟧
     static void cuboid(MemorySegment req, int index, double x, double y, double z,
                        double hx, double hy, double hz, double tiltX) {
         long b = index * REQUEST.byteSize();
-        req.set(JAVA_INT, b, 1);                                 // ShapeType_Cuboid
+        req.set(JAVA_INT, b, 1);                                 // ⟦ShapeType_Cuboid|ShapeType_Cuboid⟧
         req.set(C_DOUBLE, b + 8L, hx);
         req.set(C_DOUBLE, b + 16L, hy);
         req.set(C_DOUBLE, b + 24L, hz);
         req.set(C_DOUBLE, b + 40L, x);
         req.set(C_DOUBLE, b + 48L, y);
         req.set(C_DOUBLE, b + 56L, z);
-        req.set(C_DOUBLE, b + 64L, Math.sin(0.5 * tiltX));       // quat i
-        req.set(C_DOUBLE, b + 88L, Math.cos(0.5 * tiltX));       // quat w
-        req.set(C_DOUBLE, b + 96L, 0.9);                         // friction
-        req.set(C_DOUBLE, b + 112L, 1.0);                        // density
-        req.set(JAVA_INT, b + 120L, 1);                          // collision memberships
-        req.set(JAVA_INT, b + 124L, 1);                          // collision filter
-        req.set(JAVA_INT, b + 128L, 1);                          // solver memberships
-        req.set(JAVA_INT, b + 132L, 1);                          // solver filter
-        req.set(JAVA_INT, b + 148L, 2);                          // CONTACT_FORCE_EVENTS
+        req.set(C_DOUBLE, b + 64L, Math.sin(0.5 * tiltX));       // ⟦四元数 i|quat i⟧
+        req.set(C_DOUBLE, b + 88L, Math.cos(0.5 * tiltX));       // ⟦四元数 w|quat w⟧
+        req.set(C_DOUBLE, b + 96L, 0.9);                         // ⟦friction|friction⟧
+        req.set(C_DOUBLE, b + 112L, 1.0);                        // ⟦density|density⟧
+        req.set(JAVA_INT, b + 120L, 1);                          // ⟦碰撞成员组|collision memberships⟧
+        req.set(JAVA_INT, b + 124L, 1);                          // ⟦碰撞过滤组|collision filter⟧
+        req.set(JAVA_INT, b + 128L, 1);                          // ⟦求解器成员组|solver memberships⟧
+        req.set(JAVA_INT, b + 132L, 1);                          // ⟦求解器过滤组|solver filter⟧
+        req.set(JAVA_INT, b + 148L, 2);                          // ⟦CONTACT_FORCE_EVENTS|CONTACT_FORCE_EVENTS⟧
     }
 
     static MemorySegment vec(Arena arena, double x, double y, double z) {
@@ -417,8 +417,8 @@ public final class SceneFfm {
     }
 }"##;
 
-const SCENE_FULL_RUST: &str = r##"// The same bake and run from a Rust host. The batch layout is the one in the
-// header, so every field is #[repr(C)] and a zeroed request is a valid value.
+const SCENE_FULL_RUST: &str = r##"// ⟦来自 Rust 宿主的相同烘焙与运行。批量布局就是|The same bake and run from a Rust host. The batch layout is the one in the⟧
+// ⟦头文件里的布局，因此每个字段都是 #[repr(C)]，清零的请求也是有效值。|header, so every field is #[repr(C)] and a zeroed request is a valid value.⟧
 use core::ffi::c_char;
 
 const COLS: usize = 20;
@@ -448,7 +448,7 @@ struct Quat {
     w: f64,
 }
 
-// ShapeDesc: u32 then four f64; #[repr(C)] inserts the same four bytes of pad.
+// ⟦ShapeDesc：u32 再四个 f64；#[repr(C)] 会插入同样的四字节填充。|ShapeDesc: u32 then four f64; #[repr(C)] inserts the same four bytes of pad.⟧
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct ShapeDesc {
@@ -466,7 +466,7 @@ struct InteractionGroupsDesc {
     filter: u32,
 }
 
-// 168 bytes, in header field order.
+// ⟦168 字节，按头文件字段顺序。|168 bytes, in header field order.⟧
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct ColliderRequest {
@@ -485,7 +485,7 @@ struct ColliderRequest {
     erosion_margin: f64,
 }
 
-// Six f64, then the two u32 counters: 56 bytes.
+// ⟦六个 f64，然后两个 u32 计数器：56 字节。|Six f64, then the two u32 counters: 56 bytes.⟧
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct Box3DPreset {
@@ -499,7 +499,7 @@ struct Box3DPreset {
     solver_iterations: u32,
 }
 
-// u64, f64, Vec3, u32: 48 bytes with the tail pad.
+// ⟦u64、f64、Vec3、u32：带尾部填充共 48 字节。|u64, f64, Vec3, u32: 48 bytes with the tail pad.⟧
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct RayHit {
@@ -509,7 +509,7 @@ struct RayHit {
     feature: u32,
 }
 
-// All zero in this scene; the fields are in header order.
+// ⟦本场景中全为零；字段按头文件顺序排列。|All zero in this scene; the fields are in header order.⟧
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct QueryFilterDesc {
@@ -603,7 +603,7 @@ fn groups(memberships: u32, filter: u32) -> InteractionGroupsDesc {
     }
 }
 
-// One static cuboid request: 1 = ShapeType_Cuboid, half extents in a/b/c.
+// ⟦一个静态长方体请求：1 = ShapeType_Cuboid，半尺寸存放在 a/b/c。|One static cuboid request: 1 = ShapeType_Cuboid, half extents in a/b/c.⟧
 fn cuboid_request(
     r: &mut ColliderRequest,
     x: f64,
@@ -625,12 +625,12 @@ fn cuboid_request(
         k: 0.0,
         w: (0.5 * tilt_x).cos(),
     };
-    r.friction = 0.9; // one material: one merge group
+    r.friction = 0.9; // ⟦同一种材质：同一个合并组|one material: one merge group⟧
     r.density = 1.0;
     r.collision_groups = groups(0x1, 0x1);
     r.solver_groups = groups(0x1, 0x1);
-    r.active_events = 0x2; // CONTACT_FORCE_EVENTS
-    r.erosion_margin = 0.0; // take the preset margin
+    r.active_events = 0x2; // ⟦CONTACT_FORCE_EVENTS|CONTACT_FORCE_EVENTS⟧
+    r.erosion_margin = 0.0; // ⟦采用预设边距|take the preset margin⟧
 }
 
 fn main() {
@@ -646,8 +646,8 @@ fn main() {
             return;
         }
 
-        // The C `{ 0 }` initialiser: every field zero, so the group masks must be
-        // filled in before the bake.
+        // ⟦C 的 `{ 0 }` 初始化器：每个字段都为零，因此组掩码必须|The C `{ 0 }` initialiser: every field zero, so the group masks must be⟧
+        // ⟦在烘焙前填好。|filled in before the bake.⟧
         let empty: ColliderRequest = core::mem::zeroed();
         let mut requests = vec![empty; STATIC_COUNT];
         for c in 0..COLS {
@@ -686,7 +686,7 @@ fn main() {
         );
 
         let preset = box3d_preset_sticky();
-        let mut handles = [0u64; STATIC_COUNT]; // out_capacity >= count, not >= 1
+        let mut handles = [0u64; STATIC_COUNT]; // ⟦out_capacity >= count，而不是 >= 1|out_capacity >= count, not >= 1⟧
         let written = world_merge_static_shapes(
             world,
             requests.as_ptr(),
@@ -702,7 +702,7 @@ fn main() {
         }
         let scene = handles[0];
 
-        // The query answers with the compound itself, part count included.
+        // ⟦查询返回的是复合体本身，包含部件数量。|The query answers with the compound itself, part count included.⟧
         let hit = query_cast_ray(
             world,
             Vec3 {
@@ -731,8 +731,8 @@ fn main() {
             parts
         );
 
-        // The mover: one parented request, so the batch never merges it.
-        let builder = rigid_body_builder_create(0); // BodyStatus_Dynamic
+        // ⟦移动体：一个带父体的请求，因此批量永远不会合并它。|The mover: one parented request, so the batch never merges it.⟧
+        let builder = rigid_body_builder_create(0); // ⟦BodyStatus_Dynamic|BodyStatus_Dynamic⟧
         rigid_body_builder_set_translation(
             builder,
             Vec3 {
@@ -744,7 +744,7 @@ fn main() {
         let ball = world_insert_rigid_body(world, rigid_body_builder_build(builder));
 
         let mut ball_req: ColliderRequest = core::mem::zeroed();
-        ball_req.shape.shape_type = 0; // ShapeType_Ball
+        ball_req.shape.shape_type = 0; // ⟦ShapeType_Ball|ShapeType_Ball⟧
         ball_req.shape.a = 0.35;
         ball_req.rotation = Quat {
             i: 0.0,
@@ -765,7 +765,7 @@ fn main() {
             return;
         }
 
-        // The batch carries no threshold and no runtime switches: set both here.
+        // ⟦批量不带阈值，也不带运行时开关：两者都在这里设置。|The batch carries no threshold and no runtime switches: set both here.⟧
         collider_set_contact_force_event_threshold(world, scene, 500.0);
         world_apply_runtime_settings(world, 4, 1, 0, 1, 1, 1);
 
@@ -794,8 +794,8 @@ fn main() {
         world_destroy(world);
     }
 }
-// build: cargo build --release -p mps-jni
-//        rustc scene.rs --edition 2024 -L target/release -lmps"##;
+// ⟦构建：cargo build --release -p mps-jni|build: cargo build --release -p mps-jni⟧
+//        ⟦rustc scene.rs --edition 2024 -L target/release -lmps|rustc scene.rs --edition 2024 -L target/release -lmps⟧"##;
 
 /// Baking a static scene — batch requests, merge keys, presets, groups, limits.
 ///
@@ -822,7 +822,7 @@ pub fn SceneTutorial() -> Element {
             h2 { class: "section-heading", { t!("sc-s1-title") } }
             p { class: "p-lead", { t!("sc-s1-lead") } }
             div { class: "code-block",
-                pre { code { { SCENE_REQUEST_C } } }
+                pre { code { { crate::code_loc::loc(SCENE_REQUEST_C) } } }
             }
             p { class: "p-muted", { t!("sc-s1-note") } }
         }
@@ -865,7 +865,7 @@ pub fn SceneTutorial() -> Element {
             p { class: "p-muted", { t!("sc-s2-groups") } }
             p { class: "p-muted", { t!("sc-s2-solver") } }
             div { class: "code-block",
-                pre { code { { SCENE_GROUPS_C } } }
+                pre { code { { crate::code_loc::loc(SCENE_GROUPS_C) } } }
             }
             p { class: "p-note", { t!("sc-s2-events") } }
         }
@@ -906,7 +906,7 @@ pub fn SceneTutorial() -> Element {
             }
             p { class: "p-muted", { t!("sc-s3-erosion") } }
             div { class: "code-block",
-                pre { code { { SCENE_PRESET_C } } }
+                pre { code { { crate::code_loc::loc(SCENE_PRESET_C) } } }
             }
             p { class: "p-note", { t!("sc-s3-zero") } }
             p { class: "p-note", { t!("sc-s3-fields") } }
@@ -945,7 +945,7 @@ pub fn SceneTutorial() -> Element {
             p { class: "p-muted", { t!("sc-s5-solver") } }
             p { class: "p-muted", { t!("sc-s5-measured") } }
             div { class: "code-block",
-                pre { code { { SCENE_PITFALL_C } } }
+                pre { code { { crate::code_loc::loc(SCENE_PITFALL_C) } } }
             }
             div { class: "callout-note",
                 p { { t!("sc-s5-fix") } }
@@ -960,9 +960,9 @@ pub fn SceneTutorial() -> Element {
             // jni omitted: mps-jni exports neither world_merge_static_shapes nor
             // world_batch_add_colliders, the two entries this scene is built on.
             div { class: "code-lang-group",
-                pre { "data-lang": "c", code { { SCENE_FULL_C } } }
-                pre { "data-lang": "ffm", code { { SCENE_FULL_FFM } } }
-                pre { "data-lang": "rust", code { { SCENE_FULL_RUST } } }
+                pre { "data-lang": "c", code { { crate::code_loc::loc(SCENE_FULL_C) } } }
+                pre { "data-lang": "ffm", code { { crate::code_loc::loc(SCENE_FULL_FFM) } } }
+                pre { "data-lang": "rust", code { { crate::code_loc::loc(SCENE_FULL_RUST) } } }
             }
         }
 

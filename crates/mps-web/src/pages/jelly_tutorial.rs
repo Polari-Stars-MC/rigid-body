@@ -5,11 +5,11 @@ use dioxus_i18n::t;
 // as a format string, so a brace in Java would start an interpolation. Every
 // symbol below is a published entry of the C header and of the JNI surface.
 
-const JL_S1_C1: &str = r##"// Jelly cube: n particles per axis on a lattice, six tetrahedra per cell.
-// (The world and the confined arena come from the recipe chapter, T·1.)
+const JL_S1_C1: &str = r##"// ⟦果冻立方体：每轴 n 个粒子组成的晶格，每个单元六个四面体。|Jelly cube: n particles per axis on a lattice, six tetrahedra per cell.⟧
+// ⟦（世界和受限 arena 来自配方章节 T·1。）|(The world and the confined arena come from the recipe chapter, T·1.)⟧
 final int n = 3, cells = (n - 1) * (n - 1) * (n - 1);
-final double cell = 0.2;                        // metres between neighbours
-MemorySegment pos = arena.allocate(24L * n * n * n, 8);      // Vec3 = 3 x f64
+final double cell = 0.2;                        // ⟦相邻粒子间距（米）|metres between neighbours⟧
+MemorySegment pos = arena.allocate(24L * n * n * n, 8);      // ⟦Vec3 = 3 个 f64|Vec3 = 3 x f64⟧
 for (int z = 0; z < n; z++)
     for (int y = 0; y < n; y++)
         for (int x = 0; x < n; x++) {
@@ -19,10 +19,10 @@ for (int z = 0; z < n; z++)
             pos.set(ValueLayout.JAVA_DOUBLE, o + 16, z * cell);
         }
 
-// Kuhn split of a cube: six tetrahedra, all sharing the cell's 0-7 diagonal.
-// The bits of a corner index are +x, +y and +z, in that order.
+// ⟦立方体的 Kuhn 剖分：六个四面体，全部共享单元 0-7 对角线。|Kuhn split of a cube: six tetrahedra, all sharing the cell's 0-7 diagonal.⟧
+// ⟦角点索引的各个位依次表示 +x、+y 和 +z。|The bits of a corner index are +x, +y and +z, in that order.⟧
 final int[][] kuhn = { {0,1,3,7}, {0,1,5,7}, {0,2,3,7}, {0,2,6,7}, {0,4,5,7}, {0,4,6,7} };
-MemorySegment tets = arena.allocate(16L * 6 * cells, 4);     // 4 u32 per tetrahedron
+MemorySegment tets = arena.allocate(16L * 6 * cells, 4);     // ⟦每个四面体 4 个 u32|4 u32 per tetrahedron⟧
 int t = 0;
 for (int z = 0; z < n - 1; z++)
     for (int y = 0; y < n - 1; y++)
@@ -36,90 +36,90 @@ for (int z = 0; z < n - 1; z++)
                     tets.set(ValueLayout.JAVA_INT, 4L * (t++), corner[c]);
         }
 
-// One call: particles, tetrahedra, their edges as distance constraints, XPBD on
+// ⟦一次调用：粒子、四面体、其边作为距离约束，同时启用 XPBD|One call: particles, tetrahedra, their edges as distance constraints, XPBD on⟧
 long jelly = softBodyBuildTetraMesh(world, 0, -9.81, 0,
         pos.address(), n * n * n, tets.address(), 6 * cells,
-        0.05, 1.0e-4, 8);                       // 50 g a particle, compliance, iterations
+        0.05, 1.0e-4, 8);                       // ⟦每粒子 50 g，柔量，迭代次数|50 g a particle, compliance, iterations⟧
 if (jelly < 0) throw new IllegalStateException("tetra mesh: " + abiLastErrorCode());"##;
 
-const JL_S2_C1: &str = r##"// The volume constraint gets its own compliance; 0 is hard and incompressible
+const JL_S2_C1: &str = r##"// ⟦体积约束有自己的柔量；0 表示刚性且不可压缩|The volume constraint gets its own compliance; 0 is hard and incompressible⟧
 if (!softBodySetVolumeConservation(world, jelly, 0.0))
     throw new IllegalStateException("volume: " + abiLastErrorCode());
 
 for (int frame = 0; frame < 120; frame++)
     worldStep(world, 1.0 / 60.0);
 
-// Sum of |V| / |V_rest| over the tetrahedra: the tet count at rest, less when squashed
-int capacity = 6 * cells * 4;                   // the read capacity counts u32, not cells
+// ⟦所有四面体的 /V/ / /V_rest/ 之和：静止时等于四面体数量，被压扁时更小|Sum of /V/ / /V_rest/ over the tetrahedra: the tet count at rest, less when squashed⟧
+int capacity = 6 * cells * 4;                   // ⟦读取容量按 u32 计数，而不是按单元计数|the read capacity counts u32, not cells⟧
 int tetCount = softBodyReadTetrahedra(world, jelly, tets.address(), capacity);
 double volume = softBodyTotalVolume(world, jelly);
 System.out.printf("%d tetrahedra, normalized volume %.4f%n", tetCount, volume);"##;
 
-const JL_S3_C1: &str = r##"// A balloon is a closed shell: softBodyCreate is empty, then come particles,
-// faces and cells, one call each.
+const JL_S3_C1: &str = r##"// ⟦气球是闭合壳：softBodyCreate 为空，然后是粒子、|A balloon is a closed shell: softBodyCreate is empty, then come particles,⟧
+// ⟦面和单元，各一次调用。|faces and cells, one call each.⟧
 long balloon = softBodyCreate(world, 0, -9.81, 0);
 if (balloon < 0) throw new IllegalStateException("create: " + abiLastErrorCode());
 
-// Distance and tetra constraints are XPBD work: choose that solver before adding them
+// ⟦距离和四面体约束属于 XPBD 工作：添加它们之前先选择该求解器|Distance and tetra constraints are XPBD work: choose that solver before adding them⟧
 if (!softBodyConfigureSolver(world, balloon, 1, 8, 1.0e-4))
     throw new IllegalStateException("solver: " + abiLastErrorCode());
 
-// Particle 0 is the centre; 1 to 6 are the six axis points of an octahedron
+// ⟦粒子 0 是中心；1 到 6 是八面体的六个轴点|Particle 0 is the centre; 1 to 6 are the six axis points of an octahedron⟧
 final double r = 0.5, y0 = 1.6;
 final double[][] axis = { {0,0,0}, {r,0,0}, {-r,0,0}, {0,r,0}, {0,-r,0}, {0,0,r}, {0,0,-r} };
 for (double[] a : axis)
     if (softBodyAddParticle(world, balloon, a[0], y0 + a[1], a[2], 0.02, 0) < 0)
         throw new IllegalStateException("particle: " + abiLastErrorCode());
 
-// Eight faces: each call also registers its three edges as distance constraints
+// ⟦八个面：每次调用还会将其三条边注册为距离约束|Eight faces: each call also registers its three edges as distance constraints⟧
 final int[][] faces = { {1,3,5}, {2,3,5}, {1,4,5}, {2,4,5}, {1,3,6}, {2,3,6}, {1,4,6}, {2,4,6} };
 for (int[] f : faces)
     if (!softBodyAddTriangle(world, balloon, f[0], f[1], f[2]))
         throw new IllegalStateException("face: " + abiLastErrorCode());
 
-// The same eight faces closed on the centre: the air the pressure pushes against
+// ⟦同样的八个面在中心闭合：压力推挤的是其中的空气|The same eight faces closed on the centre: the air the pressure pushes against⟧
 for (int[] f : faces)
     if (!softBodyAddTetrahedron(world, balloon, 0, f[0], f[1], f[2]))
         throw new IllegalStateException("cell: " + abiLastErrorCode());
 
-// Force per area, applied outward along the face normals on every step
+// ⟦单位面积力，每步沿面法线向外施加|Force per area, applied outward along the face normals on every step⟧
 if (!softBodySetPressure(world, balloon, 1200.0))
     throw new IllegalStateException("pressure: " + abiLastErrorCode());"##;
 
-const JL_S4_C1: &str = r##"// Orthotropic stiffness: the effective compliance of an edge becomes
-// base / (x*nx^2 + y*ny^2 + z*nz^2), with n the unit edge direction.
+const JL_S4_C1: &str = r##"// ⟦正交各向异性刚度：边的有效柔量变为|Orthotropic stiffness: the effective compliance of an edge becomes⟧
+// ⟦base / (x*nx^2 + y*ny^2 + z*nz^2)，其中 n 是单位边方向。|base / (x*nx^2 + y*ny^2 + z*nz^2), with n the unit edge direction.⟧
 if (!softBodySetAnisotropy(world, jelly, 4.0, 1.0, 1.0, 1))
     throw new IllegalStateException("anisotropy: " + abiLastErrorCode());
 
-// Damping only bleeds velocity; it is not a compliance and moves no rest length
+// ⟦阻尼只耗散速度；它不是柔量，也不改变静止长度|Damping only bleeds velocity; it is not a compliance and moves no rest length⟧
 if (!softBodySetDamping(world, jelly, 0.02))
     throw new IllegalStateException("damping: " + abiLastErrorCode());
 
-// Glue: both bodies must enable it. Pairs within radius are pulled to that
-// distance; a pair pulled past breakDistance lets go. Infinity is legal.
+// ⟦粘合：两个刚体都必须启用。距离小于半径的配对会被拉向该|Glue: both bodies must enable it. Pairs within radius are pulled to that⟧
+// ⟦距离；被拉过 breakDistance 的配对会断开。Infinity 是合法的。|distance; a pair pulled past breakDistance lets go. Infinity is legal.⟧
 if (!softBodySetCohesion(world, jelly, 0.15, 8.0, 0.5))
     throw new IllegalStateException("glue jelly: " + abiLastErrorCode());
 if (!softBodySetCohesion(world, balloon, 0.15, 8.0, Double.POSITIVE_INFINITY))
     throw new IllegalStateException("glue balloon: " + abiLastErrorCode());
 
-softBodyClearCohesion(world, jelly);            // one side is enough to let go"##;
+softBodyClearCohesion(world, jelly);            // ⟦单侧就足以断开|one side is enough to let go⟧"##;
 
-const JL_S5_C1: &str = r##"// One body, one solver. 0 = MassSpring (Hookean springs, semi-implicit Euler),
-// 1 = Xpbd { iterations, compliance }: the switch that makes distance and tetra
-// constraints part of the solve at all.
+const JL_S5_C1: &str = r##"// ⟦一个刚体，一个求解器。0 = MassSpring（胡克弹簧，半隐式欧拉），|One body, one solver. 0 = MassSpring (Hookean springs, semi-implicit Euler),⟧
+// ⟦1 = Xpbd { iterations, compliance }：让距离和四面体|1 = Xpbd { iterations, compliance }: the switch that makes distance and tetra⟧
+// ⟦约束真正参与求解的开关。|constraints part of the solve at all.⟧
 if (!softBodyConfigureSolver(world, jelly, 1, 8, 1.0e-4))
     throw new IllegalStateException("solver: " + abiLastErrorCode());
 
-// The solve belongs to the world; this is the call that moves every soft body
+// ⟦求解属于世界；这个调用会移动每个软体|The solve belongs to the world; this is the call that moves every soft body⟧
 worldStep(world, 1.0 / 60.0);
 
-// The per-body entries are published for ABI stability and are reserved: they
-// refuse with 5 = ERR_UNSUPPORTED instead of moving one body behind the world.
+// ⟦逐刚体入口为 ABI 稳定性而公开并保留：它们|The per-body entries are published for ABI stability and are reserved: they⟧
+// ⟦会以 5 = ERR_UNSUPPORTED 拒绝，而不会在世界之外移动单个刚体。|refuse with 5 = ERR_UNSUPPORTED instead of moving one body behind the world.⟧
 int refused = softBodyStepMassSpring(world, jelly, 1.0 / 60.0);
 if (refused != 5)
     throw new IllegalStateException("per-body stepping must refuse: " + refused);"##;
 
-const JL_S6_C1: &str = r##"// JellyScene.java — a jelly cube drops on a fixed floor, a glued balloon rides it.
+const JL_S6_C1: &str = r##"// ⟦JellyScene.java — 一个果冻立方体落在固定地板上，一个粘合的气球骑在它上面。|JellyScene.java — a jelly cube drops on a fixed floor, a glued balloon rides it.⟧
 package org.polaris2023.mps;
 
 import java.lang.foreign.Arena;
@@ -129,33 +129,33 @@ import java.lang.foreign.ValueLayout;
 import static org.polaris2023.mps.MPSNative.*;
 
 public final class JellyScene {
-    private static final int FIXED = 1;                     // BodyStatus_Fixed
+    private static final int FIXED = 1;                     // ⟦BodyStatus_Fixed|BodyStatus_Fixed⟧
 
     public static void main(String[] args) {
-        System.load(args[0]);                               // libmps.so / mps.dll
+        System.load(args[0]);                               // ⟦libmps.so / mps.dll|libmps.so / mps.dll⟧
         long world = worldCreate(0, -9.81, 0);
         try (Arena arena = Arena.ofConfined()) {
-            // A fixed half-space at y = 0: the floor the jelly lands on
+            // ⟦y = 0 处的固定半空间：果冻落下的地板|A fixed half-space at y = 0: the floor the jelly lands on⟧
             long floor = worldInsertRigidBody(world,
                     rigidBodyBuilderBuild(rigidBodyBuilderCreate(FIXED)));
             worldInsertColliderWithParent(world,
                     colliderBuilderBuild(colliderBuilderCreateHalfSpace(0, 1, 0)), floor);
 
-            final int n = 3;                                // 27 particles, 48 tetrahedra
+            final int n = 3;                                // ⟦27 个粒子，48 个四面体|27 particles, 48 tetrahedra⟧
             long jelly = jellyCube(world, arena, n, 0.2, 0.05);
             long balloon = balloon(world, 1.6, 0.5, 0.02);
 
-            // One dynamic ball per free particle: that is what the floor pushes
+            // ⟦每个自由粒子一个动态球：地板推挤的就是它|One dynamic ball per free particle: that is what the floor pushes⟧
             if (!softBodyEnableCollision(world, jelly, 0.05, 1)) fail("jelly collision");
             if (!softBodyEnableCollision(world, balloon, 0.03, 1)) fail("balloon collision");
 
-            // Glue needs both sides, so both bodies opt in
+            // ⟦粘合需要两侧，因此两个刚体都启用|Glue needs both sides, so both bodies opt in⟧
             if (!softBodySetDamping(world, jelly, 0.02)) fail("jelly damping");
             if (!softBodySetCohesion(world, jelly, 0.15, 8.0, 0.5)) fail("jelly glue");
             if (!softBodySetCohesion(world, balloon, 0.15, 8.0, 0.5)) fail("balloon glue");
 
             for (int frame = 0; frame < 240; frame++)
-                worldStep(world, 1.0 / 60.0);               // the only step there is
+                worldStep(world, 1.0 / 60.0);               // ⟦唯一的一步|the only step there is⟧
 
             System.out.printf("jelly: %.3f of %d tetrahedra%n",
                     softBodyTotalVolume(world, jelly), 6 * (n - 1) * (n - 1) * (n - 1));
@@ -166,7 +166,7 @@ public final class JellyScene {
         }
     }
 
-    // n particles per axis on a lattice, six tetrahedra per cell, one ABI call.
+    // ⟦每轴 n 个粒子组成的晶格，每个单元六个四面体，一次 ABI 调用。|n particles per axis on a lattice, six tetrahedra per cell, one ABI call.⟧
     private static long jellyCube(long world, Arena arena, int n, double spacing, double mass) {
         int cells = (n - 1) * (n - 1) * (n - 1);
         MemorySegment pos = arena.allocate(24L * n * n * n, 8);
@@ -200,7 +200,7 @@ public final class JellyScene {
         return id;
     }
 
-    // A closed octahedron: seven particles, eight faces, eight interior tetrahedra.
+    // ⟦一个闭合八面体：七个粒子、八个面、八个内部四面体。|A closed octahedron: seven particles, eight faces, eight interior tetrahedra.⟧
     private static long balloon(long world, double height, double r, double mass) {
         long id = softBodyCreate(world, 0, -9.81, 0);
         if (id < 0) fail("balloon");
@@ -226,8 +226,8 @@ public final class JellyScene {
     }
 }"##;
 
-const JL_S6_C1_FFM: &str = r##"// JellySceneFfm.java — the same jelly cube and balloon through C symbols:
-// Linker.downcallHandle, hand-written layouts, and the mps_ffm probe.
+const JL_S6_C1_FFM: &str = r##"// ⟦JellySceneFfm.java — 通过 C 符号实现的同一果冻立方体和气球：|JellySceneFfm.java — the same jelly cube and balloon through C symbols:⟧
+// ⟦Linker.downcallHandle、手写布局，以及 mps_ffm 探测。|Linker.downcallHandle, hand-written layouts, and the mps_ffm probe.⟧
 package org.polaris2023.mps;
 
 import java.lang.foreign.*;
@@ -237,11 +237,11 @@ import java.nio.file.Path;
 import static java.lang.foreign.ValueLayout.*;
 
 public final class JellySceneFfm {
-    private static final int FIXED = 1;                     // BodyStatus_Fixed
+    private static final int FIXED = 1;                     // ⟦BodyStatus_Fixed|BodyStatus_Fixed⟧
 
     private static final MemoryLayout VEC3 = MemoryLayout.structLayout(
             C_DOUBLE.withName("x"), C_DOUBLE.withName("y"), C_DOUBLE.withName("z"));
-    private static final MemoryLayout BOOL = MemoryLayout.structLayout(JAVA_BYTE);  // struct Bool
+    private static final MemoryLayout BOOL = MemoryLayout.structLayout(JAVA_BYTE);  // ⟦struct Bool|struct Bool⟧
 
     private static final Linker LINKER = Linker.nativeLinker();
 
@@ -266,7 +266,7 @@ public final class JellySceneFfm {
     }
 
     public static void main(String[] args) throws Throwable {
-        // args[0] = mps_ffm probe cdylib, args[1] = world cdylib (libmps / mps.dll).
+        // ⟦args[0] = mps_ffm 探测 cdylib，args[1] = 世界 cdylib（libmps / mps.dll）。|args[0] = mps_ffm probe cdylib, args[1] = world cdylib (libmps / mps.dll).⟧
         try (Arena arena = Arena.ofConfined()) {
             SymbolLookup probe = SymbolLookup.libraryLookup(Path.of(args[0]), arena);
             SymbolLookup lib = SymbolLookup.libraryLookup(Path.of(args[1]), arena);
@@ -321,7 +321,7 @@ public final class JellySceneFfm {
 
             MemorySegment world = (MemorySegment) worldCreate.invokeExact(vec(arena, 0.0, -9.81, 0.0));
             try {
-                // A fixed half-space at y = 0: the floor the jelly lands on.
+                // ⟦y = 0 处的固定半空间：果冻落下的地板。|A fixed half-space at y = 0: the floor the jelly lands on.⟧
                 MemorySegment floorBuilder = (MemorySegment) builderCreate.invokeExact(FIXED);
                 long floor = (long) insertBody.invokeExact(
                         world, (MemorySegment) builderBuild.invokeExact(floorBuilder));
@@ -332,7 +332,7 @@ public final class JellySceneFfm {
                 MemorySegment free = arena.allocate(BOOL);
                 free.set(JAVA_BYTE, 0L, (byte) 0);
 
-                // 27 particles, 48 tetrahedra: one ABI call builds the lattice.
+                // ⟦27 个粒子，48 个四面体：一次 ABI 调用构建晶格。|27 particles, 48 tetrahedra: one ABI call builds the lattice.⟧
                 final int n = 3;
                 int cells = (n - 1) * (n - 1) * (n - 1);
                 MemorySegment pos = arena.allocate(24L * n * n * n, 8);
@@ -364,7 +364,7 @@ public final class JellySceneFfm {
                         pos, n * n * n, tets, 6 * cells, 0.05, 1.0e-4, 8);
                 if (jelly < 0) fail("tetra mesh", lastCode);
 
-                // A closed octahedron: seven particles, eight faces, eight cells.
+                // ⟦一个闭合八面体：七个粒子、八个面、八个单元。|A closed octahedron: seven particles, eight faces, eight cells.⟧
                 int balloon = (int) bodyCreate.invokeExact(vec(arena, 0.0, -9.81, 0.0));
                 if (balloon < 0) fail("balloon", lastCode);
                 if (!ok((MemorySegment) configure.invokeExact(
@@ -395,7 +395,7 @@ public final class JellySceneFfm {
                 MemorySegment on = arena.allocate(BOOL);
                 on.set(JAVA_BYTE, 0L, (byte) 1);
 
-                // One dynamic ball per free particle: that is what the floor pushes.
+                // ⟦每个自由粒子一个动态球：地板推挤的就是它。|One dynamic ball per free particle: that is what the floor pushes.⟧
                 if (!ok((MemorySegment) enableCollision.invokeExact(
                         (SegmentAllocator) arena, world, jelly, 0.05, on)))
                     fail("jelly collision", lastCode);
@@ -427,8 +427,8 @@ public final class JellySceneFfm {
     }
 }"##;
 
-const JL_S6_C1_C: &str = r##"/* Complete scene, C surface: a jelly cube drops on a fixed floor and a glued
-   balloon rides it. build: cc jelly.c -I crates/mps-core/include -L target/release -lmps */
+const JL_S6_C1_C: &str = r##"/* ⟦完整场景，C 接口：一个果冻立方体落在固定地板上，一个粘合的|Complete scene, C surface: a jelly cube drops on a fixed floor and a glued⟧
+   ⟦气球骑在它上面。构建：cc jelly.c -I crates/mps-core/include -L target/release -lmps|balloon rides it. build: cc jelly.c -I crates/mps-core/include -L target/release -lmps⟧ */
 #include <stdint.h>
 #include <stdio.h>
 
@@ -447,7 +447,7 @@ int main(void) {
     struct WorldHandle *world = world_create((struct Vec3){ 0.0, -9.81, 0.0 });
     if (world == NULL) return failed("world");
 
-    /* A fixed half-space at y = 0: the floor the jelly lands on. */
+    /* ⟦y = 0 处的固定半空间：果冻落下的地板。|A fixed half-space at y = 0: the floor the jelly lands on.⟧ */
     RigidBodyHandleRaw floor = world_insert_rigid_body(world,
             rigid_body_builder_build(rigid_body_builder_create(BodyStatus_Fixed)));
     if (floor == 0) return failed("floor");
@@ -456,7 +456,7 @@ int main(void) {
                 (struct Vec3){ 0.0, 1.0, 0.0 })), floor) == 0)
         return failed("floor collider");
 
-    /* 27 particles on a 3 x 3 x 3 lattice: one ABI call builds the tetra mesh. */
+    /* ⟦3 x 3 x 3 晶格上的 27 个粒子：一次 ABI 调用构建四面体网格。|27 particles on a 3 x 3 x 3 lattice: one ABI call builds the tetra mesh.⟧ */
     const double spacing = 0.2;
     struct Vec3 pos[PARTICLES];
     for (int z = 0; z < N; z++)
@@ -465,7 +465,7 @@ int main(void) {
                 pos[x + N * (y + N * z)] = (struct Vec3){
                     x * spacing, 0.1 + y * spacing, z * spacing };
 
-    /* Six Kuhn tetrahedra per cell of the lattice. */
+    /* ⟦晶格每个单元六个 Kuhn 四面体。|Six Kuhn tetrahedra per cell of the lattice.⟧ */
     static const uint32_t kuhn[6][4] = {
         { 0, 1, 3, 7 }, { 0, 1, 5, 7 }, { 0, 2, 3, 7 },
         { 0, 2, 6, 7 }, { 0, 4, 5, 7 }, { 0, 4, 6, 7 },
@@ -488,7 +488,7 @@ int main(void) {
             pos, PARTICLES, tets, 6 * CELLS, 0.05, 1.0e-4, 8);
     if (jelly == UINT32_MAX) return failed("tetra mesh");
 
-    /* The balloon: a closed octahedron, seven particles and eight cells. */
+    /* ⟦气球：一个闭合八面体，七个粒子和八个单元。|The balloon: a closed octahedron, seven particles and eight cells.⟧ */
     uint32_t balloon = soft_body_create(world, (struct Vec3){ 0.0, -9.81, 0.0 });
     if (balloon == UINT32_MAX) return failed("balloon");
     if (!soft_body_configure_solver(world, balloon, 1, 8, 1.0e-4)._0) return failed("balloon solver");
@@ -517,19 +517,19 @@ int main(void) {
     }
     if (!soft_body_set_pressure(world, balloon, 1200.0)._0) return failed("balloon pressure");
 
-    /* One dynamic ball per free particle: that is what the floor pushes. */
+    /* ⟦每个自由粒子一个动态球：地板推挤的就是它。|One dynamic ball per free particle: that is what the floor pushes.⟧ */
     if (!soft_body_enable_collision(world, jelly, 0.05, Bool_TRUE)._0)
         return failed("jelly collision");
     if (!soft_body_enable_collision(world, balloon, 0.03, Bool_TRUE)._0)
         return failed("balloon collision");
 
-    /* Glue needs both sides, so both bodies opt in. */
+    /* ⟦粘合需要两侧，因此两个刚体都启用。|Glue needs both sides, so both bodies opt in.⟧ */
     if (!soft_body_set_damping(world, jelly, 0.02)._0) return failed("jelly damping");
     if (!soft_body_set_cohesion(world, jelly, 0.15, 8.0, 0.5)._0) return failed("jelly glue");
     if (!soft_body_set_cohesion(world, balloon, 0.15, 8.0, 0.5)._0)
         return failed("balloon glue");
 
-    /* The solve belongs to the world: this is the only step there is. */
+    /* ⟦求解属于世界：这是唯一的一步。|The solve belongs to the world: this is the only step there is.⟧ */
     for (int frame = 0; frame < 240; frame++) world_step(world, 1.0 / 60.0);
 
     printf("jelly: %.3f of %d tetrahedra\n", soft_body_total_volume(world, jelly), 6 * CELLS);
@@ -539,8 +539,8 @@ int main(void) {
     return 0;
 }"##;
 
-const JL_S6_C1_RUST: &str = r##"// The same jelly cube and balloon from a Rust host: the tetra lattice, the
-// pressure shell and the glue, over hand-declared C symbols.
+const JL_S6_C1_RUST: &str = r##"// ⟦Rust 宿主的同一果冻立方体和气球：四面体晶格、|The same jelly cube and balloon from a Rust host: the tetra lattice, the⟧
+// ⟦压力壳和粘合，基于手声明的 C 符号。|pressure shell and the glue, over hand-declared C symbols.⟧
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct Bool {
@@ -577,7 +577,7 @@ struct ColliderMemHandle {
 const N: usize = 3;
 const PARTICLES: usize = N * N * N;
 const CELLS: usize = (N - 1) * (N - 1) * (N - 1);
-const FIXED: u32 = 1;                                  // BodyStatus_Fixed
+const FIXED: u32 = 1;                                  // ⟦BodyStatus_Fixed|BodyStatus_Fixed⟧
 
 unsafe extern "C" {
     fn world_create(gravity: Vec3) -> *mut WorldHandle;
@@ -634,7 +634,7 @@ fn main() {
             return;
         }
 
-        // A fixed half-space at y = 0: the floor the jelly lands on.
+        // ⟦y = 0 处的固定半空间：果冻落下的地板。|A fixed half-space at y = 0: the floor the jelly lands on.⟧
         let floor = world_insert_rigid_body(
             world,
             rigid_body_builder_build(rigid_body_builder_create(FIXED)),
@@ -659,7 +659,7 @@ fn main() {
             return;
         }
 
-        // 27 particles on a 3 x 3 x 3 lattice: one ABI call builds the tetra mesh.
+        // ⟦3 x 3 x 3 晶格上的 27 个粒子：一次 ABI 调用构建四面体网格。|27 particles on a 3 x 3 x 3 lattice: one ABI call builds the tetra mesh.⟧
         const SPACING: f64 = 0.2;
         let mut pos = vec![Vec3 { x: 0.0, y: 0.0, z: 0.0 }; PARTICLES];
         for z in 0..N {
@@ -674,7 +674,7 @@ fn main() {
             }
         }
 
-        // Six Kuhn tetrahedra per cell of the lattice.
+        // ⟦晶格每个单元六个 Kuhn 四面体。|Six Kuhn tetrahedra per cell of the lattice.⟧
         let kuhn: [[usize; 4]; 6] = [
             [0, 1, 3, 7],
             [0, 1, 5, 7],
@@ -725,7 +725,7 @@ fn main() {
             return;
         }
 
-        // The balloon: a closed octahedron, seven particles and eight cells.
+        // ⟦气球：一个闭合八面体，七个粒子和八个单元。|The balloon: a closed octahedron, seven particles and eight cells.⟧
         let balloon = soft_body_create(world, Vec3 { x: 0.0, y: -9.81, z: 0.0 });
         if balloon == u32::MAX {
             eprintln!("balloon: {}", last_error());
@@ -788,7 +788,7 @@ fn main() {
             return;
         }
 
-        // One dynamic ball per free particle: that is what the floor pushes.
+        // ⟦每个自由粒子一个动态球：地板推挤的就是它。|One dynamic ball per free particle: that is what the floor pushes.⟧
         if soft_body_enable_collision(world, jelly, 0.05, BOOL_TRUE)._0 == 0
             || soft_body_enable_collision(world, balloon, 0.03, BOOL_TRUE)._0 == 0
         {
@@ -797,7 +797,7 @@ fn main() {
             return;
         }
 
-        // Glue needs both sides, so both bodies opt in.
+        // ⟦粘合需要两侧，因此两个刚体都启用。|Glue needs both sides, so both bodies opt in.⟧
         if soft_body_set_damping(world, jelly, 0.02)._0 == 0
             || soft_body_set_cohesion(world, jelly, 0.15, 8.0, 0.5)._0 == 0
             || soft_body_set_cohesion(world, balloon, 0.15, 8.0, 0.5)._0 == 0
@@ -807,7 +807,7 @@ fn main() {
             return;
         }
 
-        // The solve belongs to the world: this is the only step there is.
+        // ⟦求解属于世界：这是唯一的一步。|The solve belongs to the world: this is the only step there is.⟧
         for _ in 0..240 {
             world_step(world, 1.0 / 60.0);
         }
@@ -819,9 +819,9 @@ fn main() {
         world_destroy(world);
     }
 }
-// build: cargo build --release -p mps-jni
-//        rustc jelly.rs --edition 2024 -L target/release -lmps                    (Linux, macOS)
-//        rustc jelly.rs --edition 2024 -L target/release -C link-arg=mps.dll.lib  (Windows)"##;
+// ⟦构建：cargo build --release -p mps-jni|build: cargo build --release -p mps-jni⟧
+//        ⟦rustc jelly.rs --edition 2024 -L target/release -lmps                    （Linux、macOS）|rustc jelly.rs --edition 2024 -L target/release -lmps                    (Linux, macOS)⟧
+//        ⟦rustc jelly.rs --edition 2024 -L target/release -C link-arg=mps.dll.lib  （Windows）|rustc jelly.rs --edition 2024 -L target/release -C link-arg=mps.dll.lib  (Windows)⟧"##;
 
 /// Volumetric soft bodies — a tetrahedral jelly cube and a pressure-inflated balloon.
 ///
@@ -853,7 +853,7 @@ pub fn JellyTutorial() -> Element {
             p { class: "p-lead", { t!("jl-s1-p1") } }
             p { class: "p-muted", { t!("jl-s1-p2") } }
             div { class: "code-block",
-                pre { code { { JL_S1_C1 } } }
+                pre { code { { crate::code_loc::loc(JL_S1_C1) } } }
             }
             p { class: "p-muted", { t!("jl-s1-p3") } }
         }
@@ -864,7 +864,7 @@ pub fn JellyTutorial() -> Element {
             p { class: "p-lead", { t!("jl-s2-p1") } }
             p { class: "p-muted", { t!("jl-s2-p2") } }
             div { class: "code-block",
-                pre { code { { JL_S2_C1 } } }
+                pre { code { { crate::code_loc::loc(JL_S2_C1) } } }
             }
             p { class: "p-muted", { t!("jl-s2-p3") } }
         }
@@ -875,7 +875,7 @@ pub fn JellyTutorial() -> Element {
             p { class: "p-lead", { t!("jl-s3-p1") } }
             p { class: "p-muted", { t!("jl-s3-p2") } }
             div { class: "code-block",
-                pre { code { { JL_S3_C1 } } }
+                pre { code { { crate::code_loc::loc(JL_S3_C1) } } }
             }
             p { class: "p-muted", { t!("jl-s3-p3") } }
         }
@@ -886,7 +886,7 @@ pub fn JellyTutorial() -> Element {
             p { class: "p-lead", { t!("jl-s4-p1") } }
             p { class: "p-muted", { t!("jl-s4-p2") } }
             div { class: "code-block",
-                pre { code { { JL_S4_C1 } } }
+                pre { code { { crate::code_loc::loc(JL_S4_C1) } } }
             }
             p { class: "p-muted", { t!("jl-s4-p3") } }
         }
@@ -897,7 +897,7 @@ pub fn JellyTutorial() -> Element {
             p { class: "p-lead", { t!("jl-s5-p1") } }
             p { class: "p-muted", { t!("jl-s5-p2") } }
             div { class: "code-block",
-                pre { code { { JL_S5_C1 } } }
+                pre { code { { crate::code_loc::loc(JL_S5_C1) } } }
             }
             p { class: "p-muted", { t!("jl-s5-p3") } }
             div { class: "table-wrap",
@@ -934,10 +934,10 @@ pub fn JellyTutorial() -> Element {
             p { class: "p-lead", { t!("jl-s6-p1") } }
             // The same scene in four hosts: C, Java/JNI, Java/FFM and Rust.
             div { class: "code-lang-group",
-                pre { "data-lang": "c", code { { JL_S6_C1_C } } }
-                pre { "data-lang": "jni", code { { JL_S6_C1 } } }
-                pre { "data-lang": "ffm", code { { JL_S6_C1_FFM } } }
-                pre { "data-lang": "rust", code { { JL_S6_C1_RUST } } }
+                pre { "data-lang": "c", code { { crate::code_loc::loc(JL_S6_C1_C) } } }
+                pre { "data-lang": "jni", code { { crate::code_loc::loc(JL_S6_C1) } } }
+                pre { "data-lang": "ffm", code { { crate::code_loc::loc(JL_S6_C1_FFM) } } }
+                pre { "data-lang": "rust", code { { crate::code_loc::loc(JL_S6_C1_RUST) } } }
             }
             p { class: "p-muted", { t!("jl-s6-p2") } }
             p { class: "p-muted", { t!("jl-s6-p3") } }

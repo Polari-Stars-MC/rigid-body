@@ -12,42 +12,42 @@ use dioxus_i18n::t;
 // ones `crates/mps-core/src/rapier/rope_knot.rs` implements, not values from a
 // design note.
 
-const RK_S1_CREATE: &str = r##"// pattern is a tag, not a count: 0 overhand, 1 figure-eight, 2 square braid,
-// 3 round braid, 4 custom. There is no bowline tag; a bowline is a custom
-// polyline handed in through control_points.
+const RK_S1_CREATE: &str = r##"// ⟦pattern 是标签，不是数量：0 单结，1 八字结，2 方辫，|pattern is a tag, not a count: 0 overhand, 1 figure-eight, 2 square braid,⟧
+// ⟦3 圆辫，4 自定义。没有称人结标签；称人结是通过 control_points|3 round braid, 4 custom. There is no bowline tag; a bowline is a custom⟧
+// ⟦传入的自定义折线。|polyline handed in through control_points.⟧
 enum { PATTERN_OVERHAND = 0, PATTERN_FIGURE_EIGHT = 1,
        PATTERN_SQUARE_BRAID = 2, PATTERN_ROUND_BRAID = 3,
        PATTERN_CUSTOM = 4 };
 
-// A bowline as 17 points in one plane: the standing part, the small loop, the
-// tail back through that loop, and the eye it leaves behind.
+// ⟦一个共面 17 点的称人结：站立段、小环、|A bowline as 17 points in one plane: the standing part, the small loop, the⟧
+// ⟦穿回该环的绳尾，以及它留下的绳眼。|tail back through that loop, and the eye it leaves behind.⟧
 static const struct Vec3 BOWLINE[17] = {
-    {0.00, 1.50, 0.00},   // the end you hold
+    {0.00, 1.50, 0.00},   // ⟦你握住的一端|the end you hold⟧
     {0.18, 1.50, 0.02},
-    {0.30, 1.50, 0.12},   // into the small loop
+    {0.30, 1.50, 0.12},   // ⟦进入小环|into the small loop⟧
     {0.34, 1.50, 0.24},
     {0.28, 1.50, 0.34},
     {0.16, 1.50, 0.36},
     {0.08, 1.50, 0.27},
-    {0.10, 1.50, 0.16},   // the tail crosses back through the loop
+    {0.10, 1.50, 0.16},   // ⟦绳尾穿回环中|the tail crosses back through the loop⟧
     {0.22, 1.50, 0.12},
-    {0.38, 1.50, 0.18},   // into the eye
+    {0.38, 1.50, 0.18},   // ⟦进入绳眼|into the eye⟧
     {0.52, 1.50, 0.30},
     {0.58, 1.50, 0.48},
     {0.50, 1.50, 0.66},
     {0.34, 1.50, 0.74},
     {0.20, 1.50, 0.66},
-    {0.16, 1.50, 0.50},   // the tail runs beside the standing part
+    {0.16, 1.50, 0.50},   // ⟦绳尾沿站立段旁边延伸|the tail runs beside the standing part⟧
     {0.24, 1.50, 0.40},
 };
 
 static uint32_t make_knot(struct WorldHandle *world, uint32_t pattern,
                           uint32_t strands, const struct Vec3 *points,
                           uint32_t point_count) {
-    // radius      > 0 and finite: the collision-proxy ball radius.
-    // stiffness  >= 0 and finite: build turns it into compliance 1/stiffness.
-    // friction   >= 0 and finite: written onto every proxy collider.
-    // density     > 0 and finite: the particle mass at build time.
+    // ⟦radius       > 0 且有限：碰撞代理球的半径。|radius      > 0 and finite: the collision-proxy ball radius.⟧
+    // ⟦stiffness  >= 0 且有限：build 会将其转换为柔度 1/stiffness。|stiffness  >= 0 and finite: build turns it into compliance 1/stiffness.⟧
+    // ⟦friction   >= 0 且有限：写入每个代理碰撞体。|friction   >= 0 and finite: written onto every proxy collider.⟧
+    // ⟦density     > 0 且有限：构建时的粒子质量。|density     > 0 and finite: the particle mass at build time.⟧
     uint32_t id = rope_knot_create(world, pattern, strands, points, point_count,
                                    0.05, 100.0, 0.4, 1000.0);
     if (id == UINT32_MAX)
@@ -59,11 +59,11 @@ uint32_t overhand = make_knot(world, PATTERN_OVERHAND, 1, NULL, 0);
 uint32_t bowline  = make_knot(world, PATTERN_CUSTOM, 1, BOWLINE,
                               (uint32_t)(sizeof BOWLINE / sizeof BOWLINE[0]));"##;
 
-const RK_S2_BUILD: &str = r##"// start -> end is the span the procedural patterns are laid along:
-//   overhand     24 particles, one sine turn of amplitude `radius`
-//   figure-eight 32 particles, two turns
-//   braids       20 particles per strand on a 4-turn helix, phase-split by strand
-//   custom       the control points verbatim; the span is not part of the shape
+const RK_S2_BUILD: &str = r##"// ⟦start -> end 是程序化图案铺设所沿的跨距：|start -> end is the span the procedural patterns are laid along:⟧
+//   ⟦overhand     24 个粒子，一个振幅为 `radius` 的正弦回环|overhand     24 particles, one sine turn of amplitude `radius`⟧
+//   ⟦figure-eight 32 个粒子，两个回环|figure-eight 32 particles, two turns⟧
+//   ⟦braids       每股 20 个粒子，位于 4 圈螺旋上，按股分配相位|braids       20 particles per strand on a 4-turn helix, phase-split by strand⟧
+//   ⟦custom       原样使用控制点；跨距不属于形状的一部分|custom       the control points verbatim; the span is not part of the shape⟧
 struct Vec3 start = {0.0, 1.5, 0.0};
 struct Vec3 end   = {0.0, 1.5, 2.0};
 
@@ -72,18 +72,18 @@ if (!rope_knot_build(world, overhand, start, end)._0)
 if (!rope_knot_build(world, bowline, start, end)._0)
     printf("bowline build: %u\n", last_error_code());
 
-// The span is validated before the pattern is consulted: a length under 1e-9 is
-// ERR_INVALID_ARGUMENT even for a custom knot, which never uses it as geometry.
-// A second build is ERR_UNSUPPORTED; an unknown id is ERR_NOT_FOUND."##;
+// ⟦先验证跨距，再查询图案：长度小于 1e-9 会返回|The span is validated before the pattern is consulted: a length under 1e-9 is⟧
+// ⟦ERR_INVALID_ARGUMENT，即使自定义结从不将其用作几何体。|ERR_INVALID_ARGUMENT even for a custom knot, which never uses it as geometry.⟧
+// ⟦第二次 build 返回 ERR_UNSUPPORTED；未知 id 返回 ERR_NOT_FOUND。|A second build is ERR_UNSUPPORTED; an unknown id is ERR_NOT_FOUND.⟧"##;
 
-const RK_S3_STRANDS: &str = r##"// One soft body per strand. A knot or a custom pattern owns exactly one, at
-// index 0; a braid owns strand_count of them, and index i is the i-th strand.
+const RK_S3_STRANDS: &str = r##"// ⟦每股一个软体。结或自定义图案恰好拥有一个，位于|One soft body per strand. A knot or a custom pattern owns exactly one, at⟧
+// ⟦索引 0；辫子拥有 strand_count 个，索引 i 就是第 i 股。|index 0; a braid owns strand_count of them, and index i is the i-th strand.⟧
 uint32_t body = rope_knot_strand_soft_body(world, overhand, 0);
 if (body == UINT32_MAX)
     printf("strand 0: %u\n", last_error_code());
 
-// The id is the dense soft-body id, so the whole soft_body_* family applies to
-// one strand. Both readers are two-stage: a null output still returns the total.
+// ⟦该 id 是稠密软体 id，因此整个 soft_body_* 系列都适用于|The id is the dense soft-body id, so the whole soft_body_* family applies to⟧
+// ⟦单股。两个读取函数都是两阶段：空输出仍返回总数。|one strand. Both readers are two-stage: a null output still returns the total.⟧
 uint32_t n = soft_body_read_particles(world, body, NULL, NULL, 0);
 struct Vec3 *pos = malloc(n * sizeof(*pos));
 if (soft_body_read_particles(world, body, pos, NULL, n) != n)
@@ -94,34 +94,34 @@ double *strain = malloc(edges * sizeof(*strain));
 if (soft_body_read_stress(world, body, strain, edges) != edges)
     printf("stress: %u\n", last_error_code());
 
-// strain[e] = (current length - rest length) / rest length, positive when the
-// edge is stretched; knots get one edge per pair of neighbouring particles."##;
+// ⟦strain[e] = (当前长度 - 静止长度) / 静止长度，边被拉伸时|strain[e] = (current length - rest length) / rest length, positive when the⟧
+// ⟦为正；结对每对相邻粒子生成一条边。|edge is stretched; knots get one edge per pair of neighbouring particles.⟧"##;
 
-const RK_S4_LOAD: &str = r##"// A knot has no pin argument: every particle starts free. Hold one end with a
-// fixed body at that particle's position, then attach the particle to it; the
-// attached particle is driven from the body pose on every step.
-struct RigidBodyBuilderHandle *builder = rigid_body_builder_create(1);   // 1 = fixed
+const RK_S4_LOAD: &str = r##"// ⟦结没有固定参数：每个粒子初始都是自由的。用一个固定刚体|A knot has no pin argument: every particle starts free. Hold one end with a⟧
+// ⟦放在该粒子的位置，然后将粒子附加到它上面；|fixed body at that particle's position, then attach the particle to it; the⟧
+// ⟦被附加的粒子在每一步都由刚体位姿驱动。|attached particle is driven from the body pose on every step.⟧
+struct RigidBodyBuilderHandle *builder = rigid_body_builder_create(1);   // ⟦1 = 固定|1 = fixed⟧
 rigid_body_builder_set_translation(builder, (struct Vec3){ pos[0].x, pos[0].y, pos[0].z });
 RigidBodyHandleRaw anchor = world_insert_rigid_body(world, rigid_body_builder_build(builder));
 if (!soft_body_attach_particle(world, body, 0, anchor, pos[0])._0)
     printf("attach: %u\n", last_error_code());
 
-// The load is the wind field: a constant acceleration on every free particle
-// (F = m*a - m*drag*v with drag 0 here), stored on the system and pushed into
-// each strand. build re-applies a stored wind, so setting it earlier is fine.
+// ⟦载荷是风场：作用于每个自由粒子的恒定加速度|The load is the wind field: a constant acceleration on every free particle⟧
+// ⟦（F = m*a - m*drag*v，此处 drag 为 0），存储在系统上并推送到|(F = m*a - m*drag*v with drag 0 here), stored on the system and pushed into⟧
+// ⟦每股。build 会重新应用已存储的风，因此提前设置也可以。|each strand. build re-applies a stored wind, so setting it earlier is fine.⟧
 if (!rope_knot_set_wind(world, overhand, (struct Vec3){0.0, 0.0, -2.0})._0)
     printf("wind: %u\n", last_error_code());
 
 for (int f = 0; f < 240; f++)
-    world_step(world, 1.0 / 60.0);           // dt in (0, 1]
+    world_step(world, 1.0 / 60.0);           // ⟦dt 在 (0, 1] 内|dt in (0, 1]⟧
 
-// The slip read-out, three numbers from the same read-backs:
-//   reach       tail particle to held particle, straight line
-//   bulge       furthest particle from that line: are the turns still there?
-//   peak strain largest edge strain: how much of the motion is the rope itself
+// ⟦滑移读数，来自相同回读的三个数字：|The slip read-out, three numbers from the same read-backs:⟧
+//   ⟦reach       绳尾粒子到被固定粒子的直线距离|reach       tail particle to held particle, straight line⟧
+//   ⟦bulge       离该直线最远的粒子：回环还在吗？|bulge       furthest particle from that line: are the turns still there?⟧
+//   ⟦peak strain 最大边应变：有多少运动是绳索本身的|peak strain largest edge strain: how much of the motion is the rope itself⟧
 soft_body_read_particles(world, body, pos, NULL, n);"##;
 
-const RK_MAIN_C: &str = r##"// Overhand knot: build it, hold one end, load it with wind, measure the slip.
+const RK_MAIN_C: &str = r##"// ⟦单结：构建它，固定一端，施加载荷风，测量滑移。|Overhand knot: build it, hold one end, load it with wind, measure the slip.⟧
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -133,18 +133,18 @@ int main(void) {
     struct WorldHandle *world = world_create((struct Vec3){0.0, -9.81, 0.0});
     if (!world) { printf("world: %u\n", last_error_code()); return 1; }
 
-    // 1. The system: pattern 0 = overhand, 1 strand, 5 cm rope.
+    // ⟦1. 系统：pattern 0 = 单结，1 股，5 cm 绳索。|1. The system: pattern 0 = overhand, 1 strand, 5 cm rope.⟧
     uint32_t knot = rope_knot_create(world, 0, 1, NULL, 0, 0.05, 100.0, 0.4, 1000.0);
     if (knot == UINT32_MAX) { printf("create: %u\n", last_error_code()); return 1; }
 
-    // 2. Geometry: 2 m span along +z -> 24 particles, 23 distance constraints.
+    // ⟦2. 几何：沿 +z 的 2 m 跨距 -> 24 个粒子，23 个距离约束。|2. Geometry: 2 m span along +z -> 24 particles, 23 distance constraints.⟧
     if (!rope_knot_build(world, knot, (struct Vec3){0.0, 1.5, 0.0},
                          (struct Vec3){0.0, 1.5, 2.0})._0) {
         printf("build: %u\n", last_error_code());
         return 1;
     }
 
-    // 3. Strand index 0 is the only strand a knot owns.
+    // ⟦3. 股的索引 0 是结唯一拥有的一股。|3. Strand index 0 is the only strand a knot owns.⟧
     uint32_t body = rope_knot_strand_soft_body(world, knot, 0);
     if (body == UINT32_MAX) { printf("strand: %u\n", last_error_code()); return 1; }
 
@@ -155,7 +155,7 @@ int main(void) {
         return 1;
     }
 
-    // 4. Hold particle 0 with a fixed body.
+    // ⟦4. 用固定刚体固定粒子 0。|4. Hold particle 0 with a fixed body.⟧
     struct RigidBodyBuilderHandle *builder = rigid_body_builder_create(1);
     rigid_body_builder_set_translation(builder, (struct Vec3){ pos[0].x, pos[0].y, pos[0].z });
     RigidBodyHandleRaw anchor =
@@ -165,13 +165,13 @@ int main(void) {
         return 1;
     }
 
-    // 5. Load: wind along -z, away from the held end.
+    // ⟦5. 载荷：风沿 -z 方向，远离被固定的一端。|5. Load: wind along -z, away from the held end.⟧
     if (!rope_knot_set_wind(world, knot, (struct Vec3){0.0, 0.0, -2.0})._0) {
         printf("wind: %u\n", last_error_code());
         return 1;
     }
 
-    // 6. Step, then read the geometry and the strain back.
+    // ⟦6. 步进，然后回读几何和应变。|6. Step, then read the geometry and the strain back.⟧
     for (int f = 0; f < 240; f++)
         world_step(world, 1.0 / 60.0);
     soft_body_read_particles(world, body, pos, NULL, n);
@@ -202,12 +202,12 @@ int main(void) {
 
     free(strain);
     free(pos);
-    rope_knot_remove(world, knot);          // proxies first, then the soft bodies
+    rope_knot_remove(world, knot);          // ⟦先代理，再软体|proxies first, then the soft bodies⟧
     world_destroy(world);
     return 0;
 }"##;
 
-const RK_MAIN_JNI: &str = r##"// KnotJni.java — the same run through org.polaris2023.mps.MPSNative.
+const RK_MAIN_JNI: &str = r##"// ⟦KnotJni.java——通过 org.polaris2023.mps.MPSNative 运行同样的流程。|KnotJni.java — the same run through org.polaris2023.mps.MPSNative.⟧
 package org.polaris2023.mps;
 
 import java.lang.foreign.Arena;
@@ -218,12 +218,12 @@ import static org.polaris2023.mps.MPSNative.*;
 
 public final class KnotJni {
     public static void main(String[] args) {
-        System.load(args[0]);                                  // libmps.so / mps.dll
+        System.load(args[0]);                                  // ⟦libmps.so / mps.dll|libmps.so / mps.dll⟧
         long world = worldCreate(0, -9.81, 0);
 
-        // ropeKnotCreate returns the id through the handle failure mapper: a
-        // failed create is 4294967295 (u32::MAX) and the id-0 system is -1, so
-        // abiLastErrorCode() is the failure test, not the sign.
+        // ⟦ropeKnotCreate 通过句柄失败映射器返回 id：|ropeKnotCreate returns the id through the handle failure mapper: a⟧
+        // ⟦创建失败时为 4294967295（u32::MAX），id 为 0 的系统是 -1，因此|failed create is 4294967295 (u32::MAX) and the id-0 system is -1, so⟧
+        // ⟦abiLastErrorCode() 才是失败判断，而不是符号。|abiLastErrorCode() is the failure test, not the sign.⟧
         long created = ropeKnotCreate(world, 0, 1, 0L, 0, 0.05, 100.0, 0.4, 1000.0);
         if (abiLastErrorCode() != 0)
             throw new IllegalStateException("create: " + abiLastErrorCode());
@@ -236,12 +236,12 @@ public final class KnotJni {
         if (body < 0) throw new IllegalStateException("strand: " + abiLastErrorCode());
 
         try (Arena arena = Arena.ofConfined()) {
-            int n = softBodyReadParticles(world, body, 0L, 0L, 0);   // probe the total
-            MemorySegment pos = arena.allocate(24L * n, 8);          // Vec3 = 3 x f64
+            int n = softBodyReadParticles(world, body, 0L, 0L, 0);   // ⟦探测总数|probe the total⟧
+            MemorySegment pos = arena.allocate(24L * n, 8);          // ⟦Vec3 = 3 x f64|Vec3 = 3 x f64⟧
             if (softBodyReadParticles(world, body, pos.address(), 0L, n) != n)
                 throw new IllegalStateException("particles: " + abiLastErrorCode());
 
-            long builder = rigidBodyBuilderCreate(1);                // 1 = fixed
+            long builder = rigidBodyBuilderCreate(1);                // ⟦1 = 固定|1 = fixed⟧
             rigidBodyBuilderSetTranslation(builder,
                     pos.get(ValueLayout.JAVA_DOUBLE, 0),
                     pos.get(ValueLayout.JAVA_DOUBLE, 8),
@@ -297,7 +297,7 @@ public final class KnotJni {
     }
 }"##;
 
-const RK_MAIN_FFM: &str = r##"// KnotFfm.java — the same run with Linker/SymbolLookup; no wrapper layer.
+const RK_MAIN_FFM: &str = r##"// ⟦KnotFfm.java——使用 Linker/SymbolLookup 运行同样的流程；没有包装层。|KnotFfm.java — the same run with Linker/SymbolLookup; no wrapper layer.⟧
 import java.lang.foreign.Arena;
 import java.lang.foreign.FunctionDescriptor;
 import java.lang.foreign.Linker;
@@ -333,7 +333,7 @@ public final class KnotFfm {
         try (Arena arena = Arena.ofConfined()) {
             SymbolLookup lib = SymbolLookup.libraryLookup(Path.of(args[0]), arena);
 
-            // The probe first: it says this cdylib is a plain extern "C" surface.
+            // ⟦先探测：它表明这个 cdylib 是普通的 extern "C" 接口。|The probe first: it says this cdylib is a plain extern "C" surface.⟧
             MethodHandle supportsFfm = down(lib, "abi_supports_ffm",
                     FunctionDescriptor.of(BOOL1));
             if (((MemorySegment) supportsFfm.invokeExact()).get(ValueLayout.JAVA_BYTE, 0) == 0)
@@ -348,8 +348,8 @@ public final class KnotFfm {
             MethodHandle lastError = down(lib, "last_error_code",
                     FunctionDescriptor.of(ValueLayout.JAVA_INT));
 
-            // Vec3 is passed by value, so the descriptor carries a 24-byte struct
-            // layout; control_points stays a pointer (ADDRESS).
+            // ⟦Vec3 按值传递，因此描述符携带一个 24 字节的结构体|Vec3 is passed by value, so the descriptor carries a 24-byte struct⟧
+            // ⟦布局；control_points 仍是指针（ADDRESS）。|layout; control_points stays a pointer (ADDRESS).⟧
             MethodHandle create = down(lib, "rope_knot_create", FunctionDescriptor.of(
                     ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
                     ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
@@ -387,7 +387,7 @@ public final class KnotFfm {
             MemorySegment world =
                     (MemorySegment) worldCreate.invokeExact(vec3(arena, 0, -9.81, 0));
 
-            // The id is the raw u32: 0 is a valid knot, -1 is u32::MAX on failure.
+            // ⟦id 是原始 u32：0 是有效结，失败时 -1 对应 u32::MAX。|The id is the raw u32: 0 is a valid knot, -1 is u32::MAX on failure.⟧
             int knot = (int) create.invokeExact(world, 0, 1, MemorySegment.NULL, 0,
                     0.05, 100.0, 0.4, 1000.0);
             if (knot == -1)
@@ -457,13 +457,13 @@ public final class KnotFfm {
     }
 }"##;
 
-const RK_MAIN_RUST: &str = r##"// rope_knot.rs - build an overhand knot, hold one end, load it with wind, and
-// measure the slip.  Build: rustc rope_knot.rs -L target/release
+const RK_MAIN_RUST: &str = r##"// ⟦rope_knot.rs——构建单结，固定一端，施加载荷风，并|rope_knot.rs - build an overhand knot, hold one end, load it with wind, and⟧
+// ⟦测量滑移。  构建：rustc rope_knot.rs -L target/release|measure the slip.  Build: rustc rope_knot.rs -L target/release⟧
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 struct Vec3 { x: f64, y: f64, z: f64 }
 
-// struct Bool is one byte: a non-zero field is true.
+// ⟦struct Bool 是一个字节：非零字段为真。|struct Bool is one byte: a non-zero field is true.⟧
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct Bool { _0: u8 }
@@ -507,29 +507,29 @@ unsafe extern "C" {
 fn v3(x: f64, y: f64, z: f64) -> Vec3 { Vec3 { x, y, z } }
 
 fn main() {
-    // SAFETY: the world cdylib is loaded for the process lifetime, and every
-    // handle below comes from a create call on this world in this function.
+    // ⟦SAFETY：世界 cdylib 在整个进程生命周期内已加载，并且|SAFETY: the world cdylib is loaded for the process lifetime, and every⟧
+    // ⟦下面的每个句柄都来自此函数中对该世界的创建调用。|handle below comes from a create call on this world in this function.⟧
     unsafe {
         let world = world_create(v3(0.0, -9.81, 0.0));
         if world.is_null() { println!("world: {}", last_error_code()); return; }
 
-        // 1. The system: pattern 0 = overhand, 1 strand, 5 cm rope.
+        // ⟦1. 系统：pattern 0 = 单结，1 股，5 cm 绳索。|1. The system: pattern 0 = overhand, 1 strand, 5 cm rope.⟧
         let knot = rope_knot_create(world, 0, 1, std::ptr::null(), 0,
                                     0.05, 100.0, 0.4, 1000.0);
         if knot == u32::MAX { world_destroy(world); return; }
 
-        // 2. Geometry: 2 m span along +z -> 24 particles, 23 distance constraints.
+        // ⟦2. 几何：沿 +z 的 2 m 跨距 -> 24 个粒子，23 个距离约束。|2. Geometry: 2 m span along +z -> 24 particles, 23 distance constraints.⟧
         if rope_knot_build(world, knot, v3(0.0, 1.5, 0.0), v3(0.0, 1.5, 2.0))._0 == 0 {
             println!("build: {}", last_error_code());
             world_destroy(world);
             return;
         }
 
-        // 3. Strand index 0 is the only strand a knot owns.
+        // ⟦3. 股的索引 0 是结唯一拥有的一股。|3. Strand index 0 is the only strand a knot owns.⟧
         let body = rope_knot_strand_soft_body(world, knot, 0);
         if body == u32::MAX { world_destroy(world); return; }
 
-        // Both readers are two-stage: a null output still returns the total.
+        // ⟦两个读取函数都是两阶段：空输出仍返回总数。|Both readers are two-stage: a null output still returns the total.⟧
         let n = soft_body_read_particles(world, body, std::ptr::null_mut(),
                                          std::ptr::null_mut(), 0);
         let mut pos = vec![Vec3::default(); n as usize];
@@ -540,8 +540,8 @@ fn main() {
             return;
         }
 
-        // 4. Hold particle 0 with a fixed body.
-        let builder = rigid_body_builder_create(1);         // 1 = fixed
+        // ⟦4. 用固定刚体固定粒子 0。|4. Hold particle 0 with a fixed body.⟧
+        let builder = rigid_body_builder_create(1);         // ⟦1 = 固定|1 = fixed⟧
         rigid_body_builder_set_translation(builder, pos[0]);
         let anchor = world_insert_rigid_body(world, rigid_body_builder_build(builder));
         if anchor == 0 || soft_body_attach_particle(world, body, 0, anchor, pos[0])._0 == 0 {
@@ -550,14 +550,14 @@ fn main() {
             return;
         }
 
-        // 5. Load: wind along -z, away from the held end.
+        // ⟦5. 载荷：风沿 -z 方向，远离被固定的一端。|5. Load: wind along -z, away from the held end.⟧
         if rope_knot_set_wind(world, knot, v3(0.0, 0.0, -2.0))._0 == 0 {
             println!("wind: {}", last_error_code());
             world_destroy(world);
             return;
         }
 
-        // 6. Step, then read the geometry and the strain back.
+        // ⟦6. 步进，然后回读几何和应变。|6. Step, then read the geometry and the strain back.⟧
         for _ in 0..240 { world_step(world, 1.0 / 60.0); }
         soft_body_read_particles(world, body, pos.as_mut_ptr(), std::ptr::null_mut(), n);
 
@@ -588,7 +588,7 @@ fn main() {
 
         println!("reach {:.4} m, bulge {:.4} m, peak strain {:.6}", reach, bulge, peak);
 
-        rope_knot_remove(world, knot);          // proxies first, then the soft bodies
+        rope_knot_remove(world, knot);          // ⟦先代理，再软体|proxies first, then the soft bodies⟧
         world_destroy(world);
     }
 }"##;
@@ -625,7 +625,7 @@ pub fn RopeKnotTutorial() -> Element {
                 p { class: "p-muted", { t!("rk-s1-p2") } }
                 p { class: "p-muted", { t!("rk-s1-p3") } }
                 div { class: "code-block",
-                    pre { code { { RK_S1_CREATE } } }
+                    pre { code { { crate::code_loc::loc(RK_S1_CREATE) } } }
                 }
                 p { class: "p-muted", { t!("rk-s1-p4") } }
             }
@@ -637,7 +637,7 @@ pub fn RopeKnotTutorial() -> Element {
                 p { class: "p-muted", { t!("rk-s2-p2") } }
                 p { class: "p-muted", { t!("rk-s2-p3") } }
                 div { class: "code-block",
-                    pre { code { { RK_S2_BUILD } } }
+                    pre { code { { crate::code_loc::loc(RK_S2_BUILD) } } }
                 }
                 p { class: "p-muted", { t!("rk-s2-p4") } }
             }
@@ -648,7 +648,7 @@ pub fn RopeKnotTutorial() -> Element {
                 p { class: "p-lead", { t!("rk-s3-p1") } }
                 p { class: "p-muted", { t!("rk-s3-p2") } }
                 div { class: "code-block",
-                    pre { code { { RK_S3_STRANDS } } }
+                    pre { code { { crate::code_loc::loc(RK_S3_STRANDS) } } }
                 }
                 p { class: "p-muted", { t!("rk-s3-p3") } }
             }
@@ -659,7 +659,7 @@ pub fn RopeKnotTutorial() -> Element {
                 p { class: "p-lead", { t!("rk-s4-p1") } }
                 p { class: "p-muted", { t!("rk-s4-p2") } }
                 div { class: "code-block",
-                    pre { code { { RK_S4_LOAD } } }
+                    pre { code { { crate::code_loc::loc(RK_S4_LOAD) } } }
                 }
                 p { class: "p-muted", { t!("rk-s4-p3") } }
                 p { class: "p-muted", { t!("rk-s4-p4") } }
@@ -680,10 +680,10 @@ pub fn RopeKnotTutorial() -> Element {
                 p { class: "p-muted", { t!("rk-s6-p2") } }
                 p { class: "p-muted", { t!("rk-s6-p3") } }
                 div { class: "code-lang-group",
-                    pre { "data-lang": "c", code { { RK_MAIN_C } } }
-                    pre { "data-lang": "jni", code { { RK_MAIN_JNI } } }
-                    pre { "data-lang": "ffm", code { { RK_MAIN_FFM } } }
-                    pre { "data-lang": "rust", code { { RK_MAIN_RUST } } }
+                    pre { "data-lang": "c", code { { crate::code_loc::loc(RK_MAIN_C) } } }
+                    pre { "data-lang": "jni", code { { crate::code_loc::loc(RK_MAIN_JNI) } } }
+                    pre { "data-lang": "ffm", code { { crate::code_loc::loc(RK_MAIN_FFM) } } }
+                    pre { "data-lang": "rust", code { { crate::code_loc::loc(RK_MAIN_RUST) } } }
                 }
             }
 

@@ -10,6 +10,7 @@
 // render (`SoftBody`, `CosmosGravity`, ...) so `rsx!` reads like the site map.
 #![allow(non_snake_case)]
 
+mod code_loc;
 mod layouts;
 mod pages;
 

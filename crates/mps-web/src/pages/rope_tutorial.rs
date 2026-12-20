@@ -6,49 +6,49 @@ use dioxus_i18n::t;
 // Every C name below is in the generated header; every Java name is a JNI entry
 // in crates/mps-jni.
 
-const RP_S1_PARTICLES: &str = r##"private static final int    NODES = 17;          // 16 segments across the span
-private static final double SPAN = 8.0;           // metres between the two pins
-private static final double DECK_Y = 3.0;         // height of both pins
-private static final double LINK_MASS = 0.5;      // one free rope particle
+const RP_S1_PARTICLES: &str = r##"private static final int    NODES = 17;          // ⟦跨距上 16 段|16 segments across the span⟧
+private static final double SPAN = 8.0;           // ⟦两个固定点之间的米数|metres between the two pins⟧
+private static final double DECK_Y = 3.0;         // ⟦两个固定点的高度|height of both pins⟧
+private static final double LINK_MASS = 0.5;      // ⟦一个自由绳索粒子|one free rope particle⟧
 
 private static int build(long world) {
-    // A soft body carries its own gravity: the world's uniform gravity is not
-    // applied to soft bodies, so this vector is the one the rope falls under.
+    // ⟦软体自带重力：世界的均匀重力不会|A soft body carries its own gravity: the world's uniform gravity is not⟧
+    // ⟦施加到软体上，因此这个向量就是绳索所受的重力。|applied to soft bodies, so this vector is the one the rope falls under.⟧
     long created = softBodyCreate(world, 0, -9.81, 0);
     if (created < 0) throw new IllegalStateException("softBodyCreate: " + abiLastErrorCode());
-    int rope = (int) created;                     // the id-based calls take an int
+    int rope = (int) created;                     // ⟦基于 id 的调用使用 int|the id-based calls take an int⟧
 
     for (int i = 0; i < NODES; i++) {
         double x = SPAN * i / (NODES - 1);
-        boolean pin = i == 0 || i == NODES - 1;   // both ends are anchors
+        boolean pin = i == 0 || i == NODES - 1;   // ⟦两端都是锚点|both ends are anchors⟧
         long p = softBodyAddParticle(world, rope, x, DECK_Y, 0, LINK_MASS, pin ? 1 : 0);
         if (p < 0) throw new IllegalStateException("addParticle: " + abiLastErrorCode());
     }
     return rope;
 }"##;
 
-const RP_S2_SOLVER: &str = r##"// Distance constraints belong to the XPBD path: mode 0 = MassSpring, 1 = XPBD.
-// iterations is the projection count per step and must be greater than zero;
-// compliance is the body default and must be finite and zero or more.
+const RP_S2_SOLVER: &str = r##"// ⟦距离约束属于 XPBD 路径：模式 0 = MassSpring，1 = XPBD。|Distance constraints belong to the XPBD path: mode 0 = MassSpring, 1 = XPBD.⟧
+// ⟦iterations 是每步的投影次数，必须大于零；|iterations is the projection count per step and must be greater than zero;⟧
+// ⟦compliance 是物体默认值，必须有限且大于等于零。|compliance is the body default and must be finite and zero or more.⟧
 if (!softBodyConfigureSolver(world, rope, 1, 12, 0.0))
     throw new IllegalStateException("configureSolver: " + abiLastErrorCode());
 
-// The solve runs inside world_step and covers every soft body at once.
+// ⟦求解在 world_step 内运行，一次覆盖所有软体。|The solve runs inside world_step and covers every soft body at once.⟧
 for (int frame = 0; frame < 240; frame++) {
-    worldStep(world, 1.0 / 60.0);                 // dt in (0, 1]
+    worldStep(world, 1.0 / 60.0);                 // ⟦dt 在 (0, 1] 内|dt in (0, 1]⟧
     if (abiLastErrorCode() != 0)
         throw new IllegalStateException("step " + frame + ": " + abiLastErrorCode());
 }"##;
 
-const RP_S3_EDGES: &str = r##"// One distance constraint per segment. The rest length is the spacing at add
-// time, so a straight layout is a straight rest shape.
+const RP_S3_EDGES: &str = r##"// ⟦每段一个距离约束。静止长度取添加时的间距，|One distance constraint per segment. The rest length is the spacing at add⟧
+// ⟦因此直线布局就是直线静止形状。|time, so a straight layout is a straight rest shape.⟧
 for (int i = 0; i + 1 < NODES; i++)
     if (!softBodyAddDistanceConstraint(world, rope, i, i + 1, 1.0e-5))
         throw new IllegalStateException("segment " + i + ": " + abiLastErrorCode());
 
-// Bending: an edge over the outer particles of each triple, added hard and then
-// softened through its insertion index. Segment edges come first, so the first
-// bending edge is at NODES minus 1.
+// ⟦弯曲：对每个三元组的外侧粒子添加一条边，先按硬约束添加，然后|Bending: an edge over the outer particles of each triple, added hard and then⟧
+// ⟦通过其插入索引软化。段边先加入，所以第一条|softened through its insertion index. Segment edges come first, so the first⟧
+// ⟦弯曲边位于 NODES 减 1 的位置。|bending edge is at NODES minus 1.⟧
 for (int i = 0; i + 2 < NODES; i++) {
     if (!softBodyAddBending(world, rope, i, i + 2))
         throw new IllegalStateException("bend " + i + ": " + abiLastErrorCode());
@@ -56,29 +56,29 @@ for (int i = 0; i + 2 < NODES; i++) {
         throw new IllegalStateException("bend compliance " + i + ": " + abiLastErrorCode());
 }"##;
 
-const RP_S4_LOAD: &str = r##"// The load is mass at one node: mass is fixed at particle creation, and a
-// pinned particle ignores it, so pick the mass when the node is added.
+const RP_S4_LOAD: &str = r##"// ⟦载荷是一个节点上的质量：质量在创建粒子时固定，且|The load is mass at one node: mass is fixed at particle creation, and a⟧
+// ⟦被固定的粒子会忽略质量，因此要在添加节点时选择质量。|pinned particle ignores it, so pick the mass when the node is added.⟧
 private static final int    LOAD_NODE = NODES / 2;
 private static final double LOAD_MASS = 20.0;
 
 double mass = (i == LOAD_NODE) ? LOAD_MASS : LINK_MASS;
 long p = softBodyAddParticle(world, rope, x, DECK_Y, 0, mass, pin ? 1 : 0);
 
-// ... after the edges exist and the body has been stepped:
+// ⟦... 在边存在且物体已经步进之后：|... after the edges exist and the body has been stepped:⟧
 try (Arena arena = Arena.ofConfined()) {
-    int n = softBodyReadParticles(world, rope, 0L, 0L, 0);   // probe: total only
-    MemorySegment pos = arena.allocate(24L * n, 8);          // Vec3 = 3 x f64
-    MemorySegment inv = arena.allocate(8L * n, 8);           // 0.0 = pinned
+    int n = softBodyReadParticles(world, rope, 0L, 0L, 0);   // ⟦探测：只返回总数|probe: total only⟧
+    MemorySegment pos = arena.allocate(24L * n, 8);          // ⟦Vec3 = 3 x f64|Vec3 = 3 x f64⟧
+    MemorySegment inv = arena.allocate(8L * n, 8);           // ⟦0.0 = 已固定|0.0 = pinned⟧
     if (softBodyReadParticles(world, rope, pos.address(), inv.address(), n) != n)
         throw new IllegalStateException("readParticles: " + abiLastErrorCode());
 
     double lowest = Double.POSITIVE_INFINITY;
     for (int k = 0; k < n; k++)
         lowest = Math.min(lowest, pos.get(ValueLayout.JAVA_DOUBLE, 24L * k + 8));
-    double sag = DECK_Y - lowest;                            // both pins sit at DECK_Y
+    double sag = DECK_Y - lowest;                            // ⟦两个固定点都位于 DECK_Y|both pins sit at DECK_Y⟧
 
-    int edges = softBodyReadStress(world, rope, 0L, 0);      // total edges, nothing written
-    MemorySegment strain = arena.allocate(8L * edges, 8);    // one f64 per edge
+    int edges = softBodyReadStress(world, rope, 0L, 0);      // ⟦边的总数，不写入任何内容|total edges, nothing written⟧
+    MemorySegment strain = arena.allocate(8L * edges, 8);    // ⟦每条边一个 f64|one f64 per edge⟧
     if (softBodyReadStress(world, rope, strain.address(), edges) != edges)
         throw new IllegalStateException("readStress: " + abiLastErrorCode());
 
@@ -88,21 +88,21 @@ try (Arena arena = Arena.ofConfined()) {
     System.out.printf("sag %.3f m, peak strain %.5f%n", sag, peak);
 }"##;
 
-const RP_S5_SELF: &str = r##"// Every free particle becomes a sphere of this radius. Pairs closer than twice
-// the radius separate, except a pair already joined by a distance constraint.
+const RP_S5_SELF: &str = r##"// ⟦每个自由粒子变成该半径的球。距离小于两倍|Every free particle becomes a sphere of this radius. Pairs closer than twice⟧
+// ⟦半径的粒子对会分离，但已经被距离约束连接的粒子对除外。|the radius separate, except a pair already joined by a distance constraint.⟧
 if (!softBodySetSelfCollision(world, rope, 0.2, 0.0))
     throw new IllegalStateException("selfCollision: " + abiLastErrorCode());
 
-// Friction follows self-collision; mu ranges from 0 to 1.
+// ⟦摩擦力跟随自碰撞；mu 的范围是 0 到 1。|Friction follows self-collision; mu ranges from 0 to 1.⟧
 if (!softBodySetSelfCollisionFriction(world, rope, 0.4))
     throw new IllegalStateException("selfCollisionFriction: " + abiLastErrorCode());
 
-// Coiling is the case that needs it; a taut span does not, and one call clears it.
+// ⟦盘绕是需要它的场景；绷紧的跨距不需要，一次调用即可清除。|Coiling is the case that needs it; a taut span does not, and one call clears it.⟧
 if (!softBodyClearSelfCollision(world, rope))
     throw new IllegalStateException("clearSelfCollision: " + abiLastErrorCode());"##;
 
-const RP_S6_BRIDGE: &str = r##"// RopeBridge.java — two sagging cables, eight planks, and a read-back that
-// drives the walkable deck.
+const RP_S6_BRIDGE: &str = r##"// ⟦RopeBridge.java——两条下垂的缆索、八块木板，以及驱动可行走桥面的|RopeBridge.java — two sagging cables, eight planks, and a read-back that⟧
+// ⟦回读。|drives the walkable deck.⟧
 package org.polaris2023.mps;
 
 import java.lang.foreign.Arena;
@@ -112,21 +112,21 @@ import java.lang.foreign.ValueLayout;
 import static org.polaris2023.mps.MPSNative.*;
 
 public final class RopeBridge {
-    private static final int    NODES = 17;           // 16 segments, 0.5 m apart
+    private static final int    NODES = 17;           // ⟦16 段，间距 0.5 m|16 segments, 0.5 m apart⟧
     private static final double SPAN = 8.0;
     private static final double DECK_Y = 3.0;
-    private static final double SAG = 0.5;            // laid into the rest shape
-    private static final double HALF_WIDTH = 1.0;     // the deck is 2 m wide
+    private static final double SAG = 0.5;            // ⟦写入静止形状|laid into the rest shape⟧
+    private static final double HALF_WIDTH = 1.0;     // ⟦桥面宽 2 m|the deck is 2 m wide⟧
     private static final double LINK_MASS = 0.5;
-    private static final double DECK_MASS = 2.0;      // deck weight carried per node
-    private static final double STRETCH = 1.0e-5;     // segment compliance
-    private static final double BENDING = 1.0e-4;     // softer than the segments
+    private static final double DECK_MASS = 2.0;      // ⟦每个节点承担的桥面重量|deck weight carried per node⟧
+    private static final double STRETCH = 1.0e-5;     // ⟦段柔度|segment compliance⟧
+    private static final double BENDING = 1.0e-4;     // ⟦比段更软|softer than the segments⟧
     private static final int    PLANKS = 8;
-    private static final double PLANK_HALF_X = 0.4;   // 1.0 m between plank centres
+    private static final double PLANK_HALF_X = 0.4;   // ⟦木板中心间距 1.0 m|1.0 m between plank centres⟧
     private static final double PLANK_HALF_Y = 0.05;
 
     public static void main(String[] args) {
-        System.load(args[0]);                         // libmps.so / mps.dll / libmps.dylib
+        System.load(args[0]);                         // ⟦libmps.so / mps.dll / libmps.dylib|libmps.so / mps.dll / libmps.dylib⟧
         long world = worldCreate(0, -9.81, 0);
         int cableA = buildRope(world, -HALF_WIDTH);
         int cableB = buildRope(world, +HALF_WIDTH);
@@ -159,8 +159,8 @@ public final class RopeBridge {
         if (!softBodyConfigureSolver(world, rope, 1, 12, 0.0))
             throw new IllegalStateException("configureSolver: " + abiLastErrorCode());
 
-        // Lay the sag into the particles first: every edge takes its rest length
-        // from the spacing it is added in, so the rest shape is already a curve.
+        // ⟦先将下垂量写入粒子：每条边的静止长度取|Lay the sag into the particles first: every edge takes its rest length⟧
+        // ⟦其添加时的间距，因此静止形状已经是一条曲线。|from the spacing it is added in, so the rest shape is already a curve.⟧
         for (int i = 0; i < NODES; i++) {
             double t = (double) i / (NODES - 1);
             double x = SPAN * t;
@@ -187,12 +187,12 @@ public final class RopeBridge {
     private static long[] buildPlanks(long world) {
         long[] planks = new long[PLANKS];
         for (int k = 0; k < PLANKS; k++) {
-            int i = 1 + 2 * k;                        // one plank every two nodes
+            int i = 1 + 2 * k;                        // ⟦每两个节点一块木板|one plank every two nodes⟧
             double t = (double) i / (NODES - 1);
             double x = SPAN * t;
             double y = DECK_Y - SAG * 4.0 * t * (1.0 - t);
 
-            long builder = rigidBodyBuilderCreate(2);            // kinematic, position based
+            long builder = rigidBodyBuilderCreate(2);            // ⟦运动学，基于位置|kinematic, position based⟧
             if (builder == 0) throw new IllegalStateException("body builder: " + abiLastErrorCode());
             rigidBodyBuilderSetTranslation(builder, x, y, 0);
             long body = worldInsertRigidBody(world, rigidBodyBuilderBuild(builder));
@@ -219,7 +219,7 @@ public final class RopeBridge {
             double z = 0.5 * (posA.get(ValueLayout.JAVA_DOUBLE, 24L * i + 16)
                     + posB.get(ValueLayout.JAVA_DOUBLE, 24L * i + 16));
 
-            // The deck follows the slope of the cable it hangs from.
+            // ⟦桥面跟随所悬挂缆索的斜率。|The deck follows the slope of the cable it hangs from.⟧
             double dx = posA.get(ValueLayout.JAVA_DOUBLE, 24L * (i + 1))
                     - posA.get(ValueLayout.JAVA_DOUBLE, 24L * (i - 1));
             double dy = posA.get(ValueLayout.JAVA_DOUBLE, 24L * (i + 1) + 8)
@@ -255,9 +255,9 @@ public final class RopeBridge {
     }
 }"##;
 
-const RP_S6_BRIDGE_C: &str = r##"/* Complete scene, C surface: two sagging cables, eight planks, and a read-back
-   that drives the walkable deck.
-   build: cc bridge.c -I crates/mps-core/include -L target/release -lmps -lm */
+const RP_S6_BRIDGE_C: &str = r##"/* ⟦完整场景，C 接口：两条下垂缆索、八块木板，以及驱动可行走桥面的|Complete scene, C surface: two sagging cables, eight planks, and a read-back⟧
+   ⟦回读。|that drives the walkable deck.⟧
+   ⟦构建：cc bridge.c -I crates/mps-core/include -L target/release -lmps -lm|build: cc bridge.c -I crates/mps-core/include -L target/release -lmps -lm⟧ */
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -269,13 +269,13 @@ const RP_S6_BRIDGE_C: &str = r##"/* Complete scene, C surface: two sagging cable
 
 static const double SPAN = 8.0;
 static const double DECK_Y = 3.0;
-static const double SAG = 0.5;             /* laid into the rest shape */
-static const double HALF_WIDTH = 1.0;      /* the deck is 2 m wide */
+static const double SAG = 0.5;             /* ⟦写入静止形状|laid into the rest shape⟧ */
+static const double HALF_WIDTH = 1.0;      /* ⟦桥面宽 2 m|the deck is 2 m wide⟧ */
 static const double LINK_MASS = 0.5;
-static const double DECK_MASS = 2.0;       /* deck weight carried per node */
-static const double STRETCH = 1.0e-5;      /* segment compliance */
-static const double BENDING = 1.0e-4;      /* softer than the segments */
-static const double PLANK_HALF_X = 0.4;    /* 1.0 m between plank centres */
+static const double DECK_MASS = 2.0;       /* ⟦每个节点承担的桥面重量|deck weight carried per node⟧ */
+static const double STRETCH = 1.0e-5;      /* ⟦段柔度|segment compliance⟧ */
+static const double BENDING = 1.0e-4;      /* ⟦比段更软|softer than the segments⟧ */
+static const double PLANK_HALF_X = 0.4;    /* ⟦木板中心间距 1.0 m|1.0 m between plank centres⟧ */
 static const double PLANK_HALF_Y = 0.05;
 
 static int failed(const char *what) {
@@ -288,8 +288,8 @@ static int build_rope(struct WorldHandle *world, double z, uint32_t *out) {
     if (rope == UINT32_MAX) return failed("soft_body_create");
     if (!soft_body_configure_solver(world, rope, 1, 12, 0.0)._0) return failed("solver");
 
-    /* Lay the sag into the particles first: every edge takes its rest length
-       from the spacing it is added in, so the rest shape is already a curve. */
+    /* ⟦先将下垂量写入粒子：每条边的静止长度取|Lay the sag into the particles first: every edge takes its rest length⟧
+       ⟦其添加时的间距，因此静止形状已经是一条曲线。|from the spacing it is added in, so the rest shape is already a curve.⟧ */
     for (uint32_t i = 0; i < NODES; i++) {
         double t = (double) i / (NODES - 1);
         double x = SPAN * t;
@@ -305,7 +305,7 @@ static int build_rope(struct WorldHandle *world, double z, uint32_t *out) {
         if (!soft_body_add_distance_constraint(world, rope, i, i + 1, STRETCH)._0)
             return failed("segment");
 
-    /* One bend edge every two nodes, each softer than the segments. */
+    /* ⟦每两个节点一条弯曲边，每条都比段更软。|One bend edge every two nodes, each softer than the segments.⟧ */
     for (uint32_t i = 0; i + 2 < NODES; i++) {
         if (!soft_body_add_bending(world, rope, i, i + 2)._0) return failed("bend");
         if (!soft_body_set_distance_constraint_compliance(
@@ -319,7 +319,7 @@ static int build_rope(struct WorldHandle *world, double z, uint32_t *out) {
 
 static int build_planks(struct WorldHandle *world, RigidBodyHandleRaw planks[PLANKS]) {
     for (int k = 0; k < PLANKS; k++) {
-        int i = 1 + 2 * k;                        /* one plank every two nodes */
+        int i = 1 + 2 * k;                        /* ⟦每两个节点一块木板|one plank every two nodes⟧ */
         double t = (double) i / (NODES - 1);
         double x = SPAN * t;
         double y = DECK_Y - SAG * 4.0 * t * (1.0 - t);
@@ -353,7 +353,7 @@ static int update_planks(struct WorldHandle *world, const RigidBodyHandleRaw pla
         double y = 0.5 * (pos_a[i].y + pos_b[i].y);
         double z = 0.5 * (pos_a[i].z + pos_b[i].z);
 
-        /* The deck follows the slope of the cable it hangs from. */
+        /* ⟦桥面跟随所悬挂缆索的斜率。|The deck follows the slope of the cable it hangs from.⟧ */
         double pitch = atan2(pos_a[i + 1].y - pos_a[i - 1].y,
                              pos_a[i + 1].x - pos_a[i - 1].x);
         double qz = sin(0.5 * pitch);
@@ -401,7 +401,7 @@ int main(void) {
         }
     }
 
-    /* Sag from the lowest node, then the worst edge strain of the whole cable. */
+    /* ⟦从最低节点计算下垂量，然后求整条缆索的最大边应变。|Sag from the lowest node, then the worst edge strain of the whole cable.⟧ */
     double lowest = pos_a[0].y;
     for (int i = 1; i < NODES; i++)
         if (pos_a[i].y < lowest) lowest = pos_a[i].y;
@@ -432,8 +432,8 @@ int main(void) {
     return 0;
 }"##;
 
-const RP_S6_BRIDGE_RUST: &str = r##"// The same bridge from a Rust host: the two cables, the kinematic planks that
-// follow them, and the sag/strain report.
+const RP_S6_BRIDGE_RUST: &str = r##"// ⟦来自 Rust 宿主的同一座桥：两条缆索、跟随它们的运动学木板，|The same bridge from a Rust host: the two cables, the kinematic planks that⟧
+// ⟦以及下垂/应变报告。|follow them, and the sag/strain report.⟧
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct Bool {
@@ -488,15 +488,15 @@ const NODES: usize = 17;
 const PLANKS: usize = 8;
 const SPAN: f64 = 8.0;
 const DECK_Y: f64 = 3.0;
-const SAG: f64 = 0.5;              // laid into the rest shape
-const HALF_WIDTH: f64 = 1.0;       // the deck is 2 m wide
+const SAG: f64 = 0.5;              // ⟦写入静止形状|laid into the rest shape⟧
+const HALF_WIDTH: f64 = 1.0;       // ⟦桥面宽 2 m|the deck is 2 m wide⟧
 const LINK_MASS: f64 = 0.5;
-const DECK_MASS: f64 = 2.0;        // deck weight carried per node
-const STRETCH: f64 = 1.0e-5;       // segment compliance
-const BENDING: f64 = 1.0e-4;       // softer than the segments
+const DECK_MASS: f64 = 2.0;        // ⟦每个节点承担的桥面重量|deck weight carried per node⟧
+const STRETCH: f64 = 1.0e-5;       // ⟦段柔度|segment compliance⟧
+const BENDING: f64 = 1.0e-4;       // ⟦比段更软|softer than the segments⟧
 const PLANK_HALF_X: f64 = 0.4;
 const PLANK_HALF_Y: f64 = 0.05;
-const KINEMATIC: u32 = 2;          // BodyStatus_KinematicPositionBased
+const KINEMATIC: u32 = 2;          // ⟦BodyStatus_KinematicPositionBased|BodyStatus_KinematicPositionBased⟧
 
 unsafe extern "C" {
     fn world_create(gravity: Vec3) -> *mut WorldHandle;
@@ -555,8 +555,8 @@ unsafe fn build_rope(world: *mut WorldHandle, z: f64) -> Option<u32> {
         return None;
     }
 
-    // Lay the sag into the particles first: every edge takes its rest length
-    // from the spacing it is added in, so the rest shape is already a curve.
+    // ⟦先将下垂量写入粒子：每条边的静止长度取|Lay the sag into the particles first: every edge takes its rest length⟧
+    // ⟦其添加时的间距，因此静止形状已经是一条曲线。|from the spacing it is added in, so the rest shape is already a curve.⟧
     for i in 0..NODES {
         let t = i as f64 / (NODES - 1) as f64;
         let x = SPAN * t;
@@ -582,7 +582,7 @@ unsafe fn build_rope(world: *mut WorldHandle, z: f64) -> Option<u32> {
         }
     }
 
-    // One bend edge every two nodes, each softer than the segments.
+    // ⟦每两个节点一条弯曲边，每条都比段更软。|One bend edge every two nodes, each softer than the segments.⟧
     for i in 0..NODES - 2 {
         if soft_body_add_bending(world, rope, i as u32, i as u32 + 2)._0 == 0 {
             eprintln!("bend {}: {}", i, last_error());
@@ -602,7 +602,7 @@ unsafe fn build_rope(world: *mut WorldHandle, z: f64) -> Option<u32> {
 unsafe fn build_planks(world: *mut WorldHandle) -> Option<[u64; PLANKS]> {
     let mut planks = [0u64; PLANKS];
     for k in 0..PLANKS {
-        let i = 1 + 2 * k;                        // one plank every two nodes
+        let i = 1 + 2 * k;                        // ⟦每两个节点一块木板|one plank every two nodes⟧
         let t = i as f64 / (NODES - 1) as f64;
         let x = SPAN * t;
         let y = DECK_Y - SAG * 4.0 * t * (1.0 - t);
@@ -645,7 +645,7 @@ unsafe fn update_planks(world: *mut WorldHandle, planks: &[u64; PLANKS],
         let y = 0.5 * (pos_a[i].y + pos_b[i].y);
         let z = 0.5 * (pos_a[i].z + pos_b[i].z);
 
-        // The deck follows the slope of the cable it hangs from.
+        // ⟦桥面跟随所悬挂缆索的斜率。|The deck follows the slope of the cable it hangs from.⟧
         let pitch = (pos_a[i + 1].y - pos_a[i - 1].y).atan2(pos_a[i + 1].x - pos_a[i - 1].x);
         let half = 0.5 * pitch;
         let pose = rigid_body_set_pose(
@@ -707,7 +707,7 @@ fn main() {
             }
         }
 
-        // Sag from the lowest node, then the worst edge strain of the whole cable.
+        // ⟦从最低节点计算下垂量，然后求整条缆索的最大边应变。|Sag from the lowest node, then the worst edge strain of the whole cable.⟧
         let mut lowest = pos_a[0].y;
         for node in &pos_a[1..] {
             if node.y < lowest {
@@ -736,12 +736,12 @@ fn main() {
         world_destroy(world);
     }
 }
-// build: cargo build --release -p mps-jni
-//        rustc bridge.rs --edition 2024 -L target/release -lmps                    (Linux, macOS)
-//        rustc bridge.rs --edition 2024 -L target/release -C link-arg=mps.dll.lib  (Windows)"##;
+// ⟦构建：cargo build --release -p mps-jni|build: cargo build --release -p mps-jni⟧
+//        ⟦rustc bridge.rs --edition 2024 -L target/release -lmps                    (Linux, macOS)|rustc bridge.rs --edition 2024 -L target/release -lmps                    (Linux, macOS)⟧
+//        ⟦rustc bridge.rs --edition 2024 -L target/release -C link-arg=mps.dll.lib  (Windows)|rustc bridge.rs --edition 2024 -L target/release -C link-arg=mps.dll.lib  (Windows)⟧"##;
 
-const RP_S6_BRIDGE_FFM: &str = r##"// RopeBridgeFfm.java — the same bridge through C symbols: Linker, SymbolLookup
-// and the hand-written Vec3/Quat/Obb layouts; abi_supports_ffm comes from the probe.
+const RP_S6_BRIDGE_FFM: &str = r##"// ⟦RopeBridgeFfm.java——通过 C 符号实现的同一座桥：Linker、SymbolLookup|RopeBridgeFfm.java — the same bridge through C symbols: Linker, SymbolLookup⟧
+// ⟦以及手写的 Vec3/Quat/Obb 布局；abi_supports_ffm 来自探测库。|and the hand-written Vec3/Quat/Obb layouts; abi_supports_ffm comes from the probe.⟧
 package org.polaris2023.mps;
 
 import java.lang.foreign.*;
@@ -751,17 +751,17 @@ import java.nio.file.Path;
 import static java.lang.foreign.ValueLayout.*;
 
 public final class RopeBridgeFfm {
-    private static final int    NODES = 17;           // 16 segments, 0.5 m apart
+    private static final int    NODES = 17;           // ⟦16 段，间距 0.5 m|16 segments, 0.5 m apart⟧
     private static final double SPAN = 8.0;
     private static final double DECK_Y = 3.0;
-    private static final double SAG = 0.5;            // laid into the rest shape
-    private static final double HALF_WIDTH = 1.0;     // the deck is 2 m wide
+    private static final double SAG = 0.5;            // ⟦写入静止形状|laid into the rest shape⟧
+    private static final double HALF_WIDTH = 1.0;     // ⟦桥面宽 2 m|the deck is 2 m wide⟧
     private static final double LINK_MASS = 0.5;
-    private static final double DECK_MASS = 2.0;      // deck weight carried per node
-    private static final double STRETCH = 1.0e-5;     // segment compliance
-    private static final double BENDING = 1.0e-4;     // softer than the segments
+    private static final double DECK_MASS = 2.0;      // ⟦每个节点承担的桥面重量|deck weight carried per node⟧
+    private static final double STRETCH = 1.0e-5;     // ⟦段柔度|segment compliance⟧
+    private static final double BENDING = 1.0e-4;     // ⟦比段更软|softer than the segments⟧
     private static final int    PLANKS = 8;
-    private static final double PLANK_HALF_X = 0.4;   // 1.0 m between plank centres
+    private static final double PLANK_HALF_X = 0.4;   // ⟦木板中心间距 1.0 m|1.0 m between plank centres⟧
     private static final double PLANK_HALF_Y = 0.05;
 
     private static final MemoryLayout VEC3 = MemoryLayout.structLayout(
@@ -771,7 +771,7 @@ public final class RopeBridgeFfm {
             C_DOUBLE.withName("k"), C_DOUBLE.withName("w"));
     private static final MemoryLayout OBB = MemoryLayout.structLayout(
             VEC3.withName("center"), VEC3.withName("half_extents"), QUAT.withName("rotation"));
-    private static final MemoryLayout BOOL = MemoryLayout.structLayout(JAVA_BYTE);  // struct Bool
+    private static final MemoryLayout BOOL = MemoryLayout.structLayout(JAVA_BYTE);  // ⟦struct Bool|struct Bool⟧
 
     private static final Linker LINKER = Linker.nativeLinker();
 
@@ -801,7 +801,7 @@ public final class RopeBridgeFfm {
     }
 
     public static void main(String[] args) throws Throwable {
-        // args[0] = mps_ffm probe cdylib, args[1] = world cdylib (libmps / mps.dll).
+        // ⟦args[0] = mps_ffm 探测 cdylib，args[1] = 世界 cdylib（libmps / mps.dll）。|args[0] = mps_ffm probe cdylib, args[1] = world cdylib (libmps / mps.dll).⟧
         try (Arena arena = Arena.ofConfined()) {
             SymbolLookup probe = SymbolLookup.libraryLookup(Path.of(args[0]), arena);
             SymbolLookup lib = SymbolLookup.libraryLookup(Path.of(args[1]), arena);
@@ -900,8 +900,8 @@ public final class RopeBridgeFfm {
         MemorySegment pinned = arena.allocate(BOOL);
         pinned.set(JAVA_BYTE, 0L, (byte) 1);
 
-        // Lay the sag into the particles first: every edge takes its rest length
-        // from the spacing it is added in, so the rest shape is already a curve.
+        // ⟦先将下垂量写入粒子：每条边的静止长度取|Lay the sag into the particles first: every edge takes its rest length⟧
+        // ⟦其添加时的间距，因此静止形状已经是一条曲线。|from the spacing it is added in, so the rest shape is already a curve.⟧
         for (int i = 0; i < NODES; i++) {
             double t = (double) i / (NODES - 1);
             double x = SPAN * t;
@@ -935,25 +935,25 @@ public final class RopeBridgeFfm {
                                       MethodHandle insertCollider) throws Throwable {
         long[] planks = new long[PLANKS];
         for (int k = 0; k < PLANKS; k++) {
-            int i = 1 + 2 * k;                        // one plank every two nodes
+            int i = 1 + 2 * k;                        // ⟦每两个节点一块木板|one plank every two nodes⟧
             double t = (double) i / (NODES - 1);
             double x = SPAN * t;
             double y = DECK_Y - SAG * 4.0 * t * (1.0 - t);
 
-            MemorySegment builder = (MemorySegment) builderCreate.invokeExact(2);  // kinematic
+            MemorySegment builder = (MemorySegment) builderCreate.invokeExact(2);  // ⟦运动学|kinematic⟧
             setTranslation.invokeExact(builder, vec(arena, x, y, 0.0));
             long body = (long) insertBody.invokeExact(
                     world, (MemorySegment) builderBuild.invokeExact(builder));
             if (body == 0L) throw new IllegalStateException("insert body: " + (int) lastCode.invokeExact());
 
             MemorySegment obb = arena.allocate(OBB);
-            obb.set(C_DOUBLE, 0L, 0.0);               // centre
+            obb.set(C_DOUBLE, 0L, 0.0);               // ⟦中心|centre⟧
             obb.set(C_DOUBLE, 8L, 0.0);
             obb.set(C_DOUBLE, 16L, 0.0);
-            obb.set(C_DOUBLE, 24L, PLANK_HALF_X);     // half extents
+            obb.set(C_DOUBLE, 24L, PLANK_HALF_X);     // ⟦半尺寸|half extents⟧
             obb.set(C_DOUBLE, 32L, PLANK_HALF_Y);
             obb.set(C_DOUBLE, 40L, HALF_WIDTH + 0.1);
-            obb.set(C_DOUBLE, 48L, 0.0);              // identity rotation
+            obb.set(C_DOUBLE, 48L, 0.0);              // ⟦单位旋转|identity rotation⟧
             obb.set(C_DOUBLE, 56L, 0.0);
             obb.set(C_DOUBLE, 64L, 0.0);
             obb.set(C_DOUBLE, 72L, 1.0);
@@ -976,7 +976,7 @@ public final class RopeBridgeFfm {
             double y = 0.5 * (posA.get(C_DOUBLE, 24L * i + 8) + posB.get(C_DOUBLE, 24L * i + 8));
             double z = 0.5 * (posA.get(C_DOUBLE, 24L * i + 16) + posB.get(C_DOUBLE, 24L * i + 16));
 
-            // The deck follows the slope of the cable it hangs from.
+            // ⟦桥面跟随所悬挂缆索的斜率。|The deck follows the slope of the cable it hangs from.⟧
             double dx = posA.get(C_DOUBLE, 24L * (i + 1)) - posA.get(C_DOUBLE, 24L * (i - 1));
             double dy = posA.get(C_DOUBLE, 24L * (i + 1) + 8) - posA.get(C_DOUBLE, 24L * (i - 1) + 8);
             double pitch = Math.atan2(dy, dx);
@@ -1044,7 +1044,7 @@ pub fn RopeTutorial() -> Element {
                 p { class: "p-muted", { t!("rp-s1-p2") } }
                 p { class: "p-muted", { t!("rp-s1-p3") } }
                 div { class: "code-block",
-                    pre { code { { RP_S1_PARTICLES } } }
+                    pre { code { { crate::code_loc::loc(RP_S1_PARTICLES) } } }
                 }
                 p { class: "p-muted", { t!("rp-s1-p4") } }
             }
@@ -1077,7 +1077,7 @@ pub fn RopeTutorial() -> Element {
                 }
                 p { class: "p-muted", { t!("rp-s2-p2") } }
                 div { class: "code-block",
-                    pre { code { { RP_S2_SOLVER } } }
+                    pre { code { { crate::code_loc::loc(RP_S2_SOLVER) } } }
                 }
                 p { class: "p-muted", { t!("rp-s2-p3") } }
             }
@@ -1088,7 +1088,7 @@ pub fn RopeTutorial() -> Element {
                 p { class: "p-lead", { t!("rp-s3-p1") } }
                 p { class: "p-muted", { t!("rp-s3-p2") } }
                 div { class: "code-block",
-                    pre { code { { RP_S3_EDGES } } }
+                    pre { code { { crate::code_loc::loc(RP_S3_EDGES) } } }
                 }
                 p { class: "p-muted", { t!("rp-s3-p3") } }
                 p { class: "p-muted", { t!("rp-s3-p4") } }
@@ -1100,7 +1100,7 @@ pub fn RopeTutorial() -> Element {
                 p { class: "p-lead", { t!("rp-s4-p1") } }
                 p { class: "p-muted", { t!("rp-s4-p2") } }
                 div { class: "code-block",
-                    pre { code { { RP_S4_LOAD } } }
+                    pre { code { { crate::code_loc::loc(RP_S4_LOAD) } } }
                 }
                 p { class: "p-muted", { t!("rp-s4-p3") } }
                 p { class: "p-muted", { t!("rp-s4-p4") } }
@@ -1112,7 +1112,7 @@ pub fn RopeTutorial() -> Element {
                 p { class: "p-lead", { t!("rp-s5-p1") } }
                 p { class: "p-muted", { t!("rp-s5-p2") } }
                 div { class: "code-block",
-                    pre { code { { RP_S5_SELF } } }
+                    pre { code { { crate::code_loc::loc(RP_S5_SELF) } } }
                 }
                 p { class: "p-muted", { t!("rp-s5-p3") } }
             }
@@ -1124,10 +1124,10 @@ pub fn RopeTutorial() -> Element {
                 p { class: "p-muted", { t!("rp-s6-p2") } }
                 // The same scene in four hosts: C, Java/JNI, Java/FFM and Rust.
                 div { class: "code-lang-group",
-                    pre { "data-lang": "c", code { { RP_S6_BRIDGE_C } } }
-                    pre { "data-lang": "jni", code { { RP_S6_BRIDGE } } }
-                    pre { "data-lang": "ffm", code { { RP_S6_BRIDGE_FFM } } }
-                    pre { "data-lang": "rust", code { { RP_S6_BRIDGE_RUST } } }
+                    pre { "data-lang": "c", code { { crate::code_loc::loc(RP_S6_BRIDGE_C) } } }
+                    pre { "data-lang": "jni", code { { crate::code_loc::loc(RP_S6_BRIDGE) } } }
+                    pre { "data-lang": "ffm", code { { crate::code_loc::loc(RP_S6_BRIDGE_FFM) } } }
+                    pre { "data-lang": "rust", code { { crate::code_loc::loc(RP_S6_BRIDGE_RUST) } } }
                 }
                 p { class: "p-muted", { t!("rp-s6-p3") } }
             }

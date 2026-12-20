@@ -6,25 +6,25 @@ use dioxus_i18n::t;
 // C would start an interpolation. Interpolating the constant as an expression
 // renders the text verbatim.
 
-const CQ_LOOP_C: &str = r##"/* One host loop: 240 Hz steps, a command frame every fourth step. */
-uint32_t i0 = 0, i2 = 2;                 /* arena indices, resolved through the handle map */
+const CQ_LOOP_C: &str = r##"/* ⟦一个宿主循环：240 Hz 步进，每第四步一个命令帧。|One host loop: 240 Hz steps, a command frame every fourth step.⟧ */
+uint32_t i0 = 0, i2 = 2;                 /* ⟦arena 索引，通过句柄映射解析|arena indices, resolved through the handle map⟧ */
 for (uint32_t step = 0; step < steps; ++step) {
-    if (step % 4 == 0) {                 /* the 60 Hz command frame */
+    if (step % 4 == 0) {                 /* ⟦60 Hz 命令帧|the 60 Hz command frame⟧ */
         ring_push(base, CommandType_SetVelocity, i0, 0.0, 5.0, 0.0);
         ring_push(base, CommandType_AddForce, i2, 0.0, 480.0, 0.0);
     }
-    world_step(world, 1.0 / 240.0);      /* drain at the start, then integrate */
+    world_step(world, 1.0 / 240.0);      /* ⟦开始时排空，然后积分|drain at the start, then integrate⟧ */
 }"##;
 
-const CQ_MAIN_C: &str = r##"/* command_ring.c — one 60 Hz command frame, four 240 Hz steps, three command types.
- *
- * Build (from the repository root):
- *   cc command_ring.c -I crates/mps-core/include -L target/release -lmps -o command_ring
- *
- * MPS_CORE_* names come from the generated rigid_body.h. The arena header
- * offsets are the protocol's (mps_arena::header, also exported as
- * HEADER_*_OFFSET by mps-unsafe); they are named once here so this file needs a
- * single include.
+const CQ_MAIN_C: &str = r##"/* ⟦command_ring.c — 一个 60 Hz 命令帧、四个 240 Hz 步、三种命令类型。|command_ring.c — one 60 Hz command frame, four 240 Hz steps, three command types.⟧
+ ⟦*|*⟧
+ * ⟦构建（在仓库根目录）：|Build (from the repository root):⟧
+ *   ⟦cc command_ring.c -I crates/mps-core/include -L target/release -lmps -o command_ring|cc command_ring.c -I crates/mps-core/include -L target/release -lmps -o command_ring⟧
+ ⟦*|*⟧
+ * ⟦MPS_CORE_* 名称来自生成的 rigid_body.h。arena 头文件|MPS_CORE_* names come from the generated rigid_body.h. The arena header⟧
+ * ⟦偏移来自协议（mps_arena::header，也导出为|offsets are the protocol's (mps_arena::header, also exported as⟧
+ * ⟦mps-unsafe 的 HEADER_*_OFFSET）；它们在此只命名一次，因此本文件只需|HEADER_*_OFFSET by mps-unsafe); they are named once here so this file needs a⟧
+ * ⟦一个 include。|single include.⟧
  */
 #include <stdatomic.h>
 #include <stdint.h>
@@ -34,19 +34,19 @@ const CQ_MAIN_C: &str = r##"/* command_ring.c — one 60 Hz command frame, four 
 
 #include "rigid_body.h"
 
-/* Arena header words: u32 unless the comment says u64. */
+/* ⟦Arena 头字：除非注释写明 u64，否则为 u32。|Arena header words: u32 unless the comment says u64.⟧ */
 enum {
-    OFF_FLAGS = 12,               /* bits 0..16 arena flags, 16..32 host protocol */
-    OFF_CMD_WRITE = 44,           /* command write index / pending count */
-    OFF_BODY_SLOT_STRIDE = 48,    /* bytes per body hot slot */
-    OFF_CMD_SLOT_STRIDE = 56,     /* bytes per command slot (64 in v3) */
-    OFF_HANDLE_MAP = 64,          /* u64: offset of the index -> handle map */
-    OFF_CMD_RING = 96,            /* u64: offset of the command ring */
-    OFF_CMD_REJECTED = 124,       /* cumulative rejected-command counter */
-    OFF_BODY_SLOTS = 152          /* u64: published base of the body slots */
+    OFF_FLAGS = 12,               /* ⟦位 0..16 为 arena 标志，16..32 为主机协议|bits 0..16 arena flags, 16..32 host protocol⟧ */
+    OFF_CMD_WRITE = 44,           /* ⟦命令写索引 / 待处理计数|command write index / pending count⟧ */
+    OFF_BODY_SLOT_STRIDE = 48,    /* ⟦每个刚体热槽的字节数|bytes per body hot slot⟧ */
+    OFF_CMD_SLOT_STRIDE = 56,     /* ⟦每个命令槽的字节数（v3 中为 64）|bytes per command slot (64 in v3)⟧ */
+    OFF_HANDLE_MAP = 64,          /* ⟦u64：索引 -> 句柄映射的偏移|u64: offset of the index -> handle map⟧ */
+    OFF_CMD_RING = 96,            /* ⟦u64：命令环的偏移|u64: offset of the command ring⟧ */
+    OFF_CMD_REJECTED = 124,       /* ⟦累计被拒绝命令计数器|cumulative rejected-command counter⟧ */
+    OFF_BODY_SLOTS = 152          /* ⟦u64：发布的刚体槽基址|u64: published base of the body slots⟧ */
 };
 
-/* Body hot slot: pos 8..32, linvel 32..56, angvel 56..80. */
+/* ⟦刚体热槽：pos 8..32、linvel 32..56、angvel 56..80。|Body hot slot: pos 8..32, linvel 32..56, angvel 56..80.⟧ */
 enum { OFF_SLOT_LINVEL_Y = 40 };
 
 static void die(const char *what) {
@@ -66,8 +66,8 @@ static uint64_t hdr_u64(const unsigned char *base, size_t off) {
     return value;
 }
 
-/* Complete one command slot, then publish it with the index bump. The bump is
- * the release, so every slot byte above must be written before it. */
+/* ⟦填好一个命令槽，然后通过索引递增发布它。该递增是|Complete one command slot, then publish it with the index bump. The bump is⟧
+ * ⟦发布操作，因此它之前必须写完全部槽字节。|the release, so every slot byte above must be written before it.⟧ */
 static void ring_push(unsigned char *base, uint32_t type, uint32_t body,
                       double a0, double a1, double a2) {
     const uint32_t index = hdr_u32(base, OFF_CMD_WRITE);
@@ -89,7 +89,7 @@ static RigidBodyHandleRaw make_body(struct WorldHandle *world, double x) {
     struct RigidBodyBuilderHandle *builder = rigid_body_builder_create(BodyStatus_Dynamic);
     if (!builder) die("rigid_body_builder_create");
     rigid_body_builder_set_translation(builder, (struct Vec3){x, 0.0, 0.0});
-    rigid_body_builder_set_additional_mass(builder, 1.0);   /* 1 kg, no collider */
+    rigid_body_builder_set_additional_mass(builder, 1.0);   /* ⟦1 kg，无碰撞体|1 kg, no collider⟧ */
     RigidBodyHandleRaw handle = world_insert_rigid_body(world, rigid_body_builder_build(builder));
     if (handle == 0) die("world_insert_rigid_body");
     return handle;
@@ -103,8 +103,8 @@ int main(void) {
         make_body(world, 0.0), make_body(world, 2.0), make_body(world, 4.0)
     };
 
-    /* Every capacity has to be above zero. The two out-parameters are optional:
-     * the descriptor is the one call a host maps with. */
+    /* ⟦每个容量都必须大于零。两个 out 参数是可选的：|Every capacity has to be above zero. The two out-parameters are optional:⟧
+     * ⟦描述符是宿主映射时唯一需要的调用。|the descriptor is the one call a host maps with.⟧ */
     if (!world_create_shared_arena(world, 8, 8, 8, 64, NULL, NULL)._0)
         die("world_create_shared_arena");
 
@@ -114,22 +114,22 @@ int main(void) {
     if (hdr_u32(base, OFF_FLAGS) & MPS_CORE_ARENA_FLAG_SEGMENTED)
         die("segmented arena: map the segments instead");
 
-    /* Handshake, once, before the first command. */
+    /* ⟦握手，在第一条命令前执行一次。|Handshake, once, before the first command.⟧ */
     uint32_t flags = hdr_u32(base, OFF_FLAGS);
     const uint32_t host_bits = MPS_CMD_PROTOCOL_VERSION << MPS_CMD_HOST_PROTOCOL_SHIFT;
     flags = (flags & ((1u << MPS_CMD_HOST_PROTOCOL_SHIFT) - 1u)) | host_bits;
     memcpy(base + OFF_FLAGS, &flags, sizeof flags);
 
-    /* One 60 Hz command frame: three commands, three command types. */
+    /* ⟦一个 60 Hz 命令帧：三条命令、三种命令类型。|One 60 Hz command frame: three commands, three command types.⟧ */
     ring_push(base, CommandType_SetVelocity, 0, 0.0, 5.0, 0.0);
     ring_push(base, CommandType_ApplyImpulse, 1, 0.0, 2.0, 0.0);
     ring_push(base, CommandType_AddForce, 2, 0.0, 480.0, 0.0);
 
-    for (int step = 0; step < 4; ++step)     /* four 240 Hz steps = one 1/60 s frame */
+    for (int step = 0; step < 4; ++step)     /* ⟦四个 240 Hz 步 = 一个 1/60 s 帧|four 240 Hz steps = one 1/60 s frame⟧ */
         world_step(world, 1.0 / 240.0);
 
-    /* An arena index is a position, not a handle: prove the map still names the
-     * bodies this scene inserted before trusting indices 0, 1 and 2. */
+    /* ⟦arena 索引是位置而非句柄：证明映射仍指向|An arena index is a position, not a handle: prove the map still names the⟧
+     * ⟦本场景插入的刚体，再信任索引 0、1、2。|bodies this scene inserted before trusting indices 0, 1 and 2.⟧ */
     const uint64_t map = hdr_u64(base, OFF_HANDLE_MAP);
     if (map == 0) die("no body handle map");
     for (uint32_t index = 0; index < 3; ++index) {
@@ -147,7 +147,7 @@ int main(void) {
                               OFF_SLOT_LINVEL_Y, sizeof from_slot);
 
         struct Vec3 from_abi;
-        rigid_body_get_linvel_out(world, handles[index], &from_abi);   /* second path */
+        rigid_body_get_linvel_out(world, handles[index], &from_abi);   /* ⟦第二条路径|second path⟧ */
         if (from_slot != from_abi.y) die("hot slot and rigid_body_get_linvel_out disagree");
 
         printf("body%u linvel.y = %.6f (expected %.0f)\n", index, from_slot, expected[index]);
@@ -167,17 +167,17 @@ int main(void) {
     return 0;
 }"##;
 
-const CQ_MAIN_JNI: &str = r##"// CommandRing.java — the same frame through the published JNI surface.
-// MPSNative.java already declares every call used here:
-//   boolean worldCreateSharedArena(long, int, int, int, int, long, long)
-//   int     worldArenaDescriptor(long, long, int)
-//   int     worldArenaRejectedCommands(long)
-//   long    worldCreate(double, double, double) / void worldStep(long, double)
-//   long    rigidBodyBuilderCreate(int) / long rigidBodyBuilderBuild(long)
-//   void    rigidBodyBuilderSetTranslation(long, double, double, double)
-//   void    rigidBodyBuilderSetAdditionalMass(long, double)
-//   long    worldInsertRigidBody(long, long)
-//   void    rigidBodyGetLinvelOut(long, long, long) / int abiLastErrorCode()
+const CQ_MAIN_JNI: &str = r##"// ⟦CommandRing.java — 通过已发布 JNI 接口的同一帧。|CommandRing.java — the same frame through the published JNI surface.⟧
+// ⟦MPSNative.java 已声明此处用到的每个调用：|MPSNative.java already declares every call used here:⟧
+//   ⟦boolean worldCreateSharedArena(long, int, int, int, int, long, long)|boolean worldCreateSharedArena(long, int, int, int, int, long, long)⟧
+//   ⟦int     worldArenaDescriptor(long, long, int)|int     worldArenaDescriptor(long, long, int)⟧
+//   ⟦int     worldArenaRejectedCommands(long)|int     worldArenaRejectedCommands(long)⟧
+//   ⟦long    worldCreate(double, double, double) / void worldStep(long, double)|long    worldCreate(double, double, double) / void worldStep(long, double)⟧
+//   ⟦long    rigidBodyBuilderCreate(int) / long rigidBodyBuilderBuild(long)|long    rigidBodyBuilderCreate(int) / long rigidBodyBuilderBuild(long)⟧
+//   ⟦void    rigidBodyBuilderSetTranslation(long, double, double, double)|void    rigidBodyBuilderSetTranslation(long, double, double, double)⟧
+//   ⟦void    rigidBodyBuilderSetAdditionalMass(long, double)|void    rigidBodyBuilderSetAdditionalMass(long, double)⟧
+//   ⟦long    worldInsertRigidBody(long, long)|long    worldInsertRigidBody(long, long)⟧
+//   ⟦void    rigidBodyGetLinvelOut(long, long, long) / int abiLastErrorCode()|void    rigidBodyGetLinvelOut(long, long, long) / int abiLastErrorCode()⟧
 package org.polaris2023.mps;
 
 import java.lang.foreign.Arena;
@@ -187,8 +187,8 @@ import java.lang.foreign.ValueLayout;
 import static org.polaris2023.mps.MPSNative.*;
 
 public final class CommandRing {
-    private static final int DYNAMIC = 0;             // BodyStatus_Dynamic
-    // Arena header words: u32 unless the comment says otherwise.
+    private static final int DYNAMIC = 0;             // ⟦BodyStatus_Dynamic|BodyStatus_Dynamic⟧
+    // ⟦Arena 头字：除非注释另有说明，否则为 u32。|Arena header words: u32 unless the comment says otherwise.⟧
     private static final int OFF_FLAGS = 12, OFF_CMD_WRITE = 44, OFF_BODY_SLOT_STRIDE = 48,
             OFF_CMD_SLOT_STRIDE = 56, OFF_HANDLE_MAP = 64, OFF_CMD_RING = 96,
             OFF_CMD_REJECTED = 124, OFF_BODY_SLOTS = 152, OFF_SLOT_LINVEL_Y = 40;
@@ -198,7 +198,7 @@ public final class CommandRing {
     public static void main(String[] args) {
         System.load(args[0]);
 
-        long world = worldCreate(0, 0, 0);             // zero gravity
+        long world = worldCreate(0, 0, 0);             // ⟦零重力|zero gravity⟧
         if (world == 0) throw new IllegalStateException("world: " + abiLastErrorCode());
         long[] handles = { body(world, 0), body(world, 2), body(world, 4) };
 
@@ -206,13 +206,13 @@ public final class CommandRing {
             if (!worldCreateSharedArena(world, 8, 8, 8, 64, 0, 0))
                 throw new IllegalStateException("arena: " + abiLastErrorCode());
 
-            MemorySegment out = arena.allocate(24);    // [address, size, epoch]
+            MemorySegment out = arena.allocate(24);    // ⟦[address, size, epoch]|[address, size, epoch]⟧
             if (worldArenaDescriptor(world, out.address(), 3) != 3)
                 throw new IllegalStateException("descriptor: " + abiLastErrorCode());
             MemorySegment a = MemorySegment.ofAddress(out.get(ValueLayout.JAVA_LONG, 0))
                     .reinterpret(out.get(ValueLayout.JAVA_LONG, 8));
 
-            a.set(ValueLayout.JAVA_INT, OFF_FLAGS,      // handshake, once
+            a.set(ValueLayout.JAVA_INT, OFF_FLAGS,      // ⟦握手，一次|handshake, once⟧
                     a.get(ValueLayout.JAVA_INT, OFF_FLAGS)
                             | (PROTOCOL_VERSION << PROTOCOL_SHIFT));
 
@@ -225,7 +225,7 @@ public final class CommandRing {
             long map = a.get(ValueLayout.JAVA_LONG, OFF_HANDLE_MAP);
             long slots = a.get(ValueLayout.JAVA_LONG, OFF_BODY_SLOTS);
             int stride = a.get(ValueLayout.JAVA_INT, OFF_BODY_SLOT_STRIDE);
-            MemorySegment velocity = arena.allocate(24);           // Vec3 out-parameter
+            MemorySegment velocity = arena.allocate(24);           // ⟦Vec3 out 参数|Vec3 out-parameter⟧
             double[] expected = { 5.0, 2.0, 2.0 };
             for (int i = 0; i < 3; i++) {
                 if (a.get(ValueLayout.JAVA_LONG, map + 8L * i) != handles[i])
@@ -247,7 +247,7 @@ public final class CommandRing {
                 throw new IllegalStateException("rejected counter mismatch");
             System.out.printf("rejected commands: %d%n", rejected);
 
-            // Stop touching `a` before this: the mapping dies with the arena.
+            // ⟦在此之前停止访问 `a`：映射随 arena 一起消失。|Stop touching `a` before this: the mapping dies with the arena.⟧
             worldDestroySharedArena(world);
         }
         worldDestroy(world);
@@ -257,7 +257,7 @@ public final class CommandRing {
     private static long body(long world, double x) {
         long builder = rigidBodyBuilderCreate(DYNAMIC);
         rigidBodyBuilderSetTranslation(builder, x, 0, 0);
-        rigidBodyBuilderSetAdditionalMass(builder, 1.0);           // 1 kg, no collider
+        rigidBodyBuilderSetAdditionalMass(builder, 1.0);           // ⟦1 kg，无碰撞体|1 kg, no collider⟧
         long handle = worldInsertRigidBody(world, rigidBodyBuilderBuild(builder));
         if (handle == 0) throw new IllegalStateException("insert: " + abiLastErrorCode());
         return handle;
@@ -268,18 +268,18 @@ public final class CommandRing {
         int index = a.get(ValueLayout.JAVA_INT, OFF_CMD_WRITE);
         long slot = a.get(ValueLayout.JAVA_LONG, OFF_CMD_RING)
                 + (long) index * a.get(ValueLayout.JAVA_INT, OFF_CMD_SLOT_STRIDE);
-        a.set(ValueLayout.JAVA_INT, slot, type);                   // cmd_type at 0
-        a.set(ValueLayout.JAVA_INT, slot + 4, body);               // body_index at 4
-        a.set(ValueLayout.JAVA_DOUBLE, slot + 8, a0);              // a0 at 8
-        a.set(ValueLayout.JAVA_DOUBLE, slot + 16, a1);             // a1 at 16
-        a.set(ValueLayout.JAVA_DOUBLE, slot + 24, a2);             // a2 at 24
-        a.set(ValueLayout.JAVA_INT, OFF_CMD_WRITE, index + 1);     // publish the command
+        a.set(ValueLayout.JAVA_INT, slot, type);                   // ⟦cmd_type 位于 0|cmd_type at 0⟧
+        a.set(ValueLayout.JAVA_INT, slot + 4, body);               // ⟦body_index 位于 4|body_index at 4⟧
+        a.set(ValueLayout.JAVA_DOUBLE, slot + 8, a0);              // ⟦a0 位于 8|a0 at 8⟧
+        a.set(ValueLayout.JAVA_DOUBLE, slot + 16, a1);             // ⟦a1 位于 16|a1 at 16⟧
+        a.set(ValueLayout.JAVA_DOUBLE, slot + 24, a2);             // ⟦a2 位于 24|a2 at 24⟧
+        a.set(ValueLayout.JAVA_INT, OFF_CMD_WRITE, index + 1);     // ⟦发布命令|publish the command⟧
     }
 }"##;
 
-const CQ_MAIN_FFM: &str = r##"// CommandRingFfm.java — the same scene over FFM downcalls: no JNI wrapper.
-// mps-ffm itself only answers the probes (abi_version, abi_supports_arena);
-// the ring entries are the mps-core C exports, reached through the Linker.
+const CQ_MAIN_FFM: &str = r##"// ⟦CommandRingFfm.java — 通过 FFM 下调用的同一场景：无 JNI 包装。|CommandRingFfm.java — the same scene over FFM downcalls: no JNI wrapper.⟧
+// ⟦mps-ffm 本身只回答探测（abi_version、abi_supports_arena）；|mps-ffm itself only answers the probes (abi_version, abi_supports_arena);⟧
+// ⟦环入口是 mps-core 的 C 导出，通过 Linker 访问。|the ring entries are the mps-core C exports, reached through the Linker.⟧
 import java.lang.foreign.*;
 import java.lang.invoke.MethodHandle;
 
@@ -309,7 +309,7 @@ public final class CommandRingFfm {
                 FunctionDescriptor.of(ADDRESS, ADDRESS));
         MethodHandle insert = down("world_insert_rigid_body",
                 FunctionDescriptor.of(JAVA_LONG, ADDRESS, ADDRESS));
-        // struct Bool is one byte wide, so JAVA_BYTE is the exact return width.
+        // ⟦struct Bool 宽一字节，因此 JAVA_BYTE 正是返回宽度。|struct Bool is one byte wide, so JAVA_BYTE is the exact return width.⟧
         MethodHandle createArena = down("world_create_shared_arena",
                 FunctionDescriptor.of(JAVA_BYTE, ADDRESS, JAVA_INT, JAVA_INT, JAVA_INT,
                         JAVA_INT, ADDRESS, ADDRESS));
@@ -328,7 +328,7 @@ public final class CommandRingFfm {
             MemorySegment world = (MemorySegment) worldCreate.invokeExact(vec(arena, 0, 0, 0));
             long[] handles = new long[3];
             for (int i = 0; i < 3; i++) {
-                MemorySegment builder = (MemorySegment) builderCreate.invokeExact(0);   // Dynamic
+                MemorySegment builder = (MemorySegment) builderCreate.invokeExact(0);   // ⟦Dynamic|Dynamic⟧
                 setTranslation.invokeExact(builder, vec(arena, 2.0 * i, 0, 0));
                 setMass.invokeExact(builder, 1.0);
                 handles[i] = (long) insert.invokeExact(world,
@@ -339,17 +339,17 @@ public final class CommandRingFfm {
                     MemorySegment.NULL, MemorySegment.NULL);
             if (created == 0) throw new IllegalStateException("arena create");
 
-            MemorySegment out = arena.allocate(24);        // [address, size, epoch]
+            MemorySegment out = arena.allocate(24);        // ⟦[address, size, epoch]|[address, size, epoch]⟧
             if ((int) descriptor.invokeExact(world, out, 3) != 3)
                 throw new IllegalStateException("descriptor");
             MemorySegment a = MemorySegment.ofAddress(out.get(JAVA_LONG, 0))
                     .reinterpret(out.get(JAVA_LONG, 8));
-            a.set(JAVA_INT, OFF_FLAGS,                     // handshake, once
+            a.set(JAVA_INT, OFF_FLAGS,                     // ⟦握手，一次|handshake, once⟧
                     a.get(JAVA_INT, OFF_FLAGS) | (PROTOCOL_VERSION << PROTOCOL_SHIFT));
 
-            command(a, 2, 0, 0, 5, 0);      // SetVelocity
-            command(a, 4, 1, 0, 2, 0);      // ApplyImpulse
-            command(a, 0, 2, 0, 480, 0);    // AddForce
+            command(a, 2, 0, 0, 5, 0);      // ⟦SetVelocity|SetVelocity⟧
+            command(a, 4, 1, 0, 2, 0);      // ⟦ApplyImpulse|ApplyImpulse⟧
+            command(a, 0, 2, 0, 480, 0);    // ⟦AddForce|AddForce⟧
             for (int i = 0; i < 4; i++) step.invokeExact(world, 1.0 / 240.0);
 
             long map = a.get(JAVA_LONG, OFF_HANDLE_MAP);
@@ -372,7 +372,7 @@ public final class CommandRingFfm {
                 throw new IllegalStateException("rejected counter mismatch");
             System.out.printf("rejected commands: %d%n", counted);
 
-            destroyArena.invokeExact(world);    // stop touching `a` from here
+            destroyArena.invokeExact(world);    // ⟦从此处起停止访问 `a`|stop touching `a` from here⟧
             destroy.invokeExact(world);
         }
         System.out.println("command ring ok");
@@ -410,12 +410,12 @@ body2 linvel.y = 2.000000 (expected 2)
 rejected commands: 0
 command ring ok"##;
 
-const CQ_MAIN_RUST: &str = r##"// command_ring.rs - the same frame against the C ABI from Rust.
-// rigid_body.h publishes the command slot offsets (MPS_CORE_CMD_*); the arena
-// header offsets are the protocol's (mps_arena::header), named here once.
+const CQ_MAIN_RUST: &str = r##"// ⟦command_ring.rs - 从 Rust 对 C ABI 的同一帧。|command_ring.rs - the same frame against the C ABI from Rust.⟧
+// ⟦rigid_body.h 发布命令槽偏移（MPS_CORE_CMD_*）；arena|rigid_body.h publishes the command slot offsets (MPS_CORE_CMD_*); the arena⟧
+// ⟦头偏移来自协议（mps_arena::header），在此只命名一次。|header offsets are the protocol's (mps_arena::header), named here once.⟧
 //
-// Build: cargo build --release -p mps-jni
-//        rustc command_ring.rs --edition 2024 -L target/release -lmps
+// ⟦构建：cargo build --release -p mps-jni|Build: cargo build --release -p mps-jni⟧
+//        ⟦rustc command_ring.rs --edition 2024 -L target/release -lmps|rustc command_ring.rs --edition 2024 -L target/release -lmps⟧
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -471,20 +471,20 @@ unsafe extern "C" {
     fn world_destroy_shared_arena(world: *mut WorldHandle);
 }
 
-// Arena header words: u32 unless the comment says u64.
-const OFF_FLAGS: usize = 12;             // bits 0..16 arena flags, 16..32 host protocol
-const OFF_CMD_WRITE: usize = 44;         // command write index / pending count
-const OFF_BODY_SLOT_STRIDE: usize = 48;  // bytes per body hot slot
-const OFF_CMD_SLOT_STRIDE: usize = 56;   // bytes per command slot (64 in v3)
-const OFF_HANDLE_MAP: usize = 64;        // u64: offset of the index -> handle map
-const OFF_CMD_RING: usize = 96;          // u64: offset of the command ring
-const OFF_CMD_REJECTED: usize = 124;     // cumulative rejected-command counter
-const OFF_BODY_SLOTS: usize = 152;       // u64: published base of the body slots
+// ⟦Arena 头字：除非注释写明 u64，否则为 u32。|Arena header words: u32 unless the comment says u64.⟧
+const OFF_FLAGS: usize = 12;             // ⟦位 0..16 为 arena 标志，16..32 为主机协议|bits 0..16 arena flags, 16..32 host protocol⟧
+const OFF_CMD_WRITE: usize = 44;         // ⟦命令写索引 / 待处理计数|command write index / pending count⟧
+const OFF_BODY_SLOT_STRIDE: usize = 48;  // ⟦每个刚体热槽的字节数|bytes per body hot slot⟧
+const OFF_CMD_SLOT_STRIDE: usize = 56;   // ⟦每个命令槽的字节数（v3 中为 64）|bytes per command slot (64 in v3)⟧
+const OFF_HANDLE_MAP: usize = 64;        // ⟦u64：索引 -> 句柄映射的偏移|u64: offset of the index -> handle map⟧
+const OFF_CMD_RING: usize = 96;          // ⟦u64：命令环的偏移|u64: offset of the command ring⟧
+const OFF_CMD_REJECTED: usize = 124;     // ⟦累计被拒绝命令计数器|cumulative rejected-command counter⟧
+const OFF_BODY_SLOTS: usize = 152;       // ⟦u64：发布的刚体槽基址|u64: published base of the body slots⟧
 
-// Body hot slot: pos 8..32, linvel 32..56, angvel 56..80.
+// ⟦刚体热槽：pos 8..32、linvel 32..56、angvel 56..80。|Body hot slot: pos 8..32, linvel 32..56, angvel 56..80.⟧
 const OFF_SLOT_LINVEL_Y: usize = 40;
 
-// rigid_body.h: CommandType_AddForce = 0, SetVelocity = 2, ApplyImpulse = 4.
+// ⟦rigid_body.h: CommandType_AddForce = 0, SetVelocity = 2, ApplyImpulse = 4.|rigid_body.h: CommandType_AddForce = 0, SetVelocity = 2, ApplyImpulse = 4.⟧
 const ADD_FORCE: u32 = 0;
 const SET_VELOCITY: u32 = 2;
 const APPLY_IMPULSE: u32 = 4;
@@ -492,7 +492,7 @@ const MPS_CORE_ARENA_FLAG_SEGMENTED: u32 = 1;
 const MPS_CMD_PROTOCOL_VERSION: u32 = 3;
 const MPS_CMD_HOST_PROTOCOL_SHIFT: u32 = 16;
 
-// rigid_body.h: cmd_type at 0, body_index at 4, arguments from 8, 8 bytes each.
+// ⟦rigid_body.h：cmd_type 位于 0，body_index 位于 4，参数从 8 开始，每个 8 字节。|rigid_body.h: cmd_type at 0, body_index at 4, arguments from 8, 8 bytes each.⟧
 const OFF_CMD_TYPE: usize = 0;
 const OFF_CMD_BODY: usize = 4;
 const OFF_CMD_ARG0: usize = 8;
@@ -510,8 +510,8 @@ unsafe fn put_u32(base: *mut u8, offset: usize, value: u32) {
     unsafe { (base.add(offset) as *mut u32).write_unaligned(value) }
 }
 
-// Complete one command slot, then publish it with the index bump. The bump is
-// the release, so every slot byte above must be written before it.
+// ⟦填好一个命令槽，然后通过索引递增发布它。该递增是|Complete one command slot, then publish it with the index bump. The bump is⟧
+// ⟦发布操作，因此它之前必须写完全部槽字节。|the release, so every slot byte above must be written before it.⟧
 unsafe fn ring_push(base: *mut u8, command_type: u32, body: u32,
                     a0: f64, a1: f64, a2: f64) {
     unsafe {
@@ -533,12 +533,12 @@ unsafe fn ring_push(base: *mut u8, command_type: u32, body: u32,
 
 unsafe fn make_body(world: *mut WorldHandle, x: f64) -> u64 {
     unsafe {
-        let builder = rigid_body_builder_create(0);              // BodyStatus_Dynamic
+        let builder = rigid_body_builder_create(0);              // ⟦BodyStatus_Dynamic|BodyStatus_Dynamic⟧
         if builder.is_null() {
             panic!("rigid_body_builder_create: {}", last_error_code());
         }
         rigid_body_builder_set_translation(builder, Vec3 { x, y: 0.0, z: 0.0 });
-        rigid_body_builder_set_additional_mass(builder, 1.0);    // 1 kg, no collider
+        rigid_body_builder_set_additional_mass(builder, 1.0);    // ⟦1 kg，无碰撞体|1 kg, no collider⟧
         let handle = world_insert_rigid_body(world, rigid_body_builder_build(builder));
         if handle == 0 {
             panic!("world_insert_rigid_body: {}", last_error_code());
@@ -559,8 +559,8 @@ fn main() {
             make_body(world, 4.0),
         ];
 
-        // Every capacity has to be above zero. The two out-parameters are
-        // optional: the descriptor is the one call a host maps with.
+        // ⟦每个容量都必须大于零。两个 out 参数是|Every capacity has to be above zero. The two out-parameters are⟧
+        // ⟦可选的：描述符是宿主映射时唯一需要的调用。|optional: the descriptor is the one call a host maps with.⟧
         let created = world_create_shared_arena(
             world, 8, 8, 8, 64, std::ptr::null_mut(), std::ptr::null_mut());
         if created.0 == 0 {
@@ -576,23 +576,23 @@ fn main() {
             panic!("segmented arena: map the segments instead");
         }
 
-        // Handshake, once, before the first command.
+        // ⟦握手，在第一条命令前执行一次。|Handshake, once, before the first command.⟧
         let flags = hdr_u32(base, OFF_FLAGS);
         let host_bits = MPS_CMD_PROTOCOL_VERSION << MPS_CMD_HOST_PROTOCOL_SHIFT;
         put_u32(base, OFF_FLAGS,
                 (flags & ((1 << MPS_CMD_HOST_PROTOCOL_SHIFT) - 1)) | host_bits);
 
-        // One 60 Hz command frame: three commands, three command types.
+        // ⟦一个 60 Hz 命令帧：三条命令、三种命令类型。|One 60 Hz command frame: three commands, three command types.⟧
         ring_push(base, SET_VELOCITY, 0, 0.0, 5.0, 0.0);
         ring_push(base, APPLY_IMPULSE, 1, 0.0, 2.0, 0.0);
         ring_push(base, ADD_FORCE, 2, 0.0, 480.0, 0.0);
 
         for _ in 0..4 {
-            world_step(world, 1.0 / 240.0);        // four 240 Hz steps = one 1/60 s frame
+            world_step(world, 1.0 / 240.0);        // ⟦四个 240 Hz 步 = 一个 1/60 s 帧|four 240 Hz steps = one 1/60 s frame⟧
         }
 
-        // An arena index is a position, not a handle: prove the map still names
-        // the bodies this scene inserted before trusting indices 0, 1 and 2.
+        // ⟦arena 索引是位置而非句柄：证明映射仍指向|An arena index is a position, not a handle: prove the map still names⟧
+        // ⟦本场景插入的刚体，再信任索引 0、1、2。|the bodies this scene inserted before trusting indices 0, 1 and 2.⟧
         let map = hdr_u64(base, OFF_HANDLE_MAP);
         if map == 0 {
             panic!("no body handle map");
@@ -612,7 +612,7 @@ fn main() {
                 as *const f64)
                 .read_unaligned();
 
-            rigid_body_get_linvel_out(world, handle, &mut from_abi);   // second path
+            rigid_body_get_linvel_out(world, handle, &mut from_abi);   // ⟦第二条路径|second path⟧
             if from_slot != from_abi.y {
                 panic!("hot slot and rigid_body_get_linvel_out disagree");
             }
@@ -632,7 +632,7 @@ fn main() {
             panic!("a command was rejected; read last_error_message");
         }
 
-        // Stop touching `base` before this: the mapping dies with the arena.
+        // ⟦在此之前停止访问 `base`：映射随 arena 一起消失。|Stop touching `base` before this: the mapping dies with the arena.⟧
         world_destroy_shared_arena(world);
         world_destroy(world);
         println!("command ring ok");
@@ -745,7 +745,7 @@ pub fn CommandRingTutorial() -> Element {
             p { class: "p-lead", { t!("cq-s3-p1") } }
 
             div { class: "code-block",
-                pre { code { { CQ_LOOP_C } } }
+                pre { code { { crate::code_loc::loc(CQ_LOOP_C) } } }
             }
 
             p { class: "p-muted", { t!("cq-s3-p2") } }
@@ -828,16 +828,16 @@ pub fn CommandRingTutorial() -> Element {
             p { class: "p-lead", { t!("cq-s6-p1") } }
 
             div { class: "code-lang-group",
-                pre { "data-lang": "c", code { { CQ_MAIN_C } } }
-                pre { "data-lang": "jni", code { { CQ_MAIN_JNI } } }
-                pre { "data-lang": "ffm", code { { CQ_MAIN_FFM } } }
-                pre { "data-lang": "rust", code { { CQ_MAIN_RUST } } }
+                pre { "data-lang": "c", code { { crate::code_loc::loc(CQ_MAIN_C) } } }
+                pre { "data-lang": "jni", code { { crate::code_loc::loc(CQ_MAIN_JNI) } } }
+                pre { "data-lang": "ffm", code { { crate::code_loc::loc(CQ_MAIN_FFM) } } }
+                pre { "data-lang": "rust", code { { crate::code_loc::loc(CQ_MAIN_RUST) } } }
             }
 
             p { class: "p-muted", { t!("cq-s6-p2") } }
 
             div { class: "code-block",
-                pre { code { { CQ_SCENE_OUT } } }
+                pre { code { { crate::code_loc::loc(CQ_SCENE_OUT) } } }
             }
 
             p { class: "p-muted", { t!("cq-s6-p3") } }

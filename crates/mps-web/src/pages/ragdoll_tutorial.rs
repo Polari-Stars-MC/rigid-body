@@ -5,9 +5,9 @@ use dioxus_i18n::t;
 // as a format string, so a brace in C or Java would start an interpolation.
 // Interpolating the constant as an expression renders the text verbatim.
 
-const RD_S2_C1: &str = r##"// Five chains, one gain. softArticulationCreate has no stiffness argument pair:
-// the spring stiffness is fixed here, and the C damping argument is checked and
-// then not forwarded, so the Java entry does not offer it at all.
+const RD_S2_C1: &str = r##"// ⟦五条链，一个增益。softArticulationCreate 没有刚度参数对：|Five chains, one gain. softArticulationCreate has no stiffness argument pair:⟧
+// ⟦弹簧刚度在这里固定，C 阻尼参数会检查，但|the spring stiffness is fixed here, and the C damping argument is checked and⟧
+// ⟦随后不传递，因此 Java 入口完全不提供它。|then not forwarded, so the Java entry does not offer it at all.⟧
 static long chain(long world, double bx, double by, double bz,
                   double dx, double dy, double dz,
                   double ax, double ay, double az,
@@ -23,7 +23,7 @@ static long chain(long world, double bx, double by, double bz,
 }
 
 long torso = chain(world, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0,
-                   3, 0.18, 8.0, new double[] { 0.0, 0.0 });   // hinges about +x
+                   3, 0.18, 8.0, new double[] { 0.0, 0.0 });   // ⟦绕 +x 铰接|hinges about +x⟧
 long armR  = chain(world, 0.18, 1.36, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
                    3, 0.12, 3.0, new double[] { -0.30, -0.20 });
 long armL  = chain(world, -0.18, 1.36, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
@@ -33,12 +33,12 @@ long legR  = chain(world, 0.16, 0.82, 0.0, 0.0, -1.0, 0.0, 1.0, 0.0, 0.0,
 long legL  = chain(world, -0.16, 0.82, 0.0, 0.0, -1.0, 0.0, 1.0, 0.0, 0.0,
                    3, 0.13, 3.0, new double[] { -0.10, 0.05 });"##;
 
-const RD_S2_C2: &str = r##"// One revolute joint per limb root. Both frames are unrotated, so the anchor is
-// a plain offset, and contacts are switched off because the roots start touching.
+const RD_S2_C2: &str = r##"// ⟦每个肢体根部一个旋转关节。两个坐标系都未旋转，因此锚点是|One revolute joint per limb root. Both frames are unrotated, so the anchor is⟧
+// ⟦一个普通偏移；接触被关闭，因为根部一开始就相互接触。|a plain offset, and contacts are switched off because the roots start touching.⟧
 static long stitch(long world, long parent, long root,
                    double ax, double ay, double az,
                    double lx, double ly, double lz) {
-    long jb = jointBuilderCreate(1 /* Revolute */, ax, ay, az, 0.0, 0.0);
+    long jb = jointBuilderCreate(1 /* ⟦Revolute|Revolute⟧ */, ax, ay, az, 0.0, 0.0);
     jointBuilderSetContactsEnabled(jb, 0);
     jointBuilderSetLocalAnchor1(jb, lx, ly, lz);
     jointBuilderSetLocalAnchor2(jb, 0.0, 0.0, 0.0);
@@ -47,10 +47,10 @@ static long stitch(long world, long parent, long root,
     return joint;
 }
 
-long pelvis = softArticulationLinkHandle(world, torso, 0);   // link 0 is the base
+long pelvis = softArticulationLinkHandle(world, torso, 0);   // ⟦连杆 0 是基座|link 0 is the base⟧
 long chest  = softArticulationLinkHandle(world, torso, 1);
 
-// The arms hinge about +z (up and down the side), the legs about +x (fore and aft).
+// ⟦手臂绕 +z 铰接（沿身体侧面上下），腿绕 +x 铰接（前后）。|The arms hinge about +z (up and down the side), the legs about +x (fore and aft).⟧
 long[] stitchJoints = {
     stitch(world, chest,  softArticulationLinkHandle(world, armR, 0), 0.0, 0.0, 1.0,
            0.18,  0.00, 0.0),
@@ -62,24 +62,24 @@ long[] stitchJoints = {
            -0.16, -0.18, 0.0),
 };
 
-// Every articulation fixed its root. A stitched root must be dynamic before the
-// first step, or the merged tree cannot move it.
+// ⟦每个关节都固定了其根部。缝合后的根部必须在|Every articulation fixed its root. A stitched root must be dynamic before the⟧
+// ⟦第一步之前设为动态，否则合并后的树无法移动它。|first step, or the merged tree cannot move it.⟧
 for (long root : new long[] {
         softArticulationLinkHandle(world, armR, 0), softArticulationLinkHandle(world, armL, 0),
         softArticulationLinkHandle(world, legR, 0), softArticulationLinkHandle(world, legL, 0) })
-    if (!rigidBodySetStatus(world, root, 0 /* Dynamic */, 1))
+    if (!rigidBodySetStatus(world, root, 0 /* ⟦Dynamic|Dynamic⟧ */, 1))
         throw new IllegalStateException("root: " + abiLastErrorCode());"##;
 
-const RD_S3_C1: &str = r##"// The array handed to the create call is the initial pose: a three link chain
-// has two joints, so it takes two targets, indexed by joint.
+const RD_S3_C1: &str = r##"// ⟦传给创建调用的数组是初始姿态：三条连杆的链|The array handed to the create call is the initial pose: a three link chain⟧
+// ⟦有两个关节，因此接收两个目标，按关节索引。|has two joints, so it takes two targets, indexed by joint.⟧
 long armR = chain(world, 0.18, 1.36, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
-                  3, 0.12, 3.0, new double[] { -0.30, -0.20 });   // joint 0, joint 1
+                  3, 0.12, 3.0, new double[] { -0.30, -0.20 });   // ⟦关节 0、关节 1|joint 0, joint 1⟧
 
-// The mirrored side mirrors the sign, not the hinge.
+// ⟦镜像侧镜像的是符号，而不是铰链。|The mirrored side mirrors the sign, not the hinge.⟧
 long armL = chain(world, -0.18, 1.36, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
                   3, 0.12, 3.0, new double[] { 0.30, 0.20 });
 
-// Retargeting reuses the stiffness stored at creation and wakes the whole chain.
+// ⟦重新定向复用创建时存储的刚度，并唤醒整条链。|Retargeting reuses the stiffness stored at creation and wakes the whole chain.⟧
 if (!softArticulationSetJointTarget(world, armR, 1, -0.55))
     throw new IllegalStateException("retarget: " + abiLastErrorCode());"##;
 
@@ -88,45 +88,45 @@ if (links != 3) throw new IllegalStateException("links: " + links);
 
 long pelvis = softArticulationLinkHandle(world, torso, 0);
 long chest  = softArticulationLinkHandle(world, torso, 1);
-if (pelvis == -1 || chest == -1)                     // C returns 0, Java reports -1
+if (pelvis == -1 || chest == -1)                     // ⟦C 返回 0，Java 报告 -1|C returns 0, Java reports -1⟧
     throw new IllegalStateException("link: " + abiLastErrorCode());
 
-// A box on the pelvis. Density zero keeps the mass the articulation already set.
-long box = colliderBuilderCreate(1 /* Cuboid */, 0.20, 0.14, 0.14);
+// ⟦骨盆上的一个盒子。密度为零会保留关节已设置的质量。|A box on the pelvis. Density zero keeps the mass the articulation already set.⟧
+long box = colliderBuilderCreate(1 /* ⟦Cuboid|Cuboid⟧ */, 0.20, 0.14, 0.14);
 colliderBuilderSetDensity(box, 0.0);
 worldInsertColliderWithParent(world, colliderBuilderBuild(box), pelvis);
 
-// A bone along the spine: from this link centre to the next link centre.
+// ⟦沿脊柱的一根骨：从当前连杆中心到下一个连杆中心。|A bone along the spine: from this link centre to the next link centre.⟧
 long spine = colliderBuilderCreateCapsule(0.0, 0.0, 0.0, 0.0, 0.36, 0.0, 0.18);
 colliderBuilderSetDensity(spine, 0.0);
 worldInsertColliderWithParent(world, colliderBuilderBuild(spine), chest);
 
-// The pose readout: a link handle is an ordinary rigid-body handle.
+// ⟦姿态读取：连杆句柄是普通的刚体句柄。|The pose readout: a link handle is an ordinary rigid-body handle.⟧
 try (Arena arena = Arena.ofConfined()) {
-    MemorySegment p = arena.allocate(24, 8);         // Vec3 = 3 doubles
+    MemorySegment p = arena.allocate(24, 8);         // ⟦Vec3 = 3 个 double|Vec3 = 3 doubles⟧
     rigidBodyGetTranslationOut(world, chest, p.address());
     System.out.printf("chest y %.3f%n", p.get(ValueLayout.JAVA_DOUBLE, 8));
 }"##;
 
-const RD_S5_C1: &str = r##"// 1. Cut every servo. A multibody joint is keyed by its child body and both
-// handle families pack index and generation the same way, so the packed handle
-// of link i addresses the joint that drives it.
+const RD_S5_C1: &str = r##"// ⟦1. 切断所有伺服。多体关节以其子刚体为键，并且两种|1. Cut every servo. A multibody joint is keyed by its child body and both⟧
+// ⟦句柄族都以相同方式打包索引和代次，因此打包后的句柄|handle families pack index and generation the same way, so the packed handle⟧
+// ⟦属于连杆 i，并指向驱动它的关节。|of link i addresses the joint that drives it.⟧
 for (long id : new long[] { torso, armR, armL, legR, legL }) {
     long count = softArticulationLinkCount(world, id);
-    for (int i = 1; i < count; i++)                  // link 0 has no parent joint
+    for (int i = 1; i < count; i++)                  // ⟦连杆 0 没有父关节|link 0 has no parent joint⟧
         if (!worldMultibodyJointSetMaxForce(
-                world, softArticulationLinkHandle(world, id, i), 3 /* AngX */, 0.0))
+                world, softArticulationLinkHandle(world, id, i), 3 /* ⟦AngX|AngX⟧ */, 0.0))
             throw new IllegalStateException("cut: " + abiLastErrorCode());
 }
 
-// 2. The stitch joints are ordinary multibody joints: their handles came back
-// from the insert, so the same cap applies.
+// ⟦2. 缝合关节是普通的多体关节：它们的句柄来自|2. The stitch joints are ordinary multibody joints: their handles came back⟧
+// ⟦插入操作返回，因此同样适用上限。|from the insert, so the same cap applies.⟧
 for (long joint : stitchJoints)
-    if (!worldMultibodyJointSetMaxForce(world, joint, 3 /* AngX */, 0.0))
+    if (!worldMultibodyJointSetMaxForce(world, joint, 3 /* ⟦AngX|AngX⟧ */, 0.0))
         throw new IllegalStateException("cut stitch: " + abiLastErrorCode());
 
-// 3. Release the stand and shove the doll toward the flight.
-if (!rigidBodySetStatus(world, pelvis, 0 /* Dynamic */, 1))
+// ⟦3. 松开支架，把玩偶推向楼梯。|3. Release the stand and shove the doll toward the flight.⟧
+if (!rigidBodySetStatus(world, pelvis, 0 /* ⟦Dynamic|Dynamic⟧ */, 1))
     throw new IllegalStateException("release: " + abiLastErrorCode());
 rigidBodyApplyImpulse(world, chest, 0.0, 0.0, 30.0, 1);"##;
 
@@ -137,10 +137,10 @@ import java.lang.foreign.ValueLayout;
 import static org.polaris2023.mps.MPSNative.*;
 
 public final class Ragdoll {
-    private static final int DYNAMIC = 0, FIXED = 1;     // BodyStatus_Dynamic, BodyStatus_Fixed
-    private static final int CUBOID = 1;                 // ShapeType_Cuboid
-    private static final int REVOLUTE = 1, ANGX = 3;     // joint type tag, spring axis
-    private static final double SERVO = 2500.0;          // the one gain every joint shares
+    private static final int DYNAMIC = 0, FIXED = 1;     // ⟦BodyStatus_Dynamic, BodyStatus_Fixed|BodyStatus_Dynamic, BodyStatus_Fixed⟧
+    private static final int CUBOID = 1;                 // ⟦ShapeType_Cuboid|ShapeType_Cuboid⟧
+    private static final int REVOLUTE = 1, ANGX = 3;     // ⟦关节类型标签，弹簧轴|joint type tag, spring axis⟧
+    private static final double SERVO = 2500.0;          // ⟦所有关节共用的那一个增益|the one gain every joint shares⟧
 
     private static long chain(long world, double bx, double by, double bz,
                               double dx, double dy, double dz,
@@ -170,7 +170,7 @@ public final class Ragdoll {
 
     private static void box(long world, long body, double hx, double hy, double hz) {
         long cb = colliderBuilderCreate(CUBOID, hx, hy, hz);
-        colliderBuilderSetDensity(cb, 0.0);          // the link's mass stays where it is
+        colliderBuilderSetDensity(cb, 0.0);          // ⟦连杆质量保持原位|the link's mass stays where it is⟧
         worldInsertColliderWithParent(world, colliderBuilderBuild(cb), body);
     }
 
@@ -184,7 +184,7 @@ public final class Ragdoll {
         System.load(args[0]);
         long world = worldCreate(0.0, -9.81, 0.0);
 
-        // The flight: a landing at y 0 and five slabs, each 30 cm lower.
+        // ⟦楼梯：y 0 处的平台和五级台阶，每级低 30 cm。|The flight: a landing at y 0 and five slabs, each 30 cm lower.⟧
         long lb = rigidBodyBuilderCreate(FIXED);
         rigidBodyBuilderSetTranslation(lb, 0.0, -0.15, 0.0);
         long landing = worldInsertRigidBody(world, rigidBodyBuilderBuild(lb));
@@ -198,7 +198,7 @@ public final class Ragdoll {
                     colliderBuilderBuild(colliderBuilderCreate(CUBOID, 1.0, 0.15, 0.25)), step);
         }
 
-        // The doll: torso plus two arms and two legs, all pinned at their roots.
+        // ⟦玩偶：躯干加两条手臂和两条腿，全部在根部固定。|The doll: torso plus two arms and two legs, all pinned at their roots.⟧
         long torso = chain(world, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0,
                 3, 0.18, 8.0, new double[] { 0.0, 0.0 });
         long armR = chain(world, 0.18, 1.36, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
@@ -213,7 +213,7 @@ public final class Ragdoll {
         long pelvis = softArticulationLinkHandle(world, torso, 0);
         long chest = softArticulationLinkHandle(world, torso, 1);
 
-        // Arms hinge about +z at the chest, legs about +x under the pelvis.
+        // ⟦手臂在胸部绕 +z 铰接，腿在骨盆下方绕 +x 铰接。|Arms hinge about +z at the chest, legs about +x under the pelvis.⟧
         long[] stitchJoints = {
             stitch(world, chest, softArticulationLinkHandle(world, armR, 0), 0.0, 0.0, 1.0,
                     0.18, 0.0, 0.0),
@@ -232,7 +232,7 @@ public final class Ragdoll {
             if (!rigidBodySetStatus(world, root, DYNAMIC, 1))
                 throw new IllegalStateException("root: " + abiLastErrorCode());
 
-        // Shapes: a box on the pelvis, one bone per limb link, one bone up the spine.
+        // ⟦形状：骨盆上的盒子，每个肢体连杆一根骨，脊柱上一根骨。|Shapes: a box on the pelvis, one bone per limb link, one bone up the spine.⟧
         box(world, pelvis, 0.20, 0.14, 0.14);
         bone(world, chest, 0.0, 0.36, 0.0, 0.18);
         for (int i = 0; i < 3; i++) {
@@ -242,10 +242,10 @@ public final class Ragdoll {
             bone(world, softArticulationLinkHandle(world, legL, i), 0.0, -0.26, 0.0, 0.13);
         }
 
-        // Three seconds of standing pose so the servos settle.
+        // ⟦三秒站立姿态，让伺服稳定下来。|Three seconds of standing pose so the servos settle.⟧
         for (int s = 0; s < 180; s++) worldStep(world, 1.0 / 60.0);
 
-        // Go limp: cap every servo at zero force on the angular axis it lives on.
+        // ⟦瘫软：在伺服所在的角轴上把每个伺服的上限设为零力。|Go limp: cap every servo at zero force on the angular axis it lives on.⟧
         for (long id : new long[] { torso, armR, armL, legR, legL }) {
             long count = softArticulationLinkCount(world, id);
             for (int i = 1; i < count; i++)
@@ -257,15 +257,15 @@ public final class Ragdoll {
             if (!worldMultibodyJointSetMaxForce(world, joint, ANGX, 0.0))
                 throw new IllegalStateException("cut stitch: " + abiLastErrorCode());
 
-        // Unpin the pelvis: the multibody root turns into a free joint on the next
-        // step, so the whole tree can translate and rotate.
+        // ⟦解除骨盆固定：多体根在下一|Unpin the pelvis: the multibody root turns into a free joint on the next⟧
+        // ⟦步变成自由关节，因此整棵树可以平移和旋转。|step, so the whole tree can translate and rotate.⟧
         if (!rigidBodySetStatus(world, pelvis, DYNAMIC, 1))
             throw new IllegalStateException("release: " + abiLastErrorCode());
         rigidBodyApplyImpulse(world, chest, 0.0, 0.0, 30.0, 1);
 
-        // Ten seconds down the flight, the pelvis printed every two.
+        // ⟦沿楼梯下行十秒，每两秒打印骨盆。|Ten seconds down the flight, the pelvis printed every two.⟧
         try (Arena arena = Arena.ofConfined()) {
-            MemorySegment p = arena.allocate(24, 8);             // Vec3 = 3 doubles
+            MemorySegment p = arena.allocate(24, 8);             // ⟦Vec3 = 3 个 double|Vec3 = 3 doubles⟧
             for (int s = 1; s <= 600; s++) {
                 worldStep(world, 1.0 / 60.0);
                 if (abiLastErrorCode() != 0)
@@ -282,18 +282,18 @@ public final class Ragdoll {
     }
 }"##;
 
-const RD_S6_MAIN_C: &str = r##"// ragdoll.c - five chains, one stitched tree, a balance pose, then limp joints.
-// build: cc ragdoll.c -I crates/mps-core/include -L target/release -lmps
+const RD_S6_MAIN_C: &str = r##"// ⟦ragdoll.c - 五条链、一棵缝合的树、一个平衡姿态，然后是无力的关节。|ragdoll.c - five chains, one stitched tree, a balance pose, then limp joints.⟧
+// ⟦构建：cc ragdoll.c -I crates/mps-core/include -L target/release -lmps|build: cc ragdoll.c -I crates/mps-core/include -L target/release -lmps⟧
 #include <stdint.h>
 #include <stdio.h>
 
 #include "rigid_body.h"
 
-#define DYNAMIC  0   /* BodyStatus_Dynamic */
-#define FIXED    1   /* BodyStatus_Fixed */
-#define CUBOID   1   /* ShapeType_Cuboid */
-#define REVOLUTE 1   /* JointTypeDesc_Revolute */
-#define ANGX     3   /* JointAxisDesc_AngX */
+#define DYNAMIC  0   /* ⟦BodyStatus_Dynamic|BodyStatus_Dynamic⟧ */
+#define FIXED    1   /* ⟦BodyStatus_Fixed|BodyStatus_Fixed⟧ */
+#define CUBOID   1   /* ⟦ShapeType_Cuboid|ShapeType_Cuboid⟧ */
+#define REVOLUTE 1   /* ⟦JointTypeDesc_Revolute|JointTypeDesc_Revolute⟧ */
+#define ANGX     3   /* ⟦JointAxisDesc_AngX|JointAxisDesc_AngX⟧ */
 
 static uint32_t chain(struct WorldHandle *world,
                       double bx, double by, double bz,
@@ -301,8 +301,8 @@ static uint32_t chain(struct WorldHandle *world,
                       double ax, double ay, double az,
                       uint32_t links, double radius, double mass,
                       const double *pose, uint32_t pose_len) {
-    /* The C call takes the damping the Java entry does not offer; 0.0 is the
-       value the JNI wrapper forwards. */
+    /* ⟦C 调用接受 Java 入口不提供的阻尼；0.0 是|The C call takes the damping the Java entry does not offer; 0.0 is the⟧
+       ⟦JNI 包装层传递的值。|value the JNI wrapper forwards.⟧ */
     uint32_t id = articulation_body_create(world,
             (struct Vec3){ bx, by, bz }, (struct Vec3){ dx, dy, dz },
             (struct Vec3){ ax, ay, az }, links, radius, mass,
@@ -340,7 +340,7 @@ static void box(struct WorldHandle *world, RigidBodyHandleRaw body,
                 double hx, double hy, double hz) {
     struct ColliderBuilderHandle *cb =
         collider_builder_create(CUBOID, (struct Vec3){ hx, hy, hz });
-    collider_builder_set_density(cb, 0.0);   /* the link's mass stays where it is */
+    collider_builder_set_density(cb, 0.0);   /* ⟦连杆质量保持原位|the link's mass stays where it is⟧ */
     world_insert_collider_with_parent(world, collider_builder_build(cb), body);
 }
 
@@ -356,7 +356,7 @@ int main(void) {
     struct WorldHandle *world = world_create((struct Vec3){ 0.0, -9.81, 0.0 });
     if (world == NULL) return 1;
 
-    /* The flight: a landing at y 0 and five slabs, each 30 cm lower. */
+    /* ⟦楼梯：y 0 处的平台和五级台阶，每级低 30 cm。|The flight: a landing at y 0 and five slabs, each 30 cm lower.⟧ */
     struct RigidBodyBuilderHandle *lb = rigid_body_builder_create(FIXED);
     rigid_body_builder_set_translation(lb, (struct Vec3){ 0.0, -0.15, 0.0 });
     RigidBodyHandleRaw landing =
@@ -371,7 +371,7 @@ int main(void) {
         cuboid(world, slab, 1.0, 0.15, 0.25);
     }
 
-    /* The doll: torso plus two arms and two legs, all pinned at their roots. */
+    /* ⟦玩偶：躯干加两条手臂和两条腿，全部在根部固定。|The doll: torso plus two arms and two legs, all pinned at their roots.⟧ */
     static const double torso_pose[2] = { 0.0, 0.0 };
     static const double arm_r_pose[2] = { -0.30, -0.20 };
     static const double arm_l_pose[2] = { 0.30, 0.20 };
@@ -394,7 +394,7 @@ int main(void) {
     RigidBodyHandleRaw pelvis = link(world, torso, 0);
     RigidBodyHandleRaw chest = link(world, torso, 1);
 
-    /* Arms hinge about +z at the chest, legs about +x under the pelvis. */
+    /* ⟦手臂在胸部绕 +z 铰接，腿在骨盆下方绕 +x 铰接。|Arms hinge about +z at the chest, legs about +x under the pelvis.⟧ */
     uint64_t stitch_joints[4];
     stitch_joints[0] = stitch(world, chest, link(world, arm_r, 0),
                               (struct Vec3){ 0.0, 0.0, 1.0 }, (struct Vec3){ 0.18, 0.0, 0.0 });
@@ -408,7 +408,7 @@ int main(void) {
         if (stitch_joints[j] == 0) return 3;
     }
 
-    /* Every articulation fixed its root; a stitched root must be dynamic. */
+    /* ⟦每个关节都固定了其根部；缝合后的根部必须是动态的。|Every articulation fixed its root; a stitched root must be dynamic.⟧ */
     RigidBodyHandleRaw roots[4] = {
         link(world, arm_r, 0), link(world, arm_l, 0),
         link(world, leg_r, 0), link(world, leg_l, 0),
@@ -417,7 +417,7 @@ int main(void) {
         if (!rigid_body_set_status(world, roots[i], DYNAMIC, Bool_TRUE)._0) return 4;
     }
 
-    /* Shapes: a box on the pelvis, one bone per limb link, one up the spine. */
+    /* ⟦形状：骨盆上的盒子，每个肢体连杆一根骨，脊柱上一根骨。|Shapes: a box on the pelvis, one bone per limb link, one up the spine.⟧ */
     box(world, pelvis, 0.20, 0.14, 0.14);
     bone(world, chest, 0.0, 0.36, 0.0, 0.18);
     for (int i = 0; i < 3; i++) {
@@ -427,10 +427,10 @@ int main(void) {
         bone(world, link(world, leg_l, i), 0.0, -0.26, 0.0, 0.13);
     }
 
-    /* Three seconds of standing pose so the servos settle. */
+    /* ⟦三秒站立姿态，让伺服稳定下来。|Three seconds of standing pose so the servos settle.⟧ */
     for (int s = 0; s < 180; s++) world_step(world, 1.0 / 60.0);
 
-    /* Go limp: cap every servo at zero force on the angular axis it lives on. */
+    /* ⟦瘫软：在伺服所在的角轴上把每个伺服的上限设为零力。|Go limp: cap every servo at zero force on the angular axis it lives on.⟧ */
     uint32_t chains[5] = { torso, arm_r, arm_l, leg_r, leg_l };
     for (int c = 0; c < 5; c++) {
         uint32_t count = articulation_body_link_count(world, chains[c]);
@@ -444,11 +444,11 @@ int main(void) {
                 stitch_joints[j], ANGX, 0.0)._0) return 6;
     }
 
-    /* Unpin the pelvis: the multibody root turns into a free joint next step. */
+    /* ⟦解除骨盆固定：多体根在下一步变成自由关节。|Unpin the pelvis: the multibody root turns into a free joint next step.⟧ */
     if (!rigid_body_set_status(world, pelvis, DYNAMIC, Bool_TRUE)._0) return 7;
     rigid_body_apply_impulse(world, chest, (struct Vec3){ 0.0, 0.0, 30.0 }, Bool_TRUE);
 
-    /* Ten seconds down the flight, the pelvis printed every two. */
+    /* ⟦沿楼梯下行十秒，每两秒打印骨盆。|Ten seconds down the flight, the pelvis printed every two.⟧ */
     struct Vec3 p;
     for (int s = 1; s <= 600; s++) {
         world_step(world, 1.0 / 60.0);
@@ -463,8 +463,8 @@ int main(void) {
     return 0;
 }"##;
 
-const RD_S6_MAIN_FFM: &str = r##"// The same scene through java.lang.foreign. Articulation ids are u32 here:
-// the JNI surface reports failure as -1, the C ABI as 0xFFFFFFFF.
+const RD_S6_MAIN_FFM: &str = r##"// ⟦通过 java.lang.foreign 实现的同一场景。这里关节 ID 是 u32：|The same scene through java.lang.foreign. Articulation ids are u32 here:⟧
+// ⟦JNI 接口以 -1 报告失败，C ABI 以 0xFFFFFFFF 报告失败。|the JNI surface reports failure as -1, the C ABI as 0xFFFFFFFF.⟧
 import java.lang.foreign.*;
 import java.lang.invoke.MethodHandle;
 import java.nio.file.Path;
@@ -476,16 +476,16 @@ public final class RagdollFfm {
 
     static final MemoryLayout BOOL    = MemoryLayout.structLayout(JAVA_BYTE);
     static final MemoryLayout VEC3    = MemoryLayout.structLayout(C_DOUBLE, C_DOUBLE, C_DOUBLE);
-    static final MemoryLayout CAPSULE = MemoryLayout.structLayout(VEC3, VEC3, C_DOUBLE);  // 56 bytes
+    static final MemoryLayout CAPSULE = MemoryLayout.structLayout(VEC3, VEC3, C_DOUBLE);  // ⟦56 字节|56 bytes⟧
 
     public static void main(String[] args) throws Throwable {
         Linker linker = Linker.nativeLinker();
         try (Arena arena = Arena.ofConfined()) {
-            // A struct return makes the handle take a SegmentAllocator first;
-            // invokeExact matches the static type, so bind it as that type.
+            // ⟦结构体返回值使句柄首先接收一个 SegmentAllocator；|A struct return makes the handle take a SegmentAllocator first;⟧
+            // ⟦invokeExact 匹配静态类型，因此按该类型绑定。|invokeExact matches the static type, so bind it as that type.⟧
             SegmentAllocator alloc = arena;
-            SymbolLookup probe = SymbolLookup.libraryLookup(Path.of(args[0]), arena);  // mps_ffm
-            SymbolLookup lib = SymbolLookup.libraryLookup(Path.of(args[1]), arena);    // libmps
+            SymbolLookup probe = SymbolLookup.libraryLookup(Path.of(args[0]), arena);  // ⟦mps_ffm|mps_ffm⟧
+            SymbolLookup lib = SymbolLookup.libraryLookup(Path.of(args[1]), arena);    // ⟦libmps|libmps⟧
 
             MethodHandle supportsFfm = down(linker, probe, "abi_supports_ffm",
                     FunctionDescriptor.of(BOOL));
@@ -498,7 +498,7 @@ public final class RagdollFfm {
             MemorySegment world = (MemorySegment) api.worldCreate.invokeExact(
                     vec(arena, 0.0, -9.81, 0.0));
 
-            // The flight: a landing at y 0 and five slabs, each 30 cm lower.
+            // ⟦楼梯：y 0 处的平台和五级台阶，每级低 30 cm。|The flight: a landing at y 0 and five slabs, each 30 cm lower.⟧
             MemorySegment lb = (MemorySegment) api.builderCreate.invokeExact(FIXED);
             api.builderSetTranslation.invokeExact(lb, vec(arena, 0.0, -0.15, 0.0));
             long landing = (long) api.insertBody.invokeExact(world,
@@ -513,7 +513,7 @@ public final class RagdollFfm {
                 api.cuboid(arena, world, slab, 1.0, 0.15, 0.25);
             }
 
-            // The doll: torso plus two arms and two legs, pinned at their roots.
+            // ⟦玩偶：躯干加两条手臂和两条腿，在根部固定。|The doll: torso plus two arms and two legs, pinned at their roots.⟧
             int torso = api.chain(arena, world, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0,
                     1.0, 0.0, 0.0, 3, 0.18, 8.0, new double[] { 0.0, 0.0 });
             int armR = api.chain(arena, world, 0.18, 1.36, 0.0, 1.0, 0.0, 0.0,
@@ -528,7 +528,7 @@ public final class RagdollFfm {
             long pelvis = api.link(world, torso, 0);
             long chest = api.link(world, torso, 1);
 
-            // Arms hinge about +z at the chest, legs about +x under the pelvis.
+            // ⟦手臂在胸部绕 +z 铰接，腿在骨盆下方绕 +x 铰接。|Arms hinge about +z at the chest, legs about +x under the pelvis.⟧
             long[] stitchJoints = {
                 api.stitch(arena, world, chest, api.link(world, armR, 0),
                         0.0, 0.0, 1.0, 0.18, 0.0, 0.0),
@@ -549,7 +549,7 @@ public final class RagdollFfm {
                         DYNAMIC, yes), "root");
             }
 
-            // Shapes: a box on the pelvis, one bone per limb link, one up the spine.
+            // ⟦形状：骨盆上的盒子，每个肢体连杆一根骨，脊柱上一根骨。|Shapes: a box on the pelvis, one bone per limb link, one up the spine.⟧
             api.box(arena, world, pelvis, 0.20, 0.14, 0.14);
             api.bone(arena, world, chest, 0.0, 0.36, 0.0, 0.18);
             for (int i = 0; i < 3; i++) {
@@ -559,10 +559,10 @@ public final class RagdollFfm {
                 api.bone(arena, world, api.link(world, legL, i), 0.0, -0.26, 0.0, 0.13);
             }
 
-            // Three seconds of standing pose so the servos settle.
+            // ⟦三秒站立姿态，让伺服稳定下来。|Three seconds of standing pose so the servos settle.⟧
             for (int s = 0; s < 180; s++) api.step.invokeExact(world, 1.0 / 60.0);
 
-            // Go limp: cap every servo at zero force on the angular axis it lives on.
+            // ⟦瘫软：在伺服所在的角轴上把每个伺服的上限设为零力。|Go limp: cap every servo at zero force on the angular axis it lives on.⟧
             int[] chains = { torso, armR, armL, legR, legL };
             for (int id : chains) {
                 int count = (int) api.linkCount.invokeExact(world, id);
@@ -576,13 +576,13 @@ public final class RagdollFfm {
                         joint, ANGX, 0.0), "cut stitch");
             }
 
-            // Unpin the pelvis: the multibody root turns into a free joint next step.
+            // ⟦解除骨盆固定：多体根在下一步变成自由关节。|Unpin the pelvis: the multibody root turns into a free joint next step.⟧
             requireTrue((MemorySegment) api.setStatus.invokeExact(alloc, world, pelvis,
                     DYNAMIC, yes), "release");
             requireTrue((MemorySegment) api.applyImpulse.invokeExact(alloc, world, chest,
                     vec(arena, 0.0, 0.0, 30.0), yes), "impulse");
 
-            // Ten seconds down the flight, the pelvis printed every two.
+            // ⟦沿楼梯下行十秒，每两秒打印骨盆。|Ten seconds down the flight, the pelvis printed every two.⟧
             MemorySegment p = arena.allocate(VEC3, 8);
             for (int s = 1; s <= 600; s++) {
                 api.step.invokeExact(world, 1.0 / 60.0);
@@ -704,7 +704,7 @@ public final class RagdollFfm {
                  double hx, double hy, double hz) throws Throwable {
             MemorySegment cb = (MemorySegment) createCollider.invokeExact(CUBOID,
                     vec(arena, hx, hy, hz));
-            setDensity.invokeExact(cb, 0.0);   // the link's mass stays where it is
+            setDensity.invokeExact(cb, 0.0);   // ⟦连杆质量保持原位|the link's mass stays where it is⟧
             insertWithParent.invokeExact(world,
                     (MemorySegment) colliderBuild.invokeExact(cb), body);
         }
@@ -749,8 +749,8 @@ public final class RagdollFfm {
     }
 }"##;
 
-const RD_S6_MAIN_RUST: &str = r##"// The ragdoll from a Rust host. The articulation id is u32 and a C link handle
-// is u64; both sentinels are the C ones (u32::MAX and 0).
+const RD_S6_MAIN_RUST: &str = r##"// ⟦Rust 宿主的布偶。关节 ID 是 u32，C 连杆句柄|The ragdoll from a Rust host. The articulation id is u32 and a C link handle⟧
+// ⟦是 u64；两个哨兵值都是 C 的值（u32::MAX 和 0）。|is u64; both sentinels are the C ones (u32::MAX and 0).⟧
 use core::ffi::c_char;
 
 const DYNAMIC: u32 = 0;
@@ -921,8 +921,8 @@ unsafe fn chain(
         mass,
         pose.as_ptr(),
         pose.len() as u32,
-        2500.0, // the one gain every joint shares
-        0.0,    // damping: checked by the C call, not forwarded by JNI
+        2500.0, // ⟦所有关节共用的那一个增益|the one gain every joint shares⟧
+        0.0,    // ⟦阻尼：由 C 调用检查，JNI 不传递|damping: checked by the C call, not forwarded by JNI⟧
     );
     if id == u32::MAX {
         panic!("articulation");
@@ -962,7 +962,7 @@ unsafe fn cuboid(world: *mut WorldHandle, body: u64, hx: f64, hy: f64, hz: f64) 
 
 unsafe fn boxed(world: *mut WorldHandle, body: u64, hx: f64, hy: f64, hz: f64) {
     let cb = collider_builder_create(CUBOID, Vec3 { x: hx, y: hy, z: hz });
-    collider_builder_set_density(cb, 0.0); // the link's mass stays where it is
+    collider_builder_set_density(cb, 0.0); // ⟦连杆质量保持原位|the link's mass stays where it is⟧
     world_insert_collider_with_parent(world, collider_builder_build(cb), body);
 }
 
@@ -993,7 +993,7 @@ fn main() {
             return;
         }
 
-        // The flight: a landing at y 0 and five slabs, each 30 cm lower.
+        // ⟦楼梯：y 0 处的平台和五级台阶，每级低 30 cm。|The flight: a landing at y 0 and five slabs, each 30 cm lower.⟧
         let lb = rigid_body_builder_create(FIXED);
         rigid_body_builder_set_translation(
             lb,
@@ -1019,7 +1019,7 @@ fn main() {
             cuboid(world, slab, 1.0, 0.15, 0.25);
         }
 
-        // The doll: torso plus two arms and two legs, pinned at their roots.
+        // ⟦玩偶：躯干加两条手臂和两条腿，在根部固定。|The doll: torso plus two arms and two legs, pinned at their roots.⟧
         let torso_pose = [0.0, 0.0];
         let arm_r_pose = [-0.30, -0.20];
         let arm_l_pose = [0.30, 0.20];
@@ -1045,7 +1045,7 @@ fn main() {
         let pelvis = link(world, torso, 0);
         let chest = link(world, torso, 1);
 
-        // Arms hinge about +z at the chest, legs about +x under the pelvis.
+        // ⟦手臂在胸部绕 +z 铰接，腿在骨盆下方绕 +x 铰接。|Arms hinge about +z at the chest, legs about +x under the pelvis.⟧
         let stitch_joints = [
             stitch(
                 world,
@@ -1109,7 +1109,7 @@ fn main() {
             ),
         ];
 
-        // Every articulation fixed its root; a stitched root must be dynamic.
+        // ⟦每个关节都固定了其根部；缝合后的根部必须是动态的。|Every articulation fixed its root; a stitched root must be dynamic.⟧
         let roots = [
             link(world, arm_r, 0),
             link(world, arm_l, 0),
@@ -1122,7 +1122,7 @@ fn main() {
             }
         }
 
-        // Shapes: a box on the pelvis, one bone per limb link, one up the spine.
+        // ⟦形状：骨盆上的盒子，每个肢体连杆一根骨，脊柱上一根骨。|Shapes: a box on the pelvis, one bone per limb link, one up the spine.⟧
         boxed(world, pelvis, 0.20, 0.14, 0.14);
         bone(world, chest, 0.0, 0.36, 0.0, 0.18);
         for i in 0..3 {
@@ -1132,12 +1132,12 @@ fn main() {
             bone(world, link(world, leg_l, i), 0.0, -0.26, 0.0, 0.13);
         }
 
-        // Three seconds of standing pose so the servos settle.
+        // ⟦三秒站立姿态，让伺服稳定下来。|Three seconds of standing pose so the servos settle.⟧
         for _ in 0..180 {
             world_step(world, 1.0 / 60.0);
         }
 
-        // Go limp: cap every servo at zero force on the angular axis it lives on.
+        // ⟦瘫软：在伺服所在的角轴上把每个伺服的上限设为零力。|Go limp: cap every servo at zero force on the angular axis it lives on.⟧
         for id in [torso, arm_r, arm_l, leg_r, leg_l] {
             let count = articulation_body_link_count(world, id);
             for i in 1..count {
@@ -1153,7 +1153,7 @@ fn main() {
             }
         }
 
-        // Unpin the pelvis: the multibody root turns into a free joint next step.
+        // ⟦解除骨盆固定：多体根在下一步变成自由关节。|Unpin the pelvis: the multibody root turns into a free joint next step.⟧
         if rigid_body_set_status(world, pelvis, DYNAMIC, BOOL_TRUE)._0 == 0 {
             panic!("release");
         }
@@ -1168,7 +1168,7 @@ fn main() {
             BOOL_TRUE,
         );
 
-        // Ten seconds down the flight, the pelvis printed every two.
+        // ⟦沿楼梯下行十秒，每两秒打印骨盆。|Ten seconds down the flight, the pelvis printed every two.⟧
         let mut p = Vec3 {
             x: 0.0,
             y: 0.0,
@@ -1195,8 +1195,8 @@ fn main() {
         world_destroy(world);
     }
 }
-// build: cargo build --release -p mps-jni
-//        rustc ragdoll.rs --edition 2024 -L target/release -lmps"##;
+// ⟦构建：cargo build --release -p mps-jni|build: cargo build --release -p mps-jni⟧
+//        ⟦rustc ragdoll.rs --edition 2024 -L target/release -lmps|rustc ragdoll.rs --edition 2024 -L target/release -lmps⟧"##;
 
 /// Ragdoll tutorial — one articulation call per chain, joints stitched into a
 /// tree, a balance pose driven by targets, then limp joints and a released root.
@@ -1269,11 +1269,11 @@ pub fn RagdollTutorial() -> Element {
                 p { class: "p-lead", { t!("rd-s2-p1") } }
                 p { class: "p-muted", { t!("rd-s2-p2") } }
                 div { class: "code-block",
-                    pre { code { { RD_S2_C1 } } }
+                    pre { code { { crate::code_loc::loc(RD_S2_C1) } } }
                 }
                 p { class: "p-muted", { t!("rd-s2-p3") } }
                 div { class: "code-block",
-                    pre { code { { RD_S2_C2 } } }
+                    pre { code { { crate::code_loc::loc(RD_S2_C2) } } }
                 }
                 p { class: "p-muted", { t!("rd-s2-p4") } }
                 p { class: "p-muted", { t!("rd-s2-p5") } }
@@ -1285,7 +1285,7 @@ pub fn RagdollTutorial() -> Element {
                 p { class: "p-lead", { t!("rd-s3-p1") } }
                 p { class: "p-muted", { t!("rd-s3-p2") } }
                 div { class: "code-block",
-                    pre { code { { RD_S3_C1 } } }
+                    pre { code { { crate::code_loc::loc(RD_S3_C1) } } }
                 }
                 p { class: "p-muted", { t!("rd-s3-p3") } }
                 p { class: "p-muted", { t!("rd-s3-p4") } }
@@ -1298,7 +1298,7 @@ pub fn RagdollTutorial() -> Element {
                 p { class: "p-lead", { t!("rd-s4-p1") } }
                 p { class: "p-muted", { t!("rd-s4-p2") } }
                 div { class: "code-block",
-                    pre { code { { RD_S4_C1 } } }
+                    pre { code { { crate::code_loc::loc(RD_S4_C1) } } }
                 }
                 p { class: "p-muted", { t!("rd-s4-p3") } }
                 p { class: "p-muted", { t!("rd-s4-p4") } }
@@ -1311,7 +1311,7 @@ pub fn RagdollTutorial() -> Element {
                 p { class: "p-lead", { t!("rd-s5-p1") } }
                 p { class: "p-muted", { t!("rd-s5-p2") } }
                 div { class: "code-block",
-                    pre { code { { RD_S5_C1 } } }
+                    pre { code { { crate::code_loc::loc(RD_S5_C1) } } }
                 }
                 p { class: "p-muted", { t!("rd-s5-p3") } }
                 div { class: "table-wrap",
@@ -1355,10 +1355,10 @@ pub fn RagdollTutorial() -> Element {
                 p { class: "p-lead", { t!("rd-s6-p1") } }
                 p { class: "p-muted", { t!("rd-s6-p2") } }
                 div { class: "code-lang-group",
-                    pre { "data-lang": "c", code { { RD_S6_MAIN_C } } }
-                    pre { "data-lang": "jni", code { { RD_S6_C1 } } }
-                    pre { "data-lang": "ffm", code { { RD_S6_MAIN_FFM } } }
-                    pre { "data-lang": "rust", code { { RD_S6_MAIN_RUST } } }
+                    pre { "data-lang": "c", code { { crate::code_loc::loc(RD_S6_MAIN_C) } } }
+                    pre { "data-lang": "jni", code { { crate::code_loc::loc(RD_S6_C1) } } }
+                    pre { "data-lang": "ffm", code { { crate::code_loc::loc(RD_S6_MAIN_FFM) } } }
+                    pre { "data-lang": "rust", code { { crate::code_loc::loc(RD_S6_MAIN_RUST) } } }
                 }
                 p { class: "p-muted", { t!("rd-s6-p3") } }
                 p { class: "p-muted", { t!("rd-s6-p4") } }

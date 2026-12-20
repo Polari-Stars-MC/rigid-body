@@ -1,13 +1,13 @@
 use dioxus::prelude::*;
 use dioxus_i18n::t;
 
-const RKT_S4_C1: &str = r##"// MPSNative declares the natives; this file is the program.
-static final int    EARTH = 3;                       // 0 = Sun .. 9 = Neptune
-static final double MU = 3.9860044147e14;            // m^3/s^2
-static final double RE = 6_378_136.3e0;              // m — the engine's altitude basis
+const RKT_S4_C1: &str = r##"// ⟦MPSNative 声明本地方法；本文件是程序。|MPSNative declares the natives; this file is the program.⟧
+static final int    EARTH = 3;                       // ⟦0 = Sun .. 9 = Neptune|0 = Sun .. 9 = Neptune⟧
+static final double MU = 3.9860044147e14;            // ⟦m^3/s^2|m^3/s^2⟧
+static final double RE = 6_378_136.3e0;              // ⟦m — 引擎的高度基准|m — the engine's altitude basis⟧
 static final double G0 = 9.80665, DT = 0.5;
 
-// dry, propellant, thrust, Isp per stage (bottom first)
+// ⟦每级干质量、推进剂、推力、Isp（从底部开始）|dry, propellant, thrust, Isp per stage (bottom first)⟧
 static final double[][] ST = {
     {130_000, 2_150_000, 34_500_000, 263},
     { 40_000,   450_000,  5_000_000, 421},
@@ -15,11 +15,11 @@ static final double[][] ST = {
 };
 static final double PAYLOAD = 100_000;
 
-// (time since liftoff [s], elevation above the local horizon [deg]) — a constant table,
-// not a tuned feedback loop; see lesson 4 for why holding one angle cannot work.
+// ⟦（起飞后时间 [s]，相对当地地平线的高度角 [deg]）— 一张常量表，|(time since liftoff [s], elevation above the local horizon [deg]) — a constant table,⟧
+// ⟦不是调好的反馈环；为何固定一个角度行不通，见第 4 课。|not a tuned feedback loop; see lesson 4 for why holding one angle cannot work.⟧
 static final double[][] PITCH = {{10, 90}, {153, 31.6}, {599, 19.6}, {1134, 3.5}};
 
-static double stackedMass(int stage) {               // mass at this stage's ignition
+static double stackedMass(int stage) {               // ⟦本阶段点火时的质量|mass at this stage's ignition⟧
     double m = PAYLOAD;
     for (int i = stage; i < ST.length; i++) m += ST[i][0] + ST[i][1];
     return m;
@@ -31,17 +31,17 @@ static double elevation(double t) {
     return Math.toRadians(PITCH[0][1]);
 }
 
-/** One stage: a fresh world, Earth with J2 + atmosphere, the body, and an arena for thrust. */
+/** ⟦一个阶段：新世界、带 J2 + 大气的地球、刚体，以及用于推力的 arena。|One stage: a fresh world, Earth with J2 + atmosphere, the body, and an arena for thrust.⟧ */
 static long launch(int stage, double[] state, double[] speedSum) { ... }
 
-// per step, inside the burn:
-double m        = m0 - mdot * t;                     // what the mass WOULD be
-double thrust   = ST[stage][2] * m0 / m;             // so a = F/m0 = T/m  (fact 1)
+// ⟦每一步，在燃烧过程中：|per step, inside the burn:⟧
+double m        = m0 - mdot * t;                     // ⟦质量本应是多少|what the mass WOULD be⟧
+double thrust   = ST[stage][2] * m0 / m;             // ⟦因此 a = F/m0 = T/m  （事实 1）|so a = F/m0 = T/m  (fact 1)⟧
 double el       = elevation(t);
-double fx = thrust * Math.cos(el) * east.x, ... ;    // along-track + local vertical
-writeCommand(arena, 0 /*AddForce*/, 0 /*body index*/, fx, fy, fz);
+double fx = thrust * Math.cos(el) * east.x, ... ;    // ⟦沿轨 + 当地垂直|along-track + local vertical⟧
+writeCommand(arena, 0 /*⟦AddForce|AddForce⟧*/, 0 /*⟦刚体索引|body index⟧*/, fx, fy, fz);
 commit(arena);
-int r = cosmosWorldStep(world, DT);                  // drain -> integrate -> publish"##;
+int r = cosmosWorldStep(world, DT);                  // ⟦排空 -> 积分 -> 发布|drain -> integrate -> publish⟧"##;
 const RKT_S5_C4: &str = r##"ideal     10 189.800 m/s   (3 281.195 + 4 177.955 + 2 730.650, Tsiolkovsky per stage)
 delivered  9 399.860 m/s   (3 281.189 + 4 177.955 + 1 940.716, integral of T/m(t) over the burn)
 required   8 269.506 m/s   (7 371.378 speed + 882.667 gravity + 15.461 drag)"##;
@@ -56,14 +56,14 @@ import java.nio.file.Path;
 
 import static java.lang.foreign.ValueLayout.*;
 
-// RocketBurnFfm.java -- the burn loop's one native call through FFM. The stage
-// table, the mass arithmetic and the shared-arena command stay host code, so this
-// is RKT_S4_C1 with `world` as an ADDRESS instead of the JNI handle.
+// ⟦RocketBurnFfm.java -- 通过 FFM 的燃烧循环唯一本地调用。阶段|RocketBurnFfm.java -- the burn loop's one native call through FFM. The stage⟧
+// ⟦表、质量运算和共享 arena 命令仍是宿主代码，因此本文件|table, the mass arithmetic and the shared-arena command stay host code, so this⟧
+// ⟦就是 RKT_S4_C1，只是 `world` 是 ADDRESS 而非 JNI 句柄。|is RKT_S4_C1 with `world` as an ADDRESS instead of the JNI handle.⟧
 Linker linker = Linker.nativeLinker();
 SymbolLookup lib = SymbolLookup.libraryLookup(Path.of(worldLib), arena);
-MemoryLayout BOOL = MemoryLayout.structLayout(JAVA_BYTE);   // struct Bool
+MemoryLayout BOOL = MemoryLayout.structLayout(JAVA_BYTE);   // ⟦struct Bool|struct Bool⟧
 
-// Probe the cdylib before the first call: a Bool return goes through an allocator.
+// ⟦首次调用前先探测动态库：Bool 返回值经由分配器传递。|Probe the cdylib before the first call: a Bool return goes through an allocator.⟧
 MethodHandle supportsFfm = linker.downcallHandle(
         lib.find("abi_supports_ffm").orElseThrow(), FunctionDescriptor.of(BOOL));
 if (((MemorySegment) supportsFfm.invokeExact((SegmentAllocator) arena)).get(JAVA_BYTE, 0L) == 0)
@@ -75,11 +75,11 @@ MethodHandle cosmosWorldStep = linker.downcallHandle(
 MethodHandle lastErrorCode = linker.downcallHandle(
         lib.find("last_error_code").orElseThrow(), FunctionDescriptor.of(JAVA_INT));
 
-// per step, inside the burn: the arithmetic and the command are the lines above,
-// and only the step call changes shape.
-writeCommand(arena, 0 /*AddForce*/, 0 /*body index*/, fx, fy, fz);
+// ⟦每一步，在燃烧过程中：运算和命令就是上面的行，|per step, inside the burn: the arithmetic and the command are the lines above,⟧
+// ⟦只有步进调用的形态改变。|and only the step call changes shape.⟧
+writeCommand(arena, 0 /*⟦AddForce|AddForce⟧*/, 0 /*⟦刚体索引|body index⟧*/, fx, fy, fz);
 commit(arena);
-int r = (int) cosmosWorldStep.invokeExact(world, DT);  // drain -> integrate -> publish
+int r = (int) cosmosWorldStep.invokeExact(world, DT);  // ⟦排空 -> 积分 -> 发布|drain -> integrate -> publish⟧
 if (r < 0) throw new IllegalStateException(
         "step " + r + ", err " + (int) lastErrorCode.invokeExact());"##;
 
@@ -87,7 +87,7 @@ if (r < 0) throw new IllegalStateException(
 // arena header stay host code, so only the step call and the error slot are
 // declared. The full three-stage ascent (separations, pose seqlock, closed-loop
 // stage-3 cutoff) is crates/mps-test/src/cosmos/rocket.rs.
-const RKT_S4_C1_RUST: &str = r##"// rocket_burn.rs -- one burn stage through the C ABI from a Rust host.
+const RKT_S4_C1_RUST: &str = r##"// ⟦rocket_burn.rs -- 从 Rust 宿主通过 C ABI 的一个燃烧阶段。|rocket_burn.rs -- one burn stage through the C ABI from a Rust host.⟧
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -97,8 +97,8 @@ struct Vec3 {
     z: f64,
 }
 
-// struct Bool is one byte in the header; this program passes none, but the
-// layout is declared so the mirror stays complete.
+// ⟦头文件中 struct Bool 是一字节；本程序不传入它，但|struct Bool is one byte in the header; this program passes none, but the⟧
+// ⟦仍声明其布局，以保持镜像完整。|layout is declared so the mirror stays complete.⟧
 #[repr(C)]
 struct Bool {
     _0: u8,
@@ -156,44 +156,44 @@ unsafe extern "C" {
     fn last_error_code() -> u32;
 }
 
-const MU_EARTH: f64 = 3.986004415e14; // m^3/s^2
-const R_LEO: f64 = 7.0e6; // m, 622 km altitude
+const MU_EARTH: f64 = 3.986004415e14; // ⟦m^3/s^2|m^3/s^2⟧
+const R_LEO: f64 = 7.0e6; // ⟦m，622 km 高度|m, 622 km altitude⟧
 const G0: f64 = 9.80665;
-const DT: f64 = 0.5; // s, one burn step
+const DT: f64 = 0.5; // ⟦s，一个燃烧步|s, one burn step⟧
 const BURN_S: f64 = 60.0;
 
-// Stage 3 of the table: dry mass, propellant, thrust, Isp.
+// ⟦表中的第 3 级：干质量、推进剂、推力、Isp。|Stage 3 of the table: dry mass, propellant, thrust, Isp.⟧
 const DRY: f64 = 12_000.0;
 const PROPELLANT: f64 = 105_000.0;
 const THRUST: f64 = 1_000_000.0;
 const ISP: f64 = 421.0;
 
-// CommandType 0 = AddForce; the slot offsets are the shared arena protocol v3.
+// ⟦CommandType 0 = AddForce；槽偏移是共享 arena 协议 v3 的。|CommandType 0 = AddForce; the slot offsets are the shared arena protocol v3.⟧
 unsafe fn write_command(a: *mut u8, cmd: u32, body_index: u32, fx: f64, fy: f64, fz: f64) {
     unsafe {
-        let ring = (a.add(96) as *const u64).read_unaligned(); // cmd_ring_offset
-        let stride = (a.add(56) as *const u32).read_unaligned(); // cmd_slot_stride
-        let cap = (a.add(28) as *const u32).read_unaligned(); // max_commands
-        let n = (a.add(44) as *const u32).read_unaligned(); // cmd_write = pending commands
+        let ring = (a.add(96) as *const u64).read_unaligned(); // ⟦cmd_ring_offset|cmd_ring_offset⟧
+        let stride = (a.add(56) as *const u32).read_unaligned(); // ⟦cmd_slot_stride|cmd_slot_stride⟧
+        let cap = (a.add(28) as *const u32).read_unaligned(); // ⟦max_commands|max_commands⟧
+        let n = (a.add(44) as *const u32).read_unaligned(); // ⟦cmd_write = 待处理命令|cmd_write = pending commands⟧
         let slot = a.add(ring as usize + (n % cap) as usize * stride as usize);
         (slot as *mut u32).write_unaligned(cmd);
-        (slot.add(4) as *mut u32).write_unaligned(body_index); // arena index, not the handle
+        (slot.add(4) as *mut u32).write_unaligned(body_index); // ⟦arena 索引，而非句柄|arena index, not the handle⟧
         (slot.add(8) as *mut f64).write_unaligned(fx);
         (slot.add(16) as *mut f64).write_unaligned(fy);
         (slot.add(24) as *mut f64).write_unaligned(fz);
-        (a.add(44) as *mut u32).write_unaligned(n + 1); // commit: the next step drains it
+        (a.add(44) as *mut u32).write_unaligned(n + 1); // ⟦提交：下一步会排空它|commit: the next step drains it⟧
     }
 }
 
 fn main() {
     unsafe {
-        // A fresh world for the stage: Earth with the point-mass field.
+        // ⟦该阶段的新世界：带质点引力场的地球。|A fresh world for the stage: Earth with the point-mass field.⟧
         let world = cosmos_world_create(DT, 8, 0, 2, 1, 0.0);
         assert!(!world.is_null(), "world creation failed");
         assert_ne!(cosmos_world_set_central_body(world, 3), 0, "central body");
         assert!(cosmos_world_add_celestial(world, 3, 0) >= 0, "celestial");
 
-        let m0 = DRY + PROPELLANT; // mass at this stage's ignition
+        let m0 = DRY + PROPELLANT; // ⟦本阶段点火时的质量|mass at this stage's ignition⟧
         let mdot = THRUST / (ISP * G0);
         let v_leo = (MU_EARTH / R_LEO).sqrt();
         let body = cosmos_world_insert_body(
@@ -211,23 +211,23 @@ fn main() {
         );
         let a = base as *mut u8;
 
-        // Mandatory handshake: flags bits 16..32 declare command protocol 3.
+        // ⟦强制握手：flags 的位 16..32 声明命令协议 3。|Mandatory handshake: flags bits 16..32 declare command protocol 3.⟧
         let flags = (a.add(12) as *const u32).read_unaligned();
         (a.add(12) as *mut u32).write_unaligned((flags & 0xFFFF) | (3 << 16));
 
         let mut t = 0.0;
         let mut v = Vec3::default();
         while t < BURN_S {
-            let m = m0 - mdot * t; // what the mass WOULD be
-            let thrust = THRUST * m0 / m; // so a = F/m0 = T/m (fact 1)
-            // Prograde at the insertion point; the page's PITCH table splits the
-            // same thrust between along-track and local vertical.
+            let m = m0 - mdot * t; // ⟦质量本应是多少|what the mass WOULD be⟧
+            let thrust = THRUST * m0 / m; // ⟦因此 a = F/m0 = T/m（事实 1）|so a = F/m0 = T/m (fact 1)⟧
+            // ⟦在入轨点顺行；本页的 PITCH 表把|Prograde at the insertion point; the page's PITCH table splits the⟧
+            // ⟦同一推力分配到沿轨和当地垂直方向。|same thrust between along-track and local vertical.⟧
             write_command(
-                a, 0, /* AddForce */
-                0, /* body index */
+                a, 0, /* ⟦AddForce|AddForce⟧ */
+                0, /* ⟦刚体索引|body index⟧ */
                 0.0, thrust, 0.0,
             );
-            let r = cosmos_world_step(world, DT); // drain -> integrate -> publish
+            let r = cosmos_world_step(world, DT); // ⟦排空 -> 积分 -> 发布|drain -> integrate -> publish⟧
             if r < 0 {
                 panic!("step {r}, err {}", last_error_code());
             }
@@ -340,9 +340,9 @@ pub fn RocketTutorial() -> Element {
                 h2 { class: "section-heading", { t!("rkt-s4-title") } }
                 // No C frame: RKT_S4_C1 is a Java-side sketch whose launch body is elided.
                 div { class: "code-lang-group",
-                    pre { "data-lang": "jni", code { { RKT_S4_C1 } } }
-                    pre { "data-lang": "ffm", code { { RKT_S4_C1_FFM } } }
-                    pre { "data-lang": "rust", code { { RKT_S4_C1_RUST } } }
+                    pre { "data-lang": "jni", code { { crate::code_loc::loc(RKT_S4_C1) } } }
+                    pre { "data-lang": "ffm", code { { crate::code_loc::loc(RKT_S4_C1_FFM) } } }
+                    pre { "data-lang": "rust", code { { crate::code_loc::loc(RKT_S4_C1_RUST) } } }
                 }
                 p { class: "p-muted", { t!("rkt-s4-p2") } }
             }
@@ -390,7 +390,7 @@ pub fn RocketTutorial() -> Element {
                 p { class: "p-muted", { t!("rkt-s5-p2") } }
                 p { class: "p-muted", { t!("rkt-s5-p3") } }
                 div { class: "code-block",
-                    pre { code { { RKT_S5_C4 } } }
+                    pre { code { { crate::code_loc::loc(RKT_S5_C4) } } }
                 }
                 p { class: "p-muted", { t!("rkt-s5-p5") } }
             }

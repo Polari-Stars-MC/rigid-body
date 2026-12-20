@@ -2,32 +2,30 @@ use dioxus::prelude::*;
 use dioxus_i18n::t;
 
 use crate::metrics::{
-
-
     CORE_FFI_COUNT, FFI_COLLIDER, FFI_DISASTER, FFI_QUERY, FFI_RIGID_BODY, FFI_VOLCANO, FFI_WORLD,
 };
 
-const API_CODE_3: &str = r##"// 1. Create a world (gravity, m/s²)
+const API_CODE_3: &str = r##"// ⟦1. 创建世界（重力，m/s²）|1. Create a world (gravity, m/s²)⟧
 struct WorldHandle *w = world_create((struct Vec3){ .x = 0.0, .y = -9.81, .z = 0.0 });
 
-// 2. Build a rigid body and insert it into the world.
-//    `rigid_body_builder_build` consumes the builder, and
-//    `world_insert_rigid_body` consumes the built body: destroy neither.
+// ⟦2. 构建刚体并将其插入世界。|2. Build a rigid body and insert it into the world.⟧
+//    ⟦`rigid_body_builder_build` 会消耗 builder，而|`rigid_body_builder_build` consumes the builder, and⟧
+//    ⟦`world_insert_rigid_body` 会消耗构建好的刚体：两者都不要销毁。|`world_insert_rigid_body` consumes the built body: destroy neither.⟧
 struct RigidBodyBuilderHandle *rb = rigid_body_builder_create(BodyStatus_Dynamic);
 struct RigidBodyMemHandle *body  = rigid_body_builder_build(rb);
 RigidBodyHandleRaw h             = world_insert_rigid_body(w, body);
 
-// 3. Step
+// ⟦3. 步进|3. Step⟧
 world_step(w, 1.0 / 60.0);
 
-// 4. Read state back (out-parameter, packed handle)
+// ⟦4. 读回状态（出参数，打包句柄）|4. Read state back (out-parameter, packed handle)⟧
 struct Vec3 p;
 rigid_body_get_translation_out(w, h, &p);
 
-// 5. Destroy the world (invalidates every handle it handed out)
+// ⟦5. 销毁世界（使其发放的每个句柄失效）|5. Destroy the world (invalidates every handle it handed out)⟧
 world_destroy(w);"##;
-const API_CODE_1: &str = r##"// crates/mps-core/include/rigid_body.h
-// Generated with cbindgen:0.29.4 — do not edit by hand.
+const API_CODE_1: &str = r##"// ⟦crates/mps-core/include/rigid_body.h|crates/mps-core/include/rigid_body.h⟧
+// ⟦由 cbindgen:0.29.4 生成——请勿手动编辑。|Generated with cbindgen:0.29.4 — do not edit by hand.⟧
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -41,7 +39,7 @@ typedef struct Vec3 {
 } Vec3;
 
 struct WorldHandle *world_create(struct Vec3 gravity);"##;
-const API_CODE_2: &str = r##"// error codes + thread-local message pair
+const API_CODE_2: &str = r##"// ⟦错误码 + 线程局部消息对|error codes + thread-local message pair⟧
 #define ERR_OK              0
 #define ERR_NULL_POINTER    1
 #define ERR_INVALID_ARGUMENT 2
@@ -53,9 +51,6 @@ const API_CODE_2: &str = r##"// error codes + thread-local message pair
 uint32_t last_error_code(void);
 const char *last_error_message(void);
 void last_error_clear(void);"##;
-
-
-
 
 /// API Reference — the C ABI surface of `mps-core` as exported in
 /// `crates/mps-core/include/rigid_body.h` by cbindgen.
@@ -79,7 +74,7 @@ pub fn Api() -> Element {
             p { class: "p-muted", { t!("api-header-body") } }
             div { class: "code-block",
                 pre { code {
-                    { API_CODE_1 }
+                    { crate::code_loc::loc(API_CODE_1) }
                 } }
             }
         }
@@ -152,7 +147,7 @@ pub fn Api() -> Element {
             p { class: "p-lead", { t!("api-error-lead") } }
             div { class: "code-block",
                 pre { code {
-                    { API_CODE_2 }
+                    { crate::code_loc::loc(API_CODE_2) }
                 } }
             }
             p { class: "p-note", { t!("api-error-note") } }
@@ -163,7 +158,7 @@ pub fn Api() -> Element {
             h2 { class: "section-heading", { t!("api-lifecycle-title") } }
             div { class: "code-block",
                 pre { code {
-                    { API_CODE_3 }
+                    { crate::code_loc::loc(API_CODE_3) }
                 } }
             }
         }

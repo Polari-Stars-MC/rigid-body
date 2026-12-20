@@ -13,18 +13,18 @@ private static final double MASS = 0.1;
 private static final double TOP_Y = 3.0;
 
 private static int build(long world) {
-    long created = softBodyCreate(world, 0, -9.81, 0);     // starts on MassSpring
+    long created = softBodyCreate(world, 0, -9.81, 0);     // ⟦从 MassSpring 开始|starts on MassSpring⟧
     if (created < 0) throw new IllegalStateException("softBodyCreate: " + abiLastErrorCode());
-    int id = (int) created;                                // the id-based calls take an int
+    int id = (int) created;                                // ⟦基于 id 的调用使用 int|the id-based calls take an int⟧
 
-    // XPBD mode: the edges below are distance constraints, not springs.
+    // ⟦XPBD 模式：下面的边是距离约束，而不是弹簧。|XPBD mode: the edges below are distance constraints, not springs.⟧
     if (!softBodyConfigureSolver(world, id, 1, 8, 0.0))
         throw new IllegalStateException("configureSolver: " + abiLastErrorCode());
 
-    // Row-major grid in the XY plane, hanging down from TOP_Y.
+    // ⟦XY 平面中的行优先网格，从 TOP_Y 向下悬挂。|Row-major grid in the XY plane, hanging down from TOP_Y.⟧
     for (int row = 0; row < ROWS; row++) {
         for (int col = 0; col < COLS; col++) {
-            boolean pin = row == 0 && (col == 0 || col == COLS - 1);   // two top corners
+            boolean pin = row == 0 && (col == 0 || col == COLS - 1);   // ⟦顶部两个角|two top corners⟧
             long particle = softBodyAddParticle(world, id,
                     col * SPACING, TOP_Y - row * SPACING, 0.0, MASS, pin ? 1 : 0);
             if (particle < 0)
@@ -32,7 +32,7 @@ private static int build(long world) {
         }
     }
 
-    // Structural edges: right and down neighbours, rest length from the flat grid.
+    // ⟦结构边：右侧和下方相邻粒子，静止长度取自平面网格。|Structural edges: right and down neighbours, rest length from the flat grid.⟧
     for (int row = 0; row < ROWS; row++) {
         for (int col = 0; col < COLS; col++) {
             int i = row * COLS + col;
@@ -45,17 +45,17 @@ private static int build(long world) {
     return id;
 }"##;
 
-const CL_S2_STEP: &str = r##"// The body is already in XPBD mode; one world step solves every soft body.
+const CL_S2_STEP: &str = r##"// ⟦该体已经处于 XPBD 模式；一次世界步进求解所有软体。|The body is already in XPBD mode; one world step solves every soft body.⟧
 for (int frame = 0; frame < 240; frame++) {
-    worldStep(world, 1.0 / 60.0);                   // dt must be in (0, 1]
+    worldStep(world, 1.0 / 60.0);                   // ⟦dt 必须位于 (0, 1]|dt must be in (0, 1]⟧
     if (abiLastErrorCode() != 0)
         throw new IllegalStateException("step " + frame + ": " + abiLastErrorCode());
 }
 
-// Reserved compatibility entries never advance the body:
-// softBodyStepMassSpring(world, cloth, 1.0 / 60.0) returns ERR_UNSUPPORTED (5)."##;
+// ⟦保留的兼容入口从不推进该体：|Reserved compatibility entries never advance the body:⟧
+// ⟦softBodyStepMassSpring(world, cloth, 1.0 / 60.0) 返回 ERR_UNSUPPORTED (5)。|softBodyStepMassSpring(world, cloth, 1.0 / 60.0) returns ERR_UNSUPPORTED (5).⟧"##;
 
-const CL_S3_BENDING: &str = r##"// Bending: both diagonals of every cell, each a hard distance constraint.
+const CL_S3_BENDING: &str = r##"// ⟦弯曲：每个单元的两条对角线，每条都是硬距离约束。|Bending: both diagonals of every cell, each a hard distance constraint.⟧
 for (int row = 0; row + 1 < ROWS; row++) {
     for (int col = 0; col + 1 < COLS; col++) {
         int i = row * COLS + col;
@@ -66,42 +66,42 @@ for (int row = 0; row + 1 < ROWS; row++) {
     }
 }
 
-// The setters count constraints in insertion order; the add calls return a boolean.
+// ⟦设置函数按插入顺序对约束计数；添加调用返回布尔值。|The setters count constraints in insertion order; the add calls return a boolean.⟧
 int structural = ROWS * (COLS - 1) + COLS * (ROWS - 1);
-if (!softBodySetDistanceConstraintCompliance(world, cloth, structural, 1.0e-4))   // first bend edge
+if (!softBodySetDistanceConstraintCompliance(world, cloth, structural, 1.0e-4))   // ⟦第一条弯曲边|first bend edge⟧
     throw new IllegalStateException("compliance: " + abiLastErrorCode());
 
-if (!softBodySetDamping(world, cloth, 0.02))                 // 2 % velocity loss per step
+if (!softBodySetDamping(world, cloth, 0.02))                 // ⟦每步损失 2 % 速度|2 % velocity loss per step⟧
     throw new IllegalStateException("damping: " + abiLastErrorCode());
-if (softBodySetSubsteps(world, cloth, 2) == 0)               // extra passes, capped at 4
+if (softBodySetSubsteps(world, cloth, 2) == 0)               // ⟦额外遍数，上限为 4|extra passes, capped at 4⟧
     throw new IllegalStateException("substeps: " + abiLastErrorCode());"##;
 
-const CL_S4_ENV: &str = r##"// A steady wind along +Z: 8 m/s^2 of acceleration, 0.2 /s of linear drag.
+const CL_S4_ENV: &str = r##"// ⟦沿 +Z 的稳定风：8 m/s^2 的加速度，0.2 /s 的线性阻力。|A steady wind along +Z: 8 m/s^2 of acceleration, 0.2 /s of linear drag.⟧
 if (!softBodyApplyWind(world, cloth, 0, 0, 8.0, 0.2))
     throw new IllegalStateException("wind: " + abiLastErrorCode());
 
-// Particle spheres of radius 0.1 m; 0 stiffness is a hard repulsion.
+// ⟦半径 0.1 m 的粒子球；刚度 0 是硬排斥。|Particle spheres of radius 0.1 m; 0 stiffness is a hard repulsion.⟧
 if (!softBodySetSelfCollision(world, cloth, 0.1, 0.0))
     throw new IllegalStateException("selfCollision: " + abiLastErrorCode());"##;
 
-const CL_S5_READ: &str = r##"// Probe the total first: a null output and capacity 0 write nothing.
+const CL_S5_READ: &str = r##"// ⟦先探测总数：空输出且容量为 0 时不写入任何内容。|Probe the total first: a null output and capacity 0 write nothing.⟧
 int n = softBodyReadParticles(world, cloth, 0L, 0L, 0);
 if (n <= 0) throw new IllegalStateException("readParticles: " + abiLastErrorCode());
 
-MemorySegment pos = arena.allocate(24L * n, 8);      // Vec3 = 3 x f64
-MemorySegment inv = arena.allocate(8L * n, 8);       // 0.0 = pinned
+MemorySegment pos = arena.allocate(24L * n, 8);      // ⟦Vec3 = 3 x f64|Vec3 = 3 x f64⟧
+MemorySegment inv = arena.allocate(8L * n, 8);       // ⟦0.0 = 已固定|0.0 = pinned⟧
 int copied = softBodyReadParticles(world, cloth, pos.address(), inv.address(), n);
 if (copied != n) throw new IllegalStateException("readParticles: " + abiLastErrorCode());
 
 for (int i = 0; i < n; i++) {
-    if (inv.get(ValueLayout.JAVA_DOUBLE, 8L * i) == 0.0) continue;   // anchor: no motion
+    if (inv.get(ValueLayout.JAVA_DOUBLE, 8L * i) == 0.0) continue;   // ⟦锚点：不移动|anchor: no motion⟧
     double x = pos.get(ValueLayout.JAVA_DOUBLE, 24L * i);
     double y = pos.get(ValueLayout.JAVA_DOUBLE, 24L * i + 8);
     double z = pos.get(ValueLayout.JAVA_DOUBLE, 24L * i + 16);
-    // upload (x, y, z) for particle i to the renderer
+    // ⟦把粒子 i 的 (x, y, z) 上传给渲染器|upload (x, y, z) for particle i to the renderer⟧
 }"##;
 
-const CL_S6_SCENE: &str = r##"// Flag.java — a 12 x 10 cloth pinned by its two top corners.
+const CL_S6_SCENE: &str = r##"// ⟦Flag.java — 一块 12 x 10 的布，由顶部两个角固定。|Flag.java — a 12 x 10 cloth pinned by its two top corners.⟧
 package org.polaris2023.mps;
 
 import java.lang.foreign.Arena;
@@ -118,7 +118,7 @@ public final class Flag {
     private static final double TOP_Y = 3.0;
 
     public static void main(String[] args) {
-        System.load(args[0]);                       // libmps.so / mps.dll / libmps.dylib
+        System.load(args[0]);                       // ⟦libmps.so / mps.dll / libmps.dylib|libmps.so / mps.dll / libmps.dylib⟧
         long world = worldCreate(0, -9.81, 0);
         int cloth = build(world);
 
@@ -144,7 +144,7 @@ public final class Flag {
             if (softBodyReadParticles(world, cloth, pos.address(), inv.address(), n) != n)
                 throw new IllegalStateException("readParticles: " + abiLastErrorCode());
 
-            // Particle 0 is the pinned top-left corner; the last row is free.
+            // ⟦粒子 0 是固定的左上角；最后一行是自由的。|Particle 0 is the pinned top-left corner; the last row is free.⟧
             MemorySegment anchor = arena.allocate(24);
             if (!softBodyGetParticle(world, cloth, 0, anchor.address(), 0L))
                 throw new IllegalStateException("particle 0: " + abiLastErrorCode());
@@ -161,10 +161,10 @@ public final class Flag {
     }
 
     private static int build(long world) {
-        long created = softBodyCreate(world, 0, -9.81, 0);     // starts on MassSpring
+        long created = softBodyCreate(world, 0, -9.81, 0);     // ⟦从 MassSpring 开始|starts on MassSpring⟧
         if (created < 0) throw new IllegalStateException("softBodyCreate: " + abiLastErrorCode());
-        int id = (int) created;                                // the id-based calls take an int
-        if (!softBodyConfigureSolver(world, id, 1, 8, 0.0))     // XPBD, rigid edges
+        int id = (int) created;                                // ⟦基于 id 的调用使用 int|the id-based calls take an int⟧
+        if (!softBodyConfigureSolver(world, id, 1, 8, 0.0))     // ⟦XPBD，刚性边|XPBD, rigid edges⟧
             throw new IllegalStateException("configureSolver: " + abiLastErrorCode());
 
         for (int row = 0; row < ROWS; row++) {
@@ -204,8 +204,8 @@ public final class Flag {
     }
 }"##;
 
-const CL_S6_SCENE_FFM: &str = r##"// FlagFfm.java — the same flag with no binding layer: every entry is a C symbol
-// looked up at run time, and abi_supports_ffm comes from the mps_ffm probe.
+const CL_S6_SCENE_FFM: &str = r##"// ⟦FlagFfm.java — 同一面旗，没有绑定层：每个入口都是 C 符号|FlagFfm.java — the same flag with no binding layer: every entry is a C symbol⟧
+// ⟦在运行时查找，而 abi_supports_ffm 来自 mps_ffm 探测。|looked up at run time, and abi_supports_ffm comes from the mps_ffm probe.⟧
 package org.polaris2023.mps;
 
 import java.lang.foreign.*;
@@ -223,7 +223,7 @@ public final class FlagFfm {
 
     private static final MemoryLayout VEC3 = MemoryLayout.structLayout(
             C_DOUBLE.withName("x"), C_DOUBLE.withName("y"), C_DOUBLE.withName("z"));
-    private static final MemoryLayout BOOL = MemoryLayout.structLayout(JAVA_BYTE);  // struct Bool
+    private static final MemoryLayout BOOL = MemoryLayout.structLayout(JAVA_BYTE);  // ⟦struct Bool|struct Bool⟧
 
     private static final Linker LINKER = Linker.nativeLinker();
 
@@ -231,7 +231,7 @@ public final class FlagFfm {
         return LINKER.downcallHandle(lib.find(name).orElseThrow(), fd);
     }
 
-    // A struct return arrives in a segment the allocator hands back.
+    // ⟦结构体返回值通过分配器交回的段返回。|A struct return arrives in a segment the allocator hands back.⟧
     private static boolean ok(MemorySegment group) {
         return group.get(JAVA_BYTE, 0L) != 0;
     }
@@ -245,7 +245,7 @@ public final class FlagFfm {
     }
 
     public static void main(String[] args) throws Throwable {
-        // args[0] = mps_ffm probe cdylib, args[1] = world cdylib (libmps / mps.dll).
+        // ⟦args[0] = mps_ffm 探测 cdylib，args[1] = 世界 cdylib（libmps / mps.dll）。|args[0] = mps_ffm probe cdylib, args[1] = world cdylib (libmps / mps.dll).⟧
         try (Arena arena = Arena.ofConfined()) {
             SymbolLookup probe = SymbolLookup.libraryLookup(Path.of(args[0]), arena);
             SymbolLookup lib = SymbolLookup.libraryLookup(Path.of(args[1]), arena);
@@ -382,8 +382,8 @@ public final class FlagFfm {
     }
 }"##;
 
-const CL_S6_SCENE_C: &str = r##"/* Complete scene, C surface: a 12 x 10 cloth pinned by its two top corners.
-   build: cc cloth.c -I crates/mps-core/include -L target/release -lmps */
+const CL_S6_SCENE_C: &str = r##"/* ⟦完整场景，C 接口：一块 12 x 10 的布，由顶部两个角固定。|Complete scene, C surface: a 12 x 10 cloth pinned by its two top corners.⟧
+   ⟦构建：cc cloth.c -I crates/mps-core/include -L target/release -lmps|build: cc cloth.c -I crates/mps-core/include -L target/release -lmps⟧ */
 #include <stdint.h>
 #include <stdio.h>
 
@@ -406,16 +406,16 @@ int main(void) {
     struct WorldHandle *world = world_create((struct Vec3){ 0.0, -9.81, 0.0 });
     if (world == NULL) return failed("world");
 
-    /* The body starts in MassSpring; the switch is what makes the edges XPBD
-       distance constraints instead of springs. */
+    /* ⟦该体从 MassSpring 开始；切换开关后边才是 XPBD|The body starts in MassSpring; the switch is what makes the edges XPBD⟧
+       ⟦距离约束，而不是弹簧。|distance constraints instead of springs.⟧ */
     uint32_t cloth = soft_body_create(world, (struct Vec3){ 0.0, -9.81, 0.0 });
     if (cloth == UINT32_MAX) return failed("soft_body_create");
     if (!soft_body_configure_solver(world, cloth, 1, 8, 0.0)._0) return failed("solver");
 
-    /* Row-major grid in the XY plane, hanging down from TOP_Y. */
+    /* ⟦XY 平面中的行优先网格，从 TOP_Y 向下悬挂。|Row-major grid in the XY plane, hanging down from TOP_Y.⟧ */
     for (uint32_t row = 0; row < ROWS; row++) {
         for (uint32_t col = 0; col < COLS; col++) {
-            int pin = row == 0 && (col == 0 || col == COLS - 1);   /* two top corners */
+            int pin = row == 0 && (col == 0 || col == COLS - 1);   /* ⟦顶部两个角|two top corners⟧ */
             if (soft_body_add_particle(world, cloth,
                     col * SPACING, TOP_Y - row * SPACING, 0.0, MASS,
                     pin ? Bool_TRUE : Bool_FALSE) == UINT32_MAX)
@@ -423,7 +423,7 @@ int main(void) {
         }
     }
 
-    /* Structural edges: right and down neighbours, rest length from the flat grid. */
+    /* ⟦结构边：右侧和下方相邻粒子，静止长度取自平面网格。|Structural edges: right and down neighbours, rest length from the flat grid.⟧ */
     for (uint32_t row = 0; row < ROWS; row++) {
         for (uint32_t col = 0; col < COLS; col++) {
             uint32_t i = row * COLS + col;
@@ -436,7 +436,7 @@ int main(void) {
         }
     }
 
-    /* Bending: both diagonals of every cell; the two triangles close the surface. */
+    /* ⟦弯曲：每个单元的两条对角线；两个三角形封闭表面。|Bending: both diagonals of every cell; the two triangles close the surface.⟧ */
     for (uint32_t row = 0; row + 1 < ROWS; row++) {
         for (uint32_t col = 0; col + 1 < COLS; col++) {
             uint32_t i = row * COLS + col;
@@ -449,21 +449,21 @@ int main(void) {
         }
     }
 
-    /* A steady wind along +Z: 8 m/s^2 of acceleration, 0.2 /s of linear drag. */
+    /* ⟦沿 +Z 的稳定风：8 m/s^2 的加速度，0.2 /s 的线性阻力。|A steady wind along +Z: 8 m/s^2 of acceleration, 0.2 /s of linear drag.⟧ */
     if (!soft_body_apply_wind(world, cloth, (struct Vec3){ 0.0, 0.0, 8.0 }, 0.2)._0)
         return failed("wind");
-    /* Particle spheres of radius 0.1 m; 0 stiffness is a hard repulsion. */
+    /* ⟦半径 0.1 m 的粒子球；刚度 0 是硬排斥。|Particle spheres of radius 0.1 m; 0 stiffness is a hard repulsion.⟧ */
     if (!soft_body_set_self_collision(world, cloth, 0.1, 0.0)._0)
         return failed("self_collision");
     if (!soft_body_set_damping(world, cloth, 0.02)._0) return failed("damping");
     if (soft_body_set_substeps(world, cloth, 2) == 0) return failed("substeps");
 
     for (uint32_t frame = 0; frame < 240; frame++) {
-        world_step(world, 1.0 / 60.0);                 /* dt must be in (0, 1] */
+        world_step(world, 1.0 / 60.0);                 /* ⟦dt 必须位于 (0, 1]|dt must be in (0, 1]⟧ */
         if (last_error_code() != ERR_OK) return failed("step");
     }
 
-    /* Probe the total first: a null output and capacity 0 write nothing. */
+    /* ⟦先探测总数：空输出且容量为 0 时不写入任何内容。|Probe the total first: a null output and capacity 0 write nothing.⟧ */
     uint32_t n = soft_body_read_particles(world, cloth, NULL, NULL, 0);
     if (n != PARTICLES) return failed("read_particles");
 
@@ -472,7 +472,7 @@ int main(void) {
     if (soft_body_read_particles(world, cloth, pos, inv, n) != n)
         return failed("read_particles");
 
-    /* Particle 0 is the pinned top-left corner; the last row is free. */
+    /* ⟦粒子 0 是固定的左上角；最后一行是自由的。|Particle 0 is the pinned top-left corner; the last row is free.⟧ */
     struct Vec3 anchor;
     if (!soft_body_get_particle(world, cloth, 0, &anchor, NULL)._0)
         return failed("particle 0");
@@ -484,8 +484,8 @@ int main(void) {
     return 0;
 }"##;
 
-const CL_S6_SCENE_RUST: &str = r##"// The same flag from a Rust host: the grid, the XPBD constraints and the
-// read-back, with the world cdylib linked and the structs declared by hand.
+const CL_S6_SCENE_RUST: &str = r##"// ⟦来自 Rust 宿主的同一面旗：网格、XPBD 约束和|The same flag from a Rust host: the grid, the XPBD constraints and the⟧
+// ⟦读回，世界 cdylib 已链接，结构体为手动声明。|read-back, with the world cdylib linked and the structs declared by hand.⟧
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct Bool {
@@ -559,8 +559,8 @@ fn main() {
             return;
         }
 
-        // The body starts in MassSpring; this switch makes the edges XPBD
-        // distance constraints instead of springs.
+        // ⟦该体从 MassSpring 开始；这个开关使边成为 XPBD|The body starts in MassSpring; this switch makes the edges XPBD⟧
+        // ⟦距离约束，而不是弹簧。|distance constraints instead of springs.⟧
         let cloth = soft_body_create(world, Vec3 { x: 0.0, y: -9.81, z: 0.0 });
         if cloth == u32::MAX {
             eprintln!("soft_body_create: {}", last_error());
@@ -573,10 +573,10 @@ fn main() {
             return;
         }
 
-        // Row-major grid in the XY plane, hanging down from TOP_Y.
+        // ⟦XY 平面中的行优先网格，从 TOP_Y 向下悬挂。|Row-major grid in the XY plane, hanging down from TOP_Y.⟧
         for row in 0..ROWS {
             for col in 0..COLS {
-                let pin = row == 0 && (col == 0 || col == COLS - 1);   // two top corners
+                let pin = row == 0 && (col == 0 || col == COLS - 1);   // ⟦顶部两个角|two top corners⟧
                 let particle = soft_body_add_particle(
                     world, cloth,
                     col as f64 * SPACING, TOP_Y - row as f64 * SPACING, 0.0, MASS,
@@ -590,7 +590,7 @@ fn main() {
             }
         }
 
-        // Structural edges: right and down neighbours, rest length from the flat grid.
+        // ⟦结构边：右侧和下方相邻粒子，静止长度取自平面网格。|Structural edges: right and down neighbours, rest length from the flat grid.⟧
         for row in 0..ROWS {
             for col in 0..COLS {
                 let i = row * COLS + col;
@@ -611,7 +611,7 @@ fn main() {
             }
         }
 
-        // Bending: both diagonals of every cell; the two triangles close the surface.
+        // ⟦弯曲：每个单元的两条对角线；两个三角形封闭表面。|Bending: both diagonals of every cell; the two triangles close the surface.⟧
         for row in 0..ROWS - 1 {
             for col in 0..COLS - 1 {
                 let i = row * COLS + col;
@@ -632,13 +632,13 @@ fn main() {
             }
         }
 
-        // A steady wind along +Z: 8 m/s^2 of acceleration, 0.2 /s of linear drag.
+        // ⟦沿 +Z 的稳定风：8 m/s^2 的加速度，0.2 /s 的线性阻力。|A steady wind along +Z: 8 m/s^2 of acceleration, 0.2 /s of linear drag.⟧
         if soft_body_apply_wind(world, cloth, Vec3 { x: 0.0, y: 0.0, z: 8.0 }, 0.2)._0 == 0 {
             eprintln!("wind: {}", last_error());
             world_destroy(world);
             return;
         }
-        // Particle spheres of radius 0.1 m; 0 stiffness is a hard repulsion.
+        // ⟦半径 0.1 m 的粒子球；刚度 0 是硬排斥。|Particle spheres of radius 0.1 m; 0 stiffness is a hard repulsion.⟧
         if soft_body_set_self_collision(world, cloth, 0.1, 0.0)._0 == 0 {
             eprintln!("self_collision: {}", last_error());
             world_destroy(world);
@@ -656,7 +656,7 @@ fn main() {
         }
 
         for frame in 0..240 {
-            world_step(world, 1.0 / 60.0);                 // dt must be in (0, 1]
+            world_step(world, 1.0 / 60.0);                 // ⟦dt 必须位于 (0, 1]|dt must be in (0, 1]⟧
             if last_error_code() != 0 {
                 eprintln!("step {}: {}", frame, last_error());
                 world_destroy(world);
@@ -664,7 +664,7 @@ fn main() {
             }
         }
 
-        // Probe the total first: a null output and capacity 0 write nothing.
+        // ⟦先探测总数：空输出且容量为 0 时不写入任何内容。|Probe the total first: a null output and capacity 0 write nothing.⟧
         let n = soft_body_read_particles(world, cloth, core::ptr::null_mut(),
                                          core::ptr::null_mut(), 0);
         if n as usize != PARTICLES {
@@ -681,7 +681,7 @@ fn main() {
             return;
         }
 
-        // Particle 0 is the pinned top-left corner; the last row is free.
+        // ⟦粒子 0 是固定的左上角；最后一行是自由的。|Particle 0 is the pinned top-left corner; the last row is free.⟧
         let mut anchor = Vec3 { x: 0.0, y: 0.0, z: 0.0 };
         if soft_body_get_particle(world, cloth, 0, &mut anchor, core::ptr::null_mut())._0 == 0 {
             eprintln!("particle 0: {}", last_error());
@@ -695,9 +695,9 @@ fn main() {
         world_destroy(world);
     }
 }
-// build: cargo build --release -p mps-jni
-//        rustc cloth.rs --edition 2024 -L target/release -lmps                    (Linux, macOS)
-//        rustc cloth.rs --edition 2024 -L target/release -C link-arg=mps.dll.lib  (Windows)"##;
+// ⟦构建：cargo build --release -p mps-jni|build: cargo build --release -p mps-jni⟧
+//        ⟦rustc cloth.rs --edition 2024 -L target/release -lmps                    （Linux、macOS）|rustc cloth.rs --edition 2024 -L target/release -lmps                    (Linux, macOS)⟧
+//        ⟦rustc cloth.rs --edition 2024 -L target/release -C link-arg=mps.dll.lib  （Windows）|rustc cloth.rs --edition 2024 -L target/release -C link-arg=mps.dll.lib  (Windows)⟧"##;
 
 /// Cloth tutorial — a particle grid, XPBD distance constraints, wind, read-back.
 ///
@@ -728,7 +728,7 @@ pub fn ClothTutorial() -> Element {
                 p { class: "p-muted", { t!("cl-s1-p2") } }
                 p { class: "p-muted", { t!("cl-s1-p3") } }
                 div { class: "code-block",
-                    pre { code { { CL_S1_GRID } } }
+                    pre { code { { crate::code_loc::loc(CL_S1_GRID) } } }
                 }
                 p { class: "p-muted", { t!("cl-s1-p4") } }
             }
@@ -765,7 +765,7 @@ pub fn ClothTutorial() -> Element {
                 }
                 p { class: "p-muted", { t!("cl-s2-p2") } }
                 div { class: "code-block",
-                    pre { code { { CL_S2_STEP } } }
+                    pre { code { { crate::code_loc::loc(CL_S2_STEP) } } }
                 }
             }
 
@@ -776,7 +776,7 @@ pub fn ClothTutorial() -> Element {
                 p { class: "p-muted", { t!("cl-s3-p2") } }
                 p { class: "p-muted", { t!("cl-s3-p3") } }
                 div { class: "code-block",
-                    pre { code { { CL_S3_BENDING } } }
+                    pre { code { { crate::code_loc::loc(CL_S3_BENDING) } } }
                 }
                 p { class: "p-muted", { t!("cl-s3-p4") } }
             }
@@ -787,7 +787,7 @@ pub fn ClothTutorial() -> Element {
                 p { class: "p-lead", { t!("cl-s4-p1") } }
                 p { class: "p-muted", { t!("cl-s4-p2") } }
                 div { class: "code-block",
-                    pre { code { { CL_S4_ENV } } }
+                    pre { code { { crate::code_loc::loc(CL_S4_ENV) } } }
                 }
                 p { class: "p-muted", { t!("cl-s4-p3") } }
             }
@@ -797,7 +797,7 @@ pub fn ClothTutorial() -> Element {
                 h2 { class: "section-heading", { t!("cl-s5-title") } }
                 p { class: "p-lead", { t!("cl-s5-p1") } }
                 div { class: "code-block",
-                    pre { code { { CL_S5_READ } } }
+                    pre { code { { crate::code_loc::loc(CL_S5_READ) } } }
                 }
                 p { class: "p-muted", { t!("cl-s5-p2") } }
                 p { class: "p-muted", { t!("cl-s5-p3") } }
@@ -810,10 +810,10 @@ pub fn ClothTutorial() -> Element {
                 p { class: "p-muted", { t!("cl-s6-p2") } }
                 // The same scene in four hosts: C, Java/JNI, Java/FFM and Rust.
                 div { class: "code-lang-group",
-                    pre { "data-lang": "c", code { { CL_S6_SCENE_C } } }
-                    pre { "data-lang": "jni", code { { CL_S6_SCENE } } }
-                    pre { "data-lang": "ffm", code { { CL_S6_SCENE_FFM } } }
-                    pre { "data-lang": "rust", code { { CL_S6_SCENE_RUST } } }
+                    pre { "data-lang": "c", code { { crate::code_loc::loc(CL_S6_SCENE_C) } } }
+                    pre { "data-lang": "jni", code { { crate::code_loc::loc(CL_S6_SCENE) } } }
+                    pre { "data-lang": "ffm", code { { crate::code_loc::loc(CL_S6_SCENE_FFM) } } }
+                    pre { "data-lang": "rust", code { { crate::code_loc::loc(CL_S6_SCENE_RUST) } } }
                 }
                 p { class: "p-muted", { t!("cl-s6-p3") } }
             }

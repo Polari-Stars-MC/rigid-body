@@ -5,8 +5,8 @@ use dioxus_i18n::t;
 // as a format string, so a brace in C or Java would start an interpolation.
 // Interpolating the constant as an expression renders the text verbatim.
 
-const SV_API_C: &str = r##"/* rigid_body.h: the ten servo-body entries. One create, four target
-   setters, one per-step call, two readers, one handle reader, one destroy. */
+const SV_API_C: &str = r##"/* ⟦rigid_body.h：十个伺服刚体入口。一个创建、四个目标|rigid_body.h: the ten servo-body entries. One create, four target⟧
+   ⟦设置器、一个每步调用、两个读取器、一个句柄读取器、一个销毁。|setters, one per-step call, two readers, one handle reader, one destroy.⟧ */
 uint32_t servo_body_create(struct WorldHandle *world,
                            struct ShapeDesc shape,
                            struct Vec3 translation,
@@ -37,33 +37,33 @@ RigidBodyHandleRaw servo_body_get_rigid_body_handle(const struct WorldHandle *wo
                                                     uint32_t id);
 struct Bool servo_body_destroy(struct WorldHandle *world, uint32_t id);"##;
 
-const SV_STEP_C: &str = r##"/* The per-step order. The correction is computed from the pose the step just
-   produced and is integrated by the step that follows it. */
+const SV_STEP_C: &str = r##"/* ⟦每步顺序。修正量根据该步刚刚产生的位姿计算，|The per-step order. The correction is computed from the pose the step just⟧
+   ⟦并由随后的一步积分。|produced and is integrated by the step that follows it.⟧ */
 servo_body_set_target_position(world, gimbal, next_point);
-/* Neither a setter nor the update wakes the body, and a settled servo is a
-   sleeping one: a sleeping body is excluded from the integration. */
+/* ⟦设置器和更新都不会唤醒刚体，而稳定后的伺服是|Neither a setter nor the update wakes the body, and a settled servo is a⟧
+   ⟦睡眠的：睡眠的刚体不参与积分。|sleeping one: a sleeping body is excluded from the integration.⟧ */
 rigid_body_wake_up(world,
                    servo_body_get_rigid_body_handle(world, gimbal),
                    Bool_TRUE);
 
-world_step(world, dt);                  /* integrate, resolve contacts */
-servo_body_update(world, gimbal, dt);   /* add the velocity correction */
+world_step(world, dt);                  /* ⟦积分，求解接触|integrate, resolve contacts⟧ */
+servo_body_update(world, gimbal, dt);   /* ⟦加上了速度修正|add the velocity correction⟧ */
 
-/* The other supported order: call servo_body_update before world_step and the
-   correction is integrated by the step it was computed for, one dt less phase.
-   Pick one order and keep it: switching retimes the gains. */"##;
+/* ⟦另一种受支持的顺序：在 world_step 之前调用 servo_body_update，|The other supported order: call servo_body_update before world_step and the⟧
+   ⟦修正由为其计算的那一步积分，相位少一个 dt。|correction is integrated by the step it was computed for, one dt less phase.⟧
+   ⟦选定一种顺序并保持：切换会改变增益的时间关系。|Pick one order and keep it: switching retimes the gains.⟧ */"##;
 
-const SV_GAIN_C: &str = r##"/* The shape of one servo_body_update step. The controller returns a velocity
-   change and the body adds it; nothing in here is a force. */
-double position_error = target_position - body_position;  /* world metres */
-double velocity_error = target_velocity - body_velocity;  /* world m/s */
+const SV_GAIN_C: &str = r##"/* ⟦一次 servo_body_update 步骤的形态。控制器返回一个速度|The shape of one servo_body_update step. The controller returns a velocity⟧
+   ⟦变化，刚体将其加上；这里没有任何力。|change and the body adds it; nothing in here is a force.⟧ */
+double position_error = target_position - body_position;  /* ⟦世界坐标米|world metres⟧ */
+double velocity_error = target_velocity - body_velocity;  /* ⟦世界坐标 m/s|world m/s⟧ */
 
-double dv = kp * position_error + kd * velocity_error;    /* PD form */
+double dv = kp * position_error + kd * velocity_error;    /* ⟦PD 形式|PD form⟧ */
 
-/* ki > 0 adds the same position error accumulated over time: full PID.
-   No entry resets that accumulator; destroying the servo is the only reset. */
+/* ⟦ki > 0 会加上随时间累积的同一位置误差：完整 PID。|ki > 0 adds the same position error accumulated over time: full PID.⟧
+   ⟦没有入口会重置该累积器；销毁伺服是唯一的重置。|No entry resets that accumulator; destroying the servo is the only reset.⟧ */
 
-body_velocity += dv;   /* masked to the axes bitfield, one bit per axis */"##;
+body_velocity += dv;   /* ⟦按 axes 位域掩码，每轴一位|masked to the axes bitfield, one bit per axis⟧ */"##;
 
 const SV_MAIN_C: &str = r##"#include <stdint.h>
 #include <stdio.h>
@@ -73,17 +73,17 @@ const SV_MAIN_C: &str = r##"#include <stdint.h>
 int main(void) {
     struct WorldHandle *world = world_create((struct Vec3){ 0.0, -9.81, 0.0 });
 
-    /* Gimbal: a flat plate held by a position target. kp 60, kd 1, no
-       integral term, axes 0 = every axis. */
-    struct ShapeDesc plate = { 1 /* ShapeType_Cuboid */, 0.25, 0.05, 0.25, 0.0 };
+    /* ⟦云台：被位置目标固定的平板。kp 60、kd 1、无|Gimbal: a flat plate held by a position target. kp 60, kd 1, no⟧
+       ⟦积分项，axes 0 = 每个轴。|integral term, axes 0 = every axis.⟧ */
+    struct ShapeDesc plate = { 1 /* ⟦ShapeType_Cuboid|ShapeType_Cuboid⟧ */, 0.25, 0.05, 0.25, 0.0 };
     uint32_t gimbal = servo_body_create(world, plate,
                                         (struct Vec3){ 1.0, 1.5, 0.0 },
                                         60.0, 1.0, 0.0, 0);
 
-    /* Wheel: a cylinder of half height 0.05 m and radius 0.35 m. kp 0 leaves
-       both position terms out (linear and angular share the gain), so only the
-       velocity target drives it. */
-    struct ShapeDesc disc = { 5 /* ShapeType_Cylinder */, 0.05, 0.35, 0.0, 0.0 };
+    /* ⟦轮：半高 0.05 m、半径 0.35 m 的圆柱。kp 0 会|Wheel: a cylinder of half height 0.05 m and radius 0.35 m. kp 0 leaves⟧
+       ⟦去掉两个位置项（线性与角共享增益），所以只有|both position terms out (linear and angular share the gain), so only the⟧
+       ⟦速度目标驱动它。|velocity target drives it.⟧ */
+    struct ShapeDesc disc = { 5 /* ⟦ShapeType_Cylinder|ShapeType_Cylinder⟧ */, 0.05, 0.35, 0.0, 0.0 };
     uint32_t wheel = servo_body_create(world, disc,
                                        (struct Vec3){ -1.0, 1.5, 0.0 },
                                        0.0, 1.0, 0.0, 0);
@@ -93,19 +93,19 @@ int main(void) {
         return 1;
     }
 
-    /* World space, about the cylinder's own axis (y). */
+    /* ⟦世界空间，绕圆柱自身的轴（y）。|World space, about the cylinder's own axis (y).⟧ */
     servo_body_set_target_angular_velocity(world, wheel,
                                            (struct Vec3){ 0.0, 6.0, 0.0 });
 
     const double dt = 1.0 / 60.0;
     for (int step = 1; step <= 240; step++) {
-        /* One waypoint per second, 0.25 m further along +x. */
+        /* ⟦每秒一个航点，沿 +x 再前进 0.25 m。|One waypoint per second, 0.25 m further along +x.⟧ */
         if (step % 60 == 0) {
             double x = 1.0 + 0.25 * (step / 60);
             servo_body_set_target_position(world, gimbal,
                                            (struct Vec3){ x, 1.5, 0.0 });
-            /* The setter does not wake the body; a servo that has been on
-               target long enough is asleep, and sleep skips integration. */
+            /* ⟦设置器不会唤醒刚体；一个在目标上停留足够久的伺服|The setter does not wake the body; a servo that has been on⟧
+               ⟦会进入睡眠，而睡眠会跳过积分。|target long enough is asleep, and sleep skips integration.⟧ */
             rigid_body_wake_up(world,
                                servo_body_get_rigid_body_handle(world, gimbal),
                                Bool_TRUE);
@@ -132,24 +132,24 @@ import java.lang.foreign.ValueLayout;
 
 import static org.polaris2023.mps.MPSNative.*;
 
-// Inside main: args[0] is the world cdylib (libmps / mps.dll / libmps.dylib).
+// ⟦在 main 中：args[0] 是世界 cdylib（libmps / mps.dll / libmps.dylib）。|Inside main: args[0] is the world cdylib (libmps / mps.dll / libmps.dylib).⟧
 System.load(args[0]);
 
-final int CUBOID = 1, CYLINDER = 5;              // ShapeType_Cuboid, ShapeType_Cylinder
+final int CUBOID = 1, CYLINDER = 5;              // ⟦ShapeType_Cuboid, ShapeType_Cylinder|ShapeType_Cuboid, ShapeType_Cylinder⟧
 final double DT = 1.0 / 60.0;
 
 long world = worldCreate(0.0, -9.81, 0.0);
 
-// servoBodyCreate reports the dense id through the handle failure contract,
-// which maps 0 to -1, so the first servo of a world arrives as -1 and cannot be
-// addressed. Claim id 0 with a throwaway parked 1 km below the scene; it leaves
-// with the world, because servoBodyDestroy(-1) is refused too.
+// ⟦servoBodyCreate 通过句柄失败契约报告密集 id，|servoBodyCreate reports the dense id through the handle failure contract,⟧
+// ⟦该契约把 0 映射为 -1，所以一个世界的第一个伺服以 -1 到达且无法|which maps 0 to -1, so the first servo of a world arrives as -1 and cannot be⟧
+// ⟦被寻址。用一个停在场景下方 1 km 的一次性伺服占据 id 0；它|addressed. Claim id 0 with a throwaway parked 1 km below the scene; it leaves⟧
+// ⟦会随世界一起离开，因为 servoBodyDestroy(-1) 也会被拒绝。|with the world, because servoBodyDestroy(-1) is refused too.⟧
 servoBodyCreate(world, CUBOID, 0.05, 0.05, 0.05, 0.0, 0.0, -1000.0, 0.0, 0.0, 0.0, 0.0, 0);
 
 int gimbal = (int) servoBodyCreate(world, CUBOID, 0.25, 0.05, 0.25, 0.0,
-        1.0, 1.5, 0.0, 60.0, 1.0, 0.0, 0);                 // kp 60, kd 1, pure PD
+        1.0, 1.5, 0.0, 60.0, 1.0, 0.0, 0);                 // ⟦kp 60、kd 1，纯 PD|kp 60, kd 1, pure PD⟧
 int wheel = (int) servoBodyCreate(world, CYLINDER, 0.05, 0.35, 0.0, 0.0,
-        -1.0, 1.5, 0.0, 0.0, 1.0, 0.0, 0);                 // kp 0: velocity only
+        -1.0, 1.5, 0.0, 0.0, 1.0, 0.0, 0);                 // ⟦kp 0：仅速度|kp 0: velocity only⟧
 if (abiLastErrorCode() != 0) {
     throw new IllegalStateException("servo: " + abiLastErrorCode());
 }
@@ -157,10 +157,10 @@ if (abiLastErrorCode() != 0) {
 servoBodySetTargetAngularVelocity(world, wheel, 0.0, 6.0, 0.0);
 
 for (int step = 1; step <= 240; step++) {
-    if (step % 60 == 0) {                                  // one waypoint per second
+    if (step % 60 == 0) {                                  // ⟦每秒一个航点|one waypoint per second⟧
         servoBodySetTargetPosition(world, gimbal, 1.0 + 0.25 * (step / 60), 1.5, 0.0);
-        // Waking is the host's job: a settled servo body sleeps, and a sleeping
-        // body is not integrated, so the new target would stay inert.
+        // ⟦唤醒是宿主的职责：稳定后的伺服刚体会睡眠，而睡眠的|Waking is the host's job: a settled servo body sleeps, and a sleeping⟧
+        // ⟦刚体不参与积分，所以新目标会保持无效。|body is not integrated, so the new target would stay inert.⟧
         rigidBodyWakeUp(world, servoBodyGetRigidBodyHandle(world, gimbal), 1);
     }
     worldStep(world, DT);
@@ -169,7 +169,7 @@ for (int step = 1; step <= 240; step++) {
 }
 
 try (Arena arena = Arena.ofConfined()) {
-    MemorySegment p = arena.allocate(24, 8);                // Vec3 = 3 x f64
+    MemorySegment p = arena.allocate(24, 8);                // ⟦Vec3 = 3 x f64|Vec3 = 3 x f64⟧
     if (servoBodyGetTranslation(world, gimbal, p.address())) {
         System.out.printf("gimbal %.3f %.3f %.3f%n",
                 p.get(ValueLayout.JAVA_DOUBLE, 0),
@@ -186,17 +186,17 @@ const SV_MAIN_FFM: &str = r##"import java.lang.foreign.*;
 import java.lang.invoke.MethodHandle;
 import java.nio.file.Path;
 
-// FFM carries no Java declaration: every entry below is a symbol looked up at
-// run time. mps-ffm is only the probe; the servo entries live in the world
-// cdylib, so both libraries are opened by path.
+// ⟦FFM 不带 Java 声明：下面每个入口都是在|FFM carries no Java declaration: every entry below is a symbol looked up at⟧
+// ⟦运行时查找的符号。mps-ffm 只是探测库；伺服入口位于世界|run time. mps-ffm is only the probe; the servo entries live in the world⟧
+// ⟦cdylib 中，所以两个库都按路径打开。|cdylib, so both libraries are opened by path.⟧
 MemoryLayout VEC3  = MemoryLayout.structLayout(C_DOUBLE, C_DOUBLE, C_DOUBLE);
 MemoryLayout SHAPE = MemoryLayout.structLayout(JAVA_INT, MemoryLayout.paddingLayout(4),
-        C_DOUBLE, C_DOUBLE, C_DOUBLE, C_DOUBLE);           // ShapeDesc: u32 + four f64
-MemoryLayout BOOL  = MemoryLayout.structLayout(JAVA_BYTE); // struct Bool
+        C_DOUBLE, C_DOUBLE, C_DOUBLE, C_DOUBLE);           // ⟦ShapeDesc：u32 + 四个 f64|ShapeDesc: u32 + four f64⟧
+MemoryLayout BOOL  = MemoryLayout.structLayout(JAVA_BYTE); // ⟦struct Bool|struct Bool⟧
 Linker linker = Linker.nativeLinker();
 
 try (Arena arena = Arena.ofConfined()) {
-    // Probe first: the probe cdylib answers whether it has an FFM surface.
+    // ⟦先探测：探测 cdylib 回答它是否有 FFM 接口。|Probe first: the probe cdylib answers whether it has an FFM surface.⟧
     SymbolLookup probe = SymbolLookup.libraryLookup(Path.of(probeLib), arena);
     MethodHandle supportsFfm = linker.downcallHandle(
             probe.find("abi_supports_ffm").orElseThrow(), FunctionDescriptor.of(BOOL));
@@ -231,17 +231,17 @@ try (Arena arena = Arena.ofConfined()) {
     MemorySegment world = (MemorySegment) worldCreate.invokeExact(vec(arena, 0.0, -9.81, 0.0));
 
     MemorySegment plate = arena.allocate(SHAPE);
-    plate.set(JAVA_INT, 0L, 1);                            // ShapeType_Cuboid
-    plate.set(C_DOUBLE, 8L, 0.25);                         // a, after the padded u32
-    plate.set(C_DOUBLE, 16L, 0.05);                        // b
-    plate.set(C_DOUBLE, 24L, 0.25);                        // c
+    plate.set(JAVA_INT, 0L, 1);                            // ⟦ShapeType_Cuboid|ShapeType_Cuboid⟧
+    plate.set(C_DOUBLE, 8L, 0.25);                         // ⟦a，位于填充后的 u32 之后|a, after the padded u32⟧
+    plate.set(C_DOUBLE, 16L, 0.05);                        // ⟦b|b⟧
+    plate.set(C_DOUBLE, 24L, 0.25);                        // ⟦c|c⟧
     int gimbal = (int) servoCreate.invokeExact(world, plate,
             vec(arena, 1.0, 1.5, 0.0), 60.0, 1.0, 0.0, (byte) 0);
 
     MemorySegment disc = arena.allocate(SHAPE);
-    disc.set(JAVA_INT, 0L, 5);                             // ShapeType_Cylinder
-    disc.set(C_DOUBLE, 8L, 0.05);                          // half height
-    disc.set(C_DOUBLE, 16L, 0.35);                         // radius
+    disc.set(JAVA_INT, 0L, 5);                             // ⟦ShapeType_Cylinder|ShapeType_Cylinder⟧
+    disc.set(C_DOUBLE, 8L, 0.05);                          // ⟦半高|half height⟧
+    disc.set(C_DOUBLE, 16L, 0.35);                         // ⟦半径|radius⟧
     int wheel = (int) servoCreate.invokeExact(world, disc,
             vec(arena, -1.0, 1.5, 0.0), 0.0, 1.0, 0.0, (byte) 0);
 
@@ -251,8 +251,8 @@ try (Arena arena = Arena.ofConfined()) {
         if (step % 60 == 0) {
             setPosition.invokeExact(arena, world, gimbal,
                     vec(arena, 1.0 + 0.25 * (step / 60), 1.5, 0.0));
-            // Waking is the host's job: a settled servo body sleeps, and sleep
-            // skips the integration, so the new target would stay inert.
+            // ⟦唤醒是宿主的职责：稳定后的伺服刚体会睡眠，而睡眠|Waking is the host's job: a settled servo body sleeps, and sleep⟧
+            // ⟦会跳过积分，所以新目标会保持无效。|skips the integration, so the new target would stay inert.⟧
             long body = (long) bodyHandle.invokeExact(world, gimbal);
             wake.invokeExact(arena, world, body, strong);
         }
@@ -270,8 +270,8 @@ static MemorySegment vec(Arena arena, double x, double y, double z) {
     return v;
 }"##;
 
-const SV_MAIN_RUST: &str = r##"// servo.rs -- the same plate and wheel as a Rust host: rigid_body.h is the only
-// contract, so the structs and every entry are declared here.
+const SV_MAIN_RUST: &str = r##"// ⟦servo.rs —— 以 Rust 宿主实现同样的平板和轮：rigid_body.h 是唯一的|servo.rs -- the same plate and wheel as a Rust host: rigid_body.h is the only⟧
+// ⟦契约，所以结构体和每个入口都在这里声明。|contract, so the structs and every entry are declared here.⟧
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -292,7 +292,7 @@ struct Vec3 {
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 struct ShapeDesc {
-    shape_type: u32, // 4 bytes of padding before the first double
+    shape_type: u32, // ⟦第一个 double 之前有 4 字节填充|4 bytes of padding before the first double⟧
     a: f64,
     b: f64,
     c: f64,
@@ -352,8 +352,8 @@ fn main() {
         });
         assert!(!world.is_null(), "world_create refused");
 
-        // Gimbal: a flat plate held by a position target. kp 60, kd 1, no
-        // integral term, axes 0 = every axis.
+        // ⟦云台：被位置目标固定的平板。kp 60、kd 1、无|Gimbal: a flat plate held by a position target. kp 60, kd 1, no⟧
+        // ⟦积分项，axes 0 = 每个轴。|integral term, axes 0 = every axis.⟧
         let gimbal = servo_body_create(
             world,
             ShapeDesc {
@@ -374,9 +374,9 @@ fn main() {
             0,
         );
 
-        // Wheel: a cylinder of half height 0.05 m and radius 0.35 m. kp 0 leaves
-        // both position terms out (linear and angular share the gain), so only the
-        // velocity target drives it.
+        // ⟦轮：半高 0.05 m、半径 0.35 m 的圆柱。kp 0 会|Wheel: a cylinder of half height 0.05 m and radius 0.35 m. kp 0 leaves⟧
+        // ⟦去掉两个位置项（线性与角共享增益），所以只有|both position terms out (linear and angular share the gain), so only the⟧
+        // ⟦速度目标驱动它。|velocity target drives it.⟧
         let wheel = servo_body_create(
             world,
             ShapeDesc {
@@ -402,7 +402,7 @@ fn main() {
             last_error_code()
         );
 
-        // World space, about the cylinder's own axis (y).
+        // ⟦世界空间，绕圆柱自身的轴（y）。|World space, about the cylinder's own axis (y).⟧
         servo_body_set_target_angular_velocity(
             world,
             wheel,
@@ -414,7 +414,7 @@ fn main() {
         );
 
         for step in 1..=240 {
-            // One waypoint per second, 0.25 m further along +x.
+            // ⟦每秒一个航点，沿 +x 再前进 0.25 m。|One waypoint per second, 0.25 m further along +x.⟧
             if step % 60 == 0 {
                 let x = 1.0 + 0.25 * (step / 60) as f64;
                 servo_body_set_target_position(
@@ -422,8 +422,8 @@ fn main() {
                     gimbal,
                     Vec3 { x, y: 1.5, z: 0.0 },
                 );
-                // The setter does not wake the body; a servo that has been on
-                // target long enough is asleep, and sleep skips integration.
+                // ⟦设置器不会唤醒刚体；一个在目标上停留足够久的伺服|The setter does not wake the body; a servo that has been on⟧
+                // ⟦会进入睡眠，而睡眠会跳过积分。|target long enough is asleep, and sleep skips integration.⟧
                 rigid_body_wake_up(
                     world,
                     servo_body_get_rigid_body_handle(world, gimbal),
@@ -481,7 +481,7 @@ pub fn ServoTutorial() -> Element {
                 p { class: "p-lead", { t!("sv-s1-p1") } }
                 p { class: "p-muted", { t!("sv-s1-cap") } }
                 div { class: "code-block",
-                    pre { code { { SV_API_C } } }
+                    pre { code { { crate::code_loc::loc(SV_API_C) } } }
                 }
                 p { class: "p-muted", { t!("sv-s1-p2") } }
                 div { class: "table-wrap",
@@ -567,7 +567,7 @@ pub fn ServoTutorial() -> Element {
                 p { class: "p-lead", { t!("sv-s2-p1") } }
                 p { class: "p-muted", { t!("sv-s2-cap") } }
                 div { class: "code-block",
-                    pre { code { { SV_STEP_C } } }
+                    pre { code { { crate::code_loc::loc(SV_STEP_C) } } }
                 }
                 p { class: "p-muted", { t!("sv-s2-p2") } }
                 p { class: "p-muted", { t!("sv-s2-p3") } }
@@ -581,7 +581,7 @@ pub fn ServoTutorial() -> Element {
                 p { class: "p-lead", { t!("sv-s3-p1") } }
                 p { class: "p-muted", { t!("sv-s3-cap") } }
                 div { class: "code-block",
-                    pre { code { { SV_GAIN_C } } }
+                    pre { code { { crate::code_loc::loc(SV_GAIN_C) } } }
                 }
                 p { class: "p-muted", { t!("sv-s3-p2") } }
                 p { class: "p-muted", { t!("sv-s3-p3") } }
@@ -636,10 +636,10 @@ pub fn ServoTutorial() -> Element {
                 h2 { class: "section-heading", { t!("sv-s5-title") } }
                 p { class: "p-lead", { t!("sv-s5-p1") } }
                 div { class: "code-lang-group",
-                    pre { "data-lang": "c", code { { SV_MAIN_C } } }
-                    pre { "data-lang": "jni", code { { SV_MAIN_JNI } } }
-                    pre { "data-lang": "ffm", code { { SV_MAIN_FFM } } }
-                    pre { "data-lang": "rust", code { { SV_MAIN_RUST } } }
+                    pre { "data-lang": "c", code { { crate::code_loc::loc(SV_MAIN_C) } } }
+                    pre { "data-lang": "jni", code { { crate::code_loc::loc(SV_MAIN_JNI) } } }
+                    pre { "data-lang": "ffm", code { { crate::code_loc::loc(SV_MAIN_FFM) } } }
+                    pre { "data-lang": "rust", code { { crate::code_loc::loc(SV_MAIN_RUST) } } }
                 }
                 p { class: "p-muted", { t!("sv-s5-p2") } }
                 p { class: "p-muted", { t!("sv-s5-p3") } }
