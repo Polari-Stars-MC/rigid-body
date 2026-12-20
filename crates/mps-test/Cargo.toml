@@ -125,3 +125,30 @@ gpu = ["core", "dep:mps-gpu-abi", "dep:mps-emu64"]
 name = "handle_release"
 path = "tests/handle_release.rs"
 required-features = ["cosmos"]
+
+# Each experiment example needs the optional crate behind the feature it
+# exercises, so a per-feature test build (for example `--features web`) skips
+# the examples whose dependency is not compiled instead of failing on it.
+[[example]]
+name = "balloon_collision_dump"
+required-features = ["core"]
+
+[[example]]
+name = "balloon_sweep"
+required-features = ["core"]
+
+[[example]]
+name = "solid_ball_dump"
+required-features = ["core"]
+
+[[example]]
+name = "solid_split_dump"
+required-features = ["core"]
+
+[[example]]
+name = "black_hole_merger_dump"
+required-features = ["cosmos"]
+
+[[example]]
+name = "neutron_star_binary_dump"
+required-features = ["cosmos"]

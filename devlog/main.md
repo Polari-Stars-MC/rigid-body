@@ -274,3 +274,4 @@ log: 2026-12-20 14:26:41 - [Localize code comments with the site language](logs/
 log: 2026-12-20 15:41:50 - [Repair the site language switch and the code language switch](logs/2026-12-20_15-41-50.md).
 log: 2026-12-20 18:45:33 - [Port the fast-interaction branch's API into main](logs/2026-12-20_18-45-33.md).
 log: 2026-12-20 22:59:41 - [Port the soft-body experiment examples from fast-interaction](logs/2026-12-20_22-59-41.md).
+log: 2026-12-21 01:18:09 - [Add the black hole merger and binary neutron star experiment examples](logs/2026-12-21_01-18-09.md).
