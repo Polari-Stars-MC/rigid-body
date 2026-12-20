@@ -51,6 +51,12 @@ ljni = { workspace = true, optional = true }
 rapier3d = { workspace = true, optional = true }
 smallvec = { workspace = true }
 hashbrown = { workspace = true }
+# Exact-arithmetic scalars are used by the mirror modules themselves (the GPU
+# emu64 mirror and the cosmos domain tests), not only inside `#[cfg(test)]`
+# blocks, so they must be real dependencies of the library target.
+num-bigint = "0.4"
+num-traits = "0.2"
+num-rational = { version = "0.4", features = ["num-bigint"] }
 
 # Reference implementations for the precision-ladder comparison
 # (`src/rapier/precision_ladder.rs`). Exact-arithmetic scalars are allowed in
@@ -58,9 +64,6 @@ hashbrown = { workspace = true }
 # mps-core / mps-cosmos cdylibs. Selection rationale: docs/adr/0042, 0043, 0044.
 [dev-dependencies]
 hyperreal = "0.13.0"
-num-bigint = "0.4"
-num-traits = "0.2"
-num-rational = { version = "0.4", features = ["num-bigint"] }
 robust = "1.2"
 
 # One feature per test folder, so a per-crate CI job compiles only the crates it

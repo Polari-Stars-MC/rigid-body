@@ -52,12 +52,12 @@ The numbers come from `cargo run -p xtask -- dump-metrics` (output: `crates/mps-
 | Metric | Value |
 | --- | --- |
 | Workspace crates | 18 |
-| Tests (`mps-test`, mirroring every crate) | 2848 |
+| Tests (`mps-test`, mirroring every crate) | 2860 |
 | `mps-formula` submodules (disciplines + scientists) / public functions | 147 / 979 |
-| `mps-core` C exports (`pub extern "C"`) | 1142 |
+| `mps-core` C exports (`pub extern "C"`) | 1153 |
 | `mps-cosmos` C exports (`cosmos_*`) | 156 |
 | `mps-formula` C exports | 163 |
-| JNI entries (`MPSNative` methods) | 940 |
+| JNI entries (`MPSNative` methods) | 955 |
 | Built-in celestial bodies / moons | 10 / 30 |
 | Selectable gravity models / orbit integrators | 4 / 6 |
 <!-- metrics:end -->

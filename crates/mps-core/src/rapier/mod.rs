@@ -13,6 +13,8 @@ pub mod cloth;
 pub use mps_formula::celestial_data;
 pub use mps_formula::chaos;
 pub mod collider;
+pub mod contact_impulse;
+pub use contact_impulse::ContactPairImpulseReport;
 pub mod collision_mode;
 pub mod compat;
 pub use mps_formula::continuum;

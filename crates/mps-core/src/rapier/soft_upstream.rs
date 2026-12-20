@@ -38,7 +38,8 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::rapier::soft_data::{
-    SoftBody as ForkSoftBody, SoftBodyId, SoftBodySet as ForkSoftBodySet, TearCriterion,
+    DistanceConstraint, SoftBody as ForkSoftBody, SoftBodyId, SoftBodySet as ForkSoftBodySet,
+    SoftParticle, TearCriterion,
 };
 use rapier3d::math::Real;
 use rapier3d::prelude::SpringCoefficients;
@@ -217,6 +218,69 @@ fn build(
     set.insert(builder, bodies, colliders)
 }
 
+/// Convert an official tear piece into authorized mps soft-body data.
+///
+/// The official solver owns the authoritative particle/cell/boundary state after
+/// a tear; this clones the material template and rebuilds the piece topology.
+pub fn fork_from_upstream(
+    sim: &rapier3d::prelude::SoftBody,
+    template: &ForkSoftBody,
+) -> ForkSoftBody {
+    let mut body = template.clone();
+    body.particles.clear();
+    body.rest_positions.clear();
+    body.springs.clear();
+    body.distance_constraints.clear();
+    body.tetrahedra.clear();
+    body.tetra_rest_volumes.clear();
+    body.tetra_rest_shapes.clear();
+    body.triangles.clear();
+    // Bound skin vertices index the template's original particles; the fragment
+    // has its own particle numbering, so the skin binding no longer applies.
+    body.skin = None;
+    body.skin_targets.clear();
+    body.tear = None;
+    body.cross_collision = None;
+    body.self_collision = None;
+
+    let n = sim.num_particles();
+    let mass = if n > 0 {
+        (sim.mass() / n as Real).max(1.0e-6)
+    } else {
+        1.0e-3
+    };
+    for i in 0..n {
+        let mut p = SoftParticle::new(sim.particle_position(i));
+        p.vel = sim.particle_velocity(i);
+        p.inv_mass = 1.0 / mass;
+        // The fragment's current pose is the pose the next rebuild starts from, so
+        // the rest-pose record stays parallel to the particle array.
+        body.rest_positions.push(p.pos);
+        body.particles.push(p);
+    }
+    for e in sim.edges() {
+        body.distance_constraints.push(DistanceConstraint {
+            a: e.vertices[0] as usize,
+            b: e.vertices[1] as usize,
+            rest: e.rest_length,
+            compliance: 1.0e-6,
+            compression: 1.0e-6,
+            activation: 0.0,
+            fibre: None,
+        });
+    }
+    for c in sim.cells() {
+        body.tetrahedra.push(c.vertices);
+        body.tetra_rest_volumes.push(c.rest_volume);
+    }
+    body.triangles = sim.boundary().to_vec();
+    body.solver = template.solver;
+    // The fragment is a new topology: give it a fresh revision so the mirror
+    // tracking in `prepare` never mistakes it for the template's body.
+    body.mark_topology_changed();
+    body
+}
+
 /// Translate the extension terms of the authority data into rapier's `fork_extras` settings.
 fn sync_extras(sim: &mut rapier3d::prelude::SoftBody, body: &ForkSoftBody) {
     sim.set_wind_field(body.wind.map(|w| Wind {
@@ -281,8 +345,8 @@ pub(crate) fn prepare(
             }
         }
     }
-    // Reclaim orphan official bodies created by tears (split pieces): we do not
-    // mirror multi-body splits into authorized data, so drop them from the
+    // Official tears create new soft-body pieces. Mirror each orphan into the
+    // authorized fork set when a template body exists; otherwise drop it from the
     // official set to avoid memory/behavior drift.
     let slot_handles: HashSet<SoftBodyHandle> = slots.values().map(|s| s.handle).collect();
     let orphans: Vec<SoftBodyHandle> = set
@@ -290,7 +354,21 @@ pub(crate) fn prepare(
         .map(|(h, _)| h)
         .filter(|h| !slot_handles.contains(h))
         .collect();
+    let template = fork.iter().next().map(|(_, b)| b.clone());
     for h in orphans {
+        if let (Some(sim), Some(template)) = (set.get(h), template.as_ref()) {
+            let body = fork_from_upstream(sim, template);
+            let revision = body.topology_revision;
+            let new_id = fork.insert(body);
+            slots.insert(
+                new_id.0,
+                UpstreamSlot {
+                    handle: h,
+                    revision,
+                },
+            );
+            continue;
+        }
         if set.contains(h) {
             set.remove(
                 h,

@@ -153,6 +153,7 @@ pub mod rapier {
     pub mod collision_mode;
     pub mod compat;
     pub mod conservation_laws;
+    pub mod contact_impulse;
     pub mod controller;
     pub mod crbtree;
     pub mod cross_validate;

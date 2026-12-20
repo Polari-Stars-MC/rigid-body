@@ -1,6 +1,6 @@
 //! Localize the comments inside a code block.
 //!
-//! A tutorial comment is written as `⟦中文|English⟧` inside the code string.
+//! A tutorial comment is written as a bracketed token (Chinese half, `|`, English half) inside the code string.
 //! `loc` picks one side for the language the page is rendered in, so the code
 //! frame shows Chinese comments on the Chinese site and English comments on
 //! the English one. A block with no token is returned unchanged.

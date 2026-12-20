@@ -1,4 +1,4 @@
-//! `rapier` / `state` / `events`: 20 JNI entries.
+//! `rapier` / `state` / `events`: 21 JNI entries.
 //!
 //! Purpose: the setters and getters of an entity or world property (mass, transform, mode, flags).
 //! Domain: the MPS module the entries drive.
@@ -30,6 +30,8 @@ jni!(long worldGetCollisionEvent(long world, int index, long out_event) {
 jni!(int worldGetCollisionEvents(long world, long out_events, int capacity) {
     ev::world_get_collision_events(wcp(world), pm::<CER>(out_events), checked_u32_from_jint(capacity)) as jint
 });
+
+jni!(int worldCollisionEventCapacity(long world) { let _ = world; ev::world_collision_event_capacity() as jint });
 
 jni!(long worldGetContactForceEvent(long world, int index, long out_event) {
     let event = ev::world_get_contact_force_event(wcp(world), u32_from_jint(index));

@@ -1059,6 +1059,142 @@
 #define MAX_VOXEL_CELLS ((16 * MC_MAX_WORLD_HEIGHT) * 16)
 
 /**
+ * Bytes per rigid-body record in each bridge region.
+ */
+#define MPS_DOUBLE_BUFFER_BODY_RECORD_BYTES 192
+
+/**
+ * Bytes per collider record in each bridge region.
+ */
+#define MPS_DOUBLE_BUFFER_COLLIDER_RECORD_BYTES 176
+
+/**
+ * Bytes per joint record in each bridge region.
+ */
+#define MPS_DOUBLE_BUFFER_JOINT_RECORD_BYTES 160
+
+/**
+ * Bytes of hot rigid-body data per body.
+ */
+#define MPS_DOUBLE_BUFFER_BODY_HOT_BYTES 112
+
+/**
+ * Bytes of cold rigid-body data per body.
+ */
+#define MPS_DOUBLE_BUFFER_BODY_COLD_BYTES 80
+
+/**
+ * Bytes of hot collider data per collider.
+ */
+#define MPS_DOUBLE_BUFFER_COLLIDER_HOT_BYTES 64
+
+/**
+ * Bytes of cold collider data per collider.
+ */
+#define MPS_DOUBLE_BUFFER_COLLIDER_COLD_BYTES 112
+
+/**
+ * Bytes of cold joint data per joint.
+ */
+#define MPS_DOUBLE_BUFFER_JOINT_COLD_BYTES 160
+
+/**
+ * Minimum rigid-body record capacity.
+ */
+#define MPS_DOUBLE_BUFFER_MIN_BODIES 8
+
+/**
+ * Minimum collider record capacity.
+ */
+#define MPS_DOUBLE_BUFFER_MIN_COLLIDERS 8
+
+/**
+ * Minimum joint record capacity.
+ */
+#define MPS_DOUBLE_BUFFER_MIN_JOINTS 4
+
+/**
+ * Bytes of the read-region header. All section offsets are relative to the
+ * read-region base and include this header.
+ */
+#define MPS_DOUBLE_BUFFER_HEADER_BYTES 128
+
+#define MPS_DOUBLE_BUFFER_MAGIC 1297109842
+
+#define MPS_DOUBLE_BUFFER_VERSION 1
+
+#define MPS_DOUBLE_BUFFER_HEADER_MAGIC_OFFSET 0
+
+#define MPS_DOUBLE_BUFFER_HEADER_VERSION_OFFSET 4
+
+#define MPS_DOUBLE_BUFFER_HEADER_BYTES_OFFSET 8
+
+#define MPS_DOUBLE_BUFFER_HEADER_TOTAL_SIZE_OFFSET 16
+
+#define MPS_DOUBLE_BUFFER_HEADER_DATA_SIZE_OFFSET 24
+
+#define MPS_DOUBLE_BUFFER_HEADER_RING_SIZE_OFFSET 32
+
+#define MPS_DOUBLE_BUFFER_HEADER_BODY_CAPACITY_OFFSET 40
+
+#define MPS_DOUBLE_BUFFER_HEADER_BODY_COUNT_OFFSET 12
+
+#define MPS_DOUBLE_BUFFER_HEADER_COLLIDER_COUNT_OFFSET 52
+
+#define MPS_DOUBLE_BUFFER_HEADER_JOINT_COUNT_OFFSET 124
+
+#define MPS_DOUBLE_BUFFER_HEADER_COLLIDER_CAPACITY_OFFSET 44
+
+#define MPS_DOUBLE_BUFFER_HEADER_JOINT_CAPACITY_OFFSET 48
+
+#define MPS_DOUBLE_BUFFER_HEADER_BODY_HOT_OFFSET 56
+
+#define MPS_DOUBLE_BUFFER_HEADER_COLLIDER_HOT_OFFSET 64
+
+#define MPS_DOUBLE_BUFFER_HEADER_BODY_COLD_OFFSET 72
+
+#define MPS_DOUBLE_BUFFER_HEADER_COLLIDER_COLD_OFFSET 80
+
+#define MPS_DOUBLE_BUFFER_HEADER_JOINT_COLD_OFFSET 88
+
+#define MPS_DOUBLE_BUFFER_HEADER_RING_OFFSET 96
+
+#define MPS_DOUBLE_BUFFER_HEADER_BODY_HOT_BYTES_OFFSET 104
+
+#define MPS_DOUBLE_BUFFER_HEADER_COLLIDER_HOT_BYTES_OFFSET 108
+
+#define MPS_DOUBLE_BUFFER_HEADER_BODY_COLD_BYTES_OFFSET 112
+
+#define MPS_DOUBLE_BUFFER_HEADER_COLLIDER_COLD_BYTES_OFFSET 116
+
+#define MPS_DOUBLE_BUFFER_HEADER_JOINT_COLD_BYTES_OFFSET 120
+
+/**
+ * Command-ring slot size in the write region.
+ */
+#define MPS_COMMAND_SLOT_BYTES 64
+
+/**
+ * Maximum number of command slots in the write region.
+ */
+#define MPS_COMMAND_CAPACITY 4096
+
+/**
+ * Total command-ring bytes the write region must provide.
+ */
+#define MPS_COMMAND_RING_BYTES (MPS_COMMAND_SLOT_BYTES * MPS_COMMAND_CAPACITY)
+
+/**
+ * Bytes of the command write-out region: one `u64` result per command slot.
+ */
+#define MPS_COMMAND_WRITE_OUT_SLOT_BYTES 8
+
+/**
+ * Total bytes of the command write-out region.
+ */
+#define MPS_COMMAND_WRITE_OUT_BYTES (MPS_COMMAND_WRITE_OUT_SLOT_BYTES * MPS_COMMAND_CAPACITY)
+
+/**
  * Copper's temperature coefficient of resistance, per kelvin.
  */
 #define RareEarthMotor_COPPER_TEMP_COEFF 3.93e-3
@@ -1793,6 +1929,30 @@ typedef struct AabbDesc {
   struct Vec3 mins;
   struct Vec3 maxs;
 } AabbDesc;
+
+/**
+ * Solver impulses applied to `collider` by contacts with `ground` during the
+ * most recently completed `world_step` (not a force and not an interval sum).
+ * The tangent is in the **world** coordinate system; project to the contact
+ * plane using `normal_world` before taking root-local X/Z components.
+ */
+typedef struct ContactPairImpulseReport {
+  double normal_impulse;
+  struct Vec3 tangent_impulse_world;
+  /**
+   * Normal of the *accumulated* normal impulse applied to `collider`.
+   * Zero when no positive normal impulse was applied.
+   */
+  struct Vec3 normal_world;
+  /**
+   * Number of solver contacts with nonzero normal or tangent impulse.
+   */
+  uint32_t contact_count;
+  /**
+   * The world_step counter at which this report was sampled.
+   */
+  uint64_t step_index;
+} ContactPairImpulseReport;
 
 typedef struct EffectiveCharacterMovement {
   struct Vec3 translation;
@@ -5182,6 +5342,24 @@ struct Bool collider_set_u32x2_param(struct WorldHandle *world,
                                      uint32_t param,
                                      uint32_t a,
                                      uint32_t b);
+
+/**
+ * Query a pair of live packed collider handles after a completed solver step.
+ *
+ * This is intentionally pair-filtered: the caller identifies one foot and
+ * one external ground collider; no other static surfaces or self-contacts are
+ * mixed in. Zero contacts yield a valid, all-zero report. `step_index==0`
+ * means no physics step has yet completed and is rejected.
+ *
+ * # Safety
+ * `world` must be a live `world_create` pointer, `out_report` must be an
+ * aligned writable `ContactPairImpulseReport`. No concurrent `world_step`,
+ * body mutation or contact-query operation on the same world is allowed.
+ */
+struct Bool world_get_contact_pair_impulses(const struct WorldHandle *world,
+                                            ColliderHandleRaw collider,
+                                            ColliderHandleRaw ground,
+                                            struct ContactPairImpulseReport *out_report);
 
 /**
  * Creates a world with a default collider policy (0=None, 1=Simple, 2=Compound, 3=Adaptive).
@@ -16664,6 +16842,90 @@ struct Bool world_set_clear_user_torque_after_step(struct WorldHandle *world, st
  * `world` must be a live pointer returned by `world_create`, or null.
  */
 struct Bool world_get_clear_user_torque_after_step(const struct WorldHandle *world);
+
+/**
+ * Allocate the world's two native bridge regions (`read` and `write`).
+ *
+ * The regions are zeroed, 64-byte aligned and owned by the world. Native data
+ * is written into `read`; `write` is reserved for the Java command queue.
+ *
+ * # Safety
+ *
+ * `world` must be a valid pointer returned by `world_create`.
+ */
+struct Bool world_double_buffer_create(struct WorldHandle *world, uint64_t ring_bytes);
+
+/**
+ * Refresh the read region with one frame of world data and return its base
+ * address, or 0 on failure. The returned pointer starts with the 128-byte
+ * read header; all section offsets in the header are relative to it.
+ *
+ * # Safety
+ *
+ * `world` must be a valid pointer returned by `world_create`.
+ */
+uint64_t world_double_buffer_refresh_read(struct WorldHandle *world);
+
+/**
+ * Address of the writable command region.
+ *
+ * # Safety
+ *
+ * `world` must be a valid pointer returned by `world_create` (or null).
+ */
+uint64_t world_double_buffer_write_address(const struct WorldHandle *world);
+
+/**
+ * Address of the command write-out region: one `u64` result per slot.
+ *
+ * # Safety
+ *
+ * `world` must be a valid pointer returned by `world_create` (or null).
+ */
+uint64_t world_double_buffer_write_out_address(const struct WorldHandle *world);
+
+/**
+ * Bytes per command write-out slot.
+ */
+uint32_t world_command_write_out_slot_size(void);
+
+/**
+ * Bytes of the command write-out region.
+ */
+uint32_t world_command_write_out_bytes(void);
+
+/**
+ * Bytes per command slot.
+ */
+uint32_t world_command_slot_size(void);
+
+/**
+ * Maximum number of command slots in the write ring.
+ */
+uint32_t world_command_capacity(void);
+
+/**
+ * Bytes required by the command ring in the write region.
+ */
+uint32_t world_command_ring_bytes(void);
+
+/**
+ * Read `[tail, head)` command slots serially.
+ *
+ * The Java producer owns `head`/`tail`. This function only reads and parses
+ * slots; it returns the number read. The write region must be at least
+ * [`MPS_COMMAND_RING_BYTES`] bytes, which means `world_double_buffer_create`
+ * must receive a large enough `ring_bytes`.
+ *
+ * The world gate is held only while the region addresses are fetched:
+ * `apply_command` dispatches to the public entries, which take the gate
+ * themselves.
+ *
+ * # Safety
+ *
+ * `world` must be a valid pointer returned by `world_create`.
+ */
+uint32_t world_read_commands(struct WorldHandle *world, uint32_t count);
 
 /**
  * Create a shared-memory physics arena.

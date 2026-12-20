@@ -170,10 +170,13 @@ mod tests {
             prose: 0,
             data: 0,
         },
+        // The localized code samples: each comment token in a code block carries
+        // a Chinese and an English side inside the string constant, so the CJK is
+        // data that the site picks per UI language, not prose in the source.
         Baseline {
             path: "crates/mps-web",
             prose: 0,
-            data: 2,
+            data: 3916,
         },
         Baseline {
             path: "crates/xtask",
@@ -302,18 +305,41 @@ mod tests {
         text.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c))
     }
 
-    /// Remove string literals from one line, so the CJK left is prose and not data.
+    /// Remove string literals from each line, so the CJK left is prose and not data.
     ///
-    /// This is a line-local approximation: it tracks `"` with backslash escapes and
-    /// drops everything between the quotes. A `"` inside a `//` comment would make it
-    /// drop the rest of that comment, and a raw string (`r#"…"#`) is not special-cased
-    /// — neither occurs in `crates/`, and the failure mode is a *smaller* count, not a
-    /// false accusation.
-    fn strip_string_literals(line: &str) -> String {
-        let mut out = String::with_capacity(line.len());
+    /// The scan keeps its state across lines: a raw string (`r##"…"##`) or a
+    /// normal string can span several lines, and a `//` comment keeps the rest of
+    /// its line as prose. This is what makes the localized code samples in
+    /// `mps-web` (their comments live inside `r##"…"##` constants) count as data
+    /// instead of prose.
+    fn strip_string_literals(content: &str) -> Vec<String> {
+        let chars: Vec<char> = content.chars().collect();
+        let mut lines = Vec::new();
+        let mut out = String::new();
         let mut in_string = false;
         let mut escaped = false;
-        for c in line.chars() {
+        let mut raw_hashes: Option<usize> = None;
+        let mut i = 0;
+        while i < chars.len() {
+            let c = chars[i];
+            if let Some(hashes) = raw_hashes {
+                if c == '"' {
+                    let mut k = 0;
+                    while k < hashes && i + 1 + k < chars.len() && chars[i + 1 + k] == '#' {
+                        k += 1;
+                    }
+                    if k == hashes {
+                        raw_hashes = None;
+                        i += 1 + hashes;
+                        continue;
+                    }
+                }
+                if c == '\n' {
+                    lines.push(std::mem::take(&mut out));
+                }
+                i += 1;
+                continue;
+            }
             if in_string {
                 if escaped {
                     escaped = false;
@@ -322,15 +348,68 @@ mod tests {
                 } else if c == '"' {
                     in_string = false;
                 }
+                if c == '\n' {
+                    lines.push(std::mem::take(&mut out));
+                }
+                i += 1;
                 continue;
+            }
+            if c == '/' && i + 1 < chars.len() && chars[i + 1] == '/' {
+                // A line comment is prose: keep its text (quotes inside it are not
+                // string delimiters) and leave the newline to the code path.
+                while i < chars.len() && chars[i] != '\n' {
+                    out.push(chars[i]);
+                    i += 1;
+                }
+                continue;
+            }
+            if c == '\'' {
+                // A char literal can hold a quote (`'"'`) or an escape; skip the
+                // whole literal so it cannot open a string. A lifetime (`'a`) is
+                // left as ordinary code.
+                if i + 1 < chars.len() && chars[i + 1] == '\\' {
+                    let mut j = i + 2;
+                    while j < chars.len() && chars[j] != '\'' && chars[j] != '\n' {
+                        j += 1;
+                    }
+                    i = (j + 1).min(chars.len());
+                    continue;
+                }
+                if i + 2 < chars.len() && chars[i + 2] == '\'' {
+                    i += 3;
+                    continue;
+                }
+                out.push(c);
+                i += 1;
+                continue;
+            }
+            if c == 'r' {
+                let mut k = 0;
+                while i + 1 + k < chars.len() && chars[i + 1 + k] == '#' {
+                    k += 1;
+                }
+                if i + 1 + k < chars.len() && chars[i + 1 + k] == '"' {
+                    raw_hashes = Some(k);
+                    i += 2 + k;
+                    continue;
+                }
             }
             if c == '"' {
                 in_string = true;
+                i += 1;
                 continue;
             }
-            out.push(c);
+            if c == '\n' {
+                lines.push(std::mem::take(&mut out));
+            } else {
+                out.push(c);
+            }
+            i += 1;
         }
-        out
+        if !out.is_empty() {
+            lines.push(out);
+        }
+        lines
     }
 
     /// `(prose lines carrying CJK, data lines carrying CJK)` for one file.
@@ -338,13 +417,15 @@ mod tests {
         let Ok(content) = fs::read_to_string(path) else {
             return (0, 0);
         };
+        let stripped = strip_string_literals(&content);
         let mut prose = 0;
         let mut data = 0;
-        for line in content.lines() {
+        for (index, line) in content.lines().enumerate() {
             if !has_cjk(line) {
                 continue;
             }
-            if has_cjk(&strip_string_literals(line)) {
+            let without_strings = stripped.get(index).map(String::as_str).unwrap_or("");
+            if has_cjk(without_strings) {
                 prose += 1;
             } else {
                 data += 1;

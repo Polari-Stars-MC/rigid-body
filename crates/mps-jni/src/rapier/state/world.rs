@@ -1,4 +1,4 @@
-//! `rapier` / `state` / `world`: 31 JNI entries.
+//! `rapier` / `state` / `world`: 41 JNI entries.
 //!
 //! Purpose: the setters and getters of an entity or world property (mass, transform, mode, flags).
 //! Domain: the MPS module the entries drive.
@@ -78,6 +78,26 @@ jni!(boolean worldSetRelativeForceLocalPoint(long world, long handle, double lx,
 jni!(long worldGetSharedArenaAddress(long world) { wo::world_get_shared_arena_address(wcp(world)) as jlong });
 
 jni!(long worldGetSharedArenaSize(long world) { wo::world_get_shared_arena_size(wcp(world)) as jlong });
+
+jni!(int worldCommandCapacity() { wo::world_command_capacity() as jint });
+
+jni!(int worldCommandRingBytes() { wo::world_command_ring_bytes() as jint });
+
+jni!(int worldCommandSlotSize() { wo::world_command_slot_size() as jint });
+
+jni!(int worldCommandWriteOutBytes() { wo::world_command_write_out_bytes() as jint });
+
+jni!(int worldCommandWriteOutSlotSize() { wo::world_command_write_out_slot_size() as jint });
+
+jni!(boolean worldDoubleBufferCreate(long world, long bytes) { wo::world_double_buffer_create(wm(world), bytes as u64).0 as jbyte });
+
+jni!(long worldDoubleBufferWriteAddress(long world) { wo::world_double_buffer_write_address(wcp(world)) as jlong });
+
+jni!(long worldDoubleBufferWriteOutAddress(long world) { wo::world_double_buffer_write_out_address(wcp(world)) as jlong });
+
+jni!(int worldReadCommands(long world, int count) { wo::world_read_commands(wm(world), checked_u32_from_jint(count)) as jint });
+
+jni!(long worldReadData(long world) { wo::world_double_buffer_refresh_read(wm(world)) as jlong });
 
 // Reserve the pose mirror and switch lock-free pose reads on. `capacity` caps
 // how many bodies one publish carries; a scene that outgrows it is counted - not

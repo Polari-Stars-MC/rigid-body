@@ -56,8 +56,14 @@ const NAV: &[(&str, &[(&str, &str)])] = &[
             ("sec-tutorial-arena", "nav-tutorial-arena"),
             ("sec-tutorial-formula", "nav-tutorial-formula"),
             ("sec-tutorial-pipeline", "nav-tutorial-pipeline"),
-            ("sec-tutorial-query-character", "nav-tutorial-query-character"),
-            ("sec-tutorial-vehicle-trigger", "nav-tutorial-vehicle-trigger"),
+            (
+                "sec-tutorial-query-character",
+                "nav-tutorial-query-character",
+            ),
+            (
+                "sec-tutorial-vehicle-trigger",
+                "nav-tutorial-vehicle-trigger",
+            ),
             ("sec-tutorial-fracture-voxel", "nav-tutorial-fracture-voxel"),
             ("sec-tutorial-event-replay", "nav-tutorial-event-replay"),
             ("sec-tutorial-joints", "nav-tutorial-joints"),
@@ -102,7 +108,10 @@ const NAV: &[(&str, &[(&str, &str)])] = &[
             ("sec-tutorial-spin", "nav-tutorial-spin"),
             ("sec-tutorial-jupiter", "nav-tutorial-jupiter"),
             ("sec-tutorial-star-blackhole", "nav-tutorial-star-blackhole"),
-            ("sec-tutorial-black-hole-merger", "nav-tutorial-black-hole-merger"),
+            (
+                "sec-tutorial-black-hole-merger",
+                "nav-tutorial-black-hole-merger",
+            ),
             ("sec-tutorial-exoplanet", "nav-tutorial-exoplanet"),
             ("sec-tutorial-roche", "nav-tutorial-roche"),
             ("sec-tutorial-lambert", "nav-tutorial-lambert"),

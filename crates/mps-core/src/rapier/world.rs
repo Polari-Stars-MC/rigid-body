@@ -19,10 +19,11 @@ use crate::rapier::error::{
 };
 use crate::rapier::ffi::types::{destroy_world, world_mut, world_ref};
 use crate::rapier::ffi::{
-    Bool, ColliderHandleRaw, ForceAtPointRequest, MAX_OUTPUT_CAPACITY, Quat, RigidBodyHandleRaw,
-    Vec3, WorldHandle, force_law_type_from_u32, isometry_from_parts, live_body_mut,
-    pack_rigid_body_handle, quat_finite, unpack_collider_handle, unpack_rigid_body_handle,
-    vec3_finite, vec3_to_rapier,
+    Bool, ColliderHandleRaw, ColliderMemHandle, ForceAtPointRequest, InteractionGroupsDesc,
+    JointBuilderHandle, MAX_OUTPUT_CAPACITY, Quat, RigidBodyHandleRaw, RigidBodyMemHandle, Vec3,
+    WorldHandle, force_law_type_from_u32, isometry_from_parts, live_body_mut, pack_collider_handle,
+    pack_impulse_joint_handle, pack_rigid_body_handle, quat_finite, unpack_collider_handle,
+    unpack_rigid_body_handle, vec3_finite, vec3_to_rapier,
 };
 use crate::rapier::forces::{BodyForceLog, ForceFacade, ForceRegistry};
 use crate::rapier::registry::IdRegistry;
@@ -377,6 +378,597 @@ impl Default for FrameWorkBuffers {
     }
 }
 
+/// Bytes per rigid-body record in each bridge region.
+pub const MPS_DOUBLE_BUFFER_BODY_RECORD_BYTES: u32 = 192;
+/// Bytes per collider record in each bridge region.
+pub const MPS_DOUBLE_BUFFER_COLLIDER_RECORD_BYTES: u32 = 176;
+/// Bytes per joint record in each bridge region.
+pub const MPS_DOUBLE_BUFFER_JOINT_RECORD_BYTES: u32 = 160;
+/// Bytes of hot rigid-body data per body.
+pub const MPS_DOUBLE_BUFFER_BODY_HOT_BYTES: u32 = 112;
+/// Bytes of cold rigid-body data per body.
+pub const MPS_DOUBLE_BUFFER_BODY_COLD_BYTES: u32 = 80;
+/// Bytes of hot collider data per collider.
+pub const MPS_DOUBLE_BUFFER_COLLIDER_HOT_BYTES: u32 = 64;
+/// Bytes of cold collider data per collider.
+pub const MPS_DOUBLE_BUFFER_COLLIDER_COLD_BYTES: u32 = 112;
+/// Bytes of cold joint data per joint.
+pub const MPS_DOUBLE_BUFFER_JOINT_COLD_BYTES: u32 = 160;
+/// Minimum rigid-body record capacity.
+pub const MPS_DOUBLE_BUFFER_MIN_BODIES: u32 = 8;
+/// Minimum collider record capacity.
+pub const MPS_DOUBLE_BUFFER_MIN_COLLIDERS: u32 = 8;
+/// Minimum joint record capacity.
+pub const MPS_DOUBLE_BUFFER_MIN_JOINTS: u32 = 4;
+/// Bytes of the read-region header. All section offsets are relative to the
+/// read-region base and include this header.
+pub const MPS_DOUBLE_BUFFER_HEADER_BYTES: u32 = 128;
+pub const MPS_DOUBLE_BUFFER_MAGIC: u32 = 0x4d505352;
+pub const MPS_DOUBLE_BUFFER_VERSION: u32 = 1;
+pub const MPS_DOUBLE_BUFFER_HEADER_MAGIC_OFFSET: u64 = 0;
+pub const MPS_DOUBLE_BUFFER_HEADER_VERSION_OFFSET: u64 = 4;
+pub const MPS_DOUBLE_BUFFER_HEADER_BYTES_OFFSET: u64 = 8;
+pub const MPS_DOUBLE_BUFFER_HEADER_TOTAL_SIZE_OFFSET: u64 = 16;
+pub const MPS_DOUBLE_BUFFER_HEADER_DATA_SIZE_OFFSET: u64 = 24;
+pub const MPS_DOUBLE_BUFFER_HEADER_RING_SIZE_OFFSET: u64 = 32;
+pub const MPS_DOUBLE_BUFFER_HEADER_BODY_CAPACITY_OFFSET: u64 = 40;
+pub const MPS_DOUBLE_BUFFER_HEADER_BODY_COUNT_OFFSET: u64 = 12;
+pub const MPS_DOUBLE_BUFFER_HEADER_COLLIDER_COUNT_OFFSET: u64 = 52;
+pub const MPS_DOUBLE_BUFFER_HEADER_JOINT_COUNT_OFFSET: u64 = 124;
+pub const MPS_DOUBLE_BUFFER_HEADER_COLLIDER_CAPACITY_OFFSET: u64 = 44;
+pub const MPS_DOUBLE_BUFFER_HEADER_JOINT_CAPACITY_OFFSET: u64 = 48;
+pub const MPS_DOUBLE_BUFFER_HEADER_BODY_HOT_OFFSET: u64 = 56;
+pub const MPS_DOUBLE_BUFFER_HEADER_COLLIDER_HOT_OFFSET: u64 = 64;
+pub const MPS_DOUBLE_BUFFER_HEADER_BODY_COLD_OFFSET: u64 = 72;
+pub const MPS_DOUBLE_BUFFER_HEADER_COLLIDER_COLD_OFFSET: u64 = 80;
+pub const MPS_DOUBLE_BUFFER_HEADER_JOINT_COLD_OFFSET: u64 = 88;
+pub const MPS_DOUBLE_BUFFER_HEADER_RING_OFFSET: u64 = 96;
+pub const MPS_DOUBLE_BUFFER_HEADER_BODY_HOT_BYTES_OFFSET: u64 = 104;
+pub const MPS_DOUBLE_BUFFER_HEADER_COLLIDER_HOT_BYTES_OFFSET: u64 = 108;
+pub const MPS_DOUBLE_BUFFER_HEADER_BODY_COLD_BYTES_OFFSET: u64 = 112;
+pub const MPS_DOUBLE_BUFFER_HEADER_COLLIDER_COLD_BYTES_OFFSET: u64 = 116;
+pub const MPS_DOUBLE_BUFFER_HEADER_JOINT_COLD_BYTES_OFFSET: u64 = 120;
+
+const DOUBLE_BUFFER_BODY_RECORD: usize = MPS_DOUBLE_BUFFER_BODY_RECORD_BYTES as usize;
+const DOUBLE_BUFFER_COLLIDER_RECORD: usize = MPS_DOUBLE_BUFFER_COLLIDER_RECORD_BYTES as usize;
+const DOUBLE_BUFFER_JOINT_RECORD: usize = MPS_DOUBLE_BUFFER_JOINT_RECORD_BYTES as usize;
+const DOUBLE_BUFFER_BODY_HOT: usize = MPS_DOUBLE_BUFFER_BODY_HOT_BYTES as usize;
+const DOUBLE_BUFFER_BODY_COLD: usize = MPS_DOUBLE_BUFFER_BODY_COLD_BYTES as usize;
+const DOUBLE_BUFFER_COLLIDER_HOT: usize = MPS_DOUBLE_BUFFER_COLLIDER_HOT_BYTES as usize;
+const DOUBLE_BUFFER_COLLIDER_COLD: usize = MPS_DOUBLE_BUFFER_COLLIDER_COLD_BYTES as usize;
+const DOUBLE_BUFFER_JOINT_COLD: usize = MPS_DOUBLE_BUFFER_JOINT_COLD_BYTES as usize;
+const DOUBLE_BUFFER_MIN_BODIES: usize = MPS_DOUBLE_BUFFER_MIN_BODIES as usize;
+const DOUBLE_BUFFER_MIN_COLLIDERS: usize = MPS_DOUBLE_BUFFER_MIN_COLLIDERS as usize;
+const DOUBLE_BUFFER_MIN_JOINTS: usize = MPS_DOUBLE_BUFFER_MIN_JOINTS as usize;
+const DOUBLE_BUFFER_HEADER: usize = MPS_DOUBLE_BUFFER_HEADER_BYTES as usize;
+/// Command-ring slot size in the write region.
+pub const MPS_COMMAND_SLOT_BYTES: u32 = 64;
+/// Maximum number of command slots in the write region.
+pub const MPS_COMMAND_CAPACITY: u32 = 4096;
+/// Total command-ring bytes the write region must provide.
+pub const MPS_COMMAND_RING_BYTES: u32 = MPS_COMMAND_SLOT_BYTES * MPS_COMMAND_CAPACITY;
+/// Bytes of the command write-out region: one `u64` result per command slot.
+pub const MPS_COMMAND_WRITE_OUT_SLOT_BYTES: u32 = 8;
+/// Total bytes of the command write-out region.
+pub const MPS_COMMAND_WRITE_OUT_BYTES: u32 =
+    MPS_COMMAND_WRITE_OUT_SLOT_BYTES * MPS_COMMAND_CAPACITY;
+const COMMAND_RING_BYTES: usize = MPS_COMMAND_RING_BYTES as usize;
+const COMMAND_SLOT_BYTES: usize = MPS_COMMAND_SLOT_BYTES as usize;
+const COMMAND_CAPACITY: usize = MPS_COMMAND_CAPACITY as usize;
+const COMMAND_WRITE_OUT_SLOT_BYTES: usize = MPS_COMMAND_WRITE_OUT_SLOT_BYTES as usize;
+const COMMAND_WRITE_OUT_BYTES: usize = MPS_COMMAND_WRITE_OUT_BYTES as usize;
+
+const DOUBLE_BUFFER_MAX_BYTES: usize = 256 * 1024 * 1024;
+
+#[inline]
+unsafe fn db_write_u8(base: *mut u8, offset: usize, value: u8) {
+    unsafe { base.add(offset).write_unaligned(value) };
+}
+
+#[inline]
+unsafe fn db_write_u32(base: *mut u8, offset: usize, value: u32) {
+    unsafe { base.add(offset).cast::<u32>().write_unaligned(value) };
+}
+
+#[inline]
+unsafe fn db_write_u64(base: *mut u8, offset: usize, value: u64) {
+    unsafe { base.add(offset).cast::<u64>().write_unaligned(value) };
+}
+
+#[inline]
+unsafe fn db_write_f64(base: *mut u8, offset: usize, value: f64) {
+    unsafe { base.add(offset).cast::<f64>().write_unaligned(value) };
+}
+
+#[inline]
+unsafe fn db_write_u128(base: *mut u8, offset: usize, value: u128) {
+    unsafe { base.add(offset).cast::<u128>().write_unaligned(value) };
+}
+
+/// Write one cold record, deriving its leading `updated` byte by comparing the
+/// freshly built record against the bytes currently in the read region (the
+/// leading byte itself is excluded), then copy it into place.
+#[inline]
+unsafe fn db_finish_cold_stack(out: *mut u8, offset: usize, cold: &mut [u8]) {
+    let len = cold.len();
+    let previous = unsafe { std::slice::from_raw_parts(out.add(offset), len) };
+    let changed = previous[1..] != cold[1..];
+    cold[0] = u8::from(changed);
+    unsafe { std::ptr::copy_nonoverlapping(cold.as_ptr(), out.add(offset), len) };
+}
+
+/// Two fixed-size native regions owned by a world: the physics thread writes
+/// into `read`; `write` is reserved for the Java command queue.
+///
+/// Each region is laid out as:
+///
+/// ```text
+/// body hot records      body_capacity     * 112 B
+/// collider hot records  collider_capacity *  64 B
+/// body cold records     body_capacity     *  80 B
+/// collider cold records collider_capacity * 112 B
+/// joint cold records    joint_capacity    * 160 B
+/// ring buffer           ring_size bytes
+/// ```
+pub(crate) struct WorldDoubleBuffer {
+    read: *mut u8,
+    write: *mut u8,
+    write_out: *mut u8,
+    body_capacity: usize,
+    collider_capacity: usize,
+    joint_capacity: usize,
+    data_size: usize,
+    ring_size: usize,
+    read_size: usize,
+    write_size: usize,
+    write_out_size: usize,
+}
+
+impl WorldDoubleBuffer {
+    const ALIGN: usize = 64;
+
+    fn data_size_for(body: usize, collider: usize, joint: usize) -> usize {
+        body * DOUBLE_BUFFER_BODY_RECORD
+            + collider * DOUBLE_BUFFER_COLLIDER_RECORD
+            + joint * DOUBLE_BUFFER_JOINT_RECORD
+    }
+
+    fn new(
+        ring_size: usize,
+        body_capacity: usize,
+        collider_capacity: usize,
+        joint_capacity: usize,
+    ) -> Option<Self> {
+        let data_size = Self::data_size_for(body_capacity, collider_capacity, joint_capacity);
+        let read_size = data_size
+            .checked_add(ring_size)?
+            .checked_add(DOUBLE_BUFFER_HEADER)?;
+        let write_size = COMMAND_RING_BYTES;
+        let write_out_size = COMMAND_WRITE_OUT_BYTES;
+        if read_size == 0
+            || read_size > DOUBLE_BUFFER_MAX_BYTES
+            || write_size > DOUBLE_BUFFER_MAX_BYTES
+        {
+            return None;
+        }
+        let read_layout = std::alloc::Layout::from_size_align(read_size, Self::ALIGN).ok()?;
+        let write_layout = std::alloc::Layout::from_size_align(write_size, Self::ALIGN).ok()?;
+        let write_out_layout =
+            std::alloc::Layout::from_size_align(write_out_size, Self::ALIGN).ok()?;
+        // SAFETY: nonzero layouts; both allocations are freed in `Drop`.
+        let read = unsafe { std::alloc::alloc_zeroed(read_layout) };
+        let write = unsafe { std::alloc::alloc_zeroed(write_layout) };
+        let write_out = unsafe { std::alloc::alloc_zeroed(write_out_layout) };
+        if read.is_null() || write.is_null() || write_out.is_null() {
+            if !read.is_null() {
+                unsafe { std::alloc::dealloc(read, read_layout) };
+            }
+            if !write.is_null() {
+                unsafe { std::alloc::dealloc(write, write_layout) };
+            }
+            if !write_out.is_null() {
+                unsafe { std::alloc::dealloc(write_out, write_out_layout) };
+            }
+            return None;
+        }
+        // Unresolved write-out slots use the -1 handle sentinel.
+        unsafe { std::ptr::write_bytes(write_out, 0xFF, write_out_size) };
+        Some(Self {
+            read,
+            write,
+            write_out,
+            body_capacity,
+            collider_capacity,
+            joint_capacity,
+            data_size,
+            ring_size,
+            read_size,
+            write_size,
+            write_out_size,
+        })
+    }
+
+    fn target_capacity(count: usize, minimum: usize) -> usize {
+        count.max(minimum).next_power_of_two()
+    }
+
+    fn grow_capacity(count: usize, current: usize, minimum: usize) -> usize {
+        count
+            .max(minimum)
+            .next_power_of_two()
+            .max(current.saturating_mul(2))
+            .max(minimum)
+    }
+
+    /// Resize both regions when add/remove changes the required record counts.
+    /// Growing doubles (or jumps to the next power of two if one add needs
+    /// more); shrinking halves when the target is at most half the current size.
+    pub(crate) fn ensure_layout(&mut self, bodies: usize, colliders: usize, joints: usize) -> bool {
+        let mut new_bodies = self.body_capacity;
+        let mut new_colliders = self.collider_capacity;
+        let mut new_joints = self.joint_capacity;
+
+        let grow = bodies > new_bodies || colliders > new_colliders || joints > new_joints;
+        if grow {
+            if bodies > new_bodies {
+                new_bodies = Self::grow_capacity(bodies, new_bodies, DOUBLE_BUFFER_MIN_BODIES);
+            }
+            if colliders > new_colliders {
+                new_colliders =
+                    Self::grow_capacity(colliders, new_colliders, DOUBLE_BUFFER_MIN_COLLIDERS);
+            }
+            if joints > new_joints {
+                new_joints = Self::grow_capacity(joints, new_joints, DOUBLE_BUFFER_MIN_JOINTS);
+            }
+        } else {
+            // Shrink by half while count is at most 1/4 capacity.
+            while bodies <= new_bodies / 4 {
+                let half = (new_bodies / 2).max(DOUBLE_BUFFER_MIN_BODIES);
+                if half == new_bodies {
+                    break;
+                }
+                new_bodies = half;
+            }
+            while colliders <= new_colliders / 4 {
+                let half = (new_colliders / 2).max(DOUBLE_BUFFER_MIN_COLLIDERS);
+                if half == new_colliders {
+                    break;
+                }
+                new_colliders = half;
+            }
+            while joints <= new_joints / 4 {
+                let half = (new_joints / 2).max(DOUBLE_BUFFER_MIN_JOINTS);
+                if half == new_joints {
+                    break;
+                }
+                new_joints = half;
+            }
+        }
+
+        if new_bodies == self.body_capacity
+            && new_colliders == self.collider_capacity
+            && new_joints == self.joint_capacity
+        {
+            return false;
+        }
+
+        let new_data_size = Self::data_size_for(new_bodies, new_colliders, new_joints);
+        let Some(new_read_size) = new_data_size
+            .checked_add(self.ring_size)
+            .and_then(|n| n.checked_add(DOUBLE_BUFFER_HEADER))
+        else {
+            return false;
+        };
+        let Ok(new_layout) = std::alloc::Layout::from_size_align(new_read_size, Self::ALIGN) else {
+            return false;
+        };
+        // SAFETY: nonzero layout; only the read region is replaced.
+        let new_read = unsafe { std::alloc::alloc_zeroed(new_layout) };
+        if new_read.is_null() {
+            return false;
+        }
+        let Ok(old_layout) = std::alloc::Layout::from_size_align(self.read_size, Self::ALIGN)
+        else {
+            unsafe { std::alloc::dealloc(new_read, new_layout) };
+            return false;
+        };
+        unsafe { std::alloc::dealloc(self.read, old_layout) };
+        self.read = new_read;
+        self.body_capacity = new_bodies;
+        self.collider_capacity = new_colliders;
+        self.joint_capacity = new_joints;
+        self.data_size = new_data_size;
+        self.read_size = new_read_size;
+        true
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn size(&self) -> usize {
+        self.read_size
+    }
+
+    pub(crate) fn write_size(&self) -> usize {
+        self.write_size
+    }
+
+    pub(crate) fn write_out_address(&self) -> u64 {
+        self.write_out as u64
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn data_size(&self) -> usize {
+        self.data_size
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn ring_size(&self) -> usize {
+        self.ring_size
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn body_capacity(&self) -> usize {
+        self.body_capacity
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn collider_capacity(&self) -> usize {
+        self.collider_capacity
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn joint_capacity(&self) -> usize {
+        self.joint_capacity
+    }
+
+    pub(crate) fn body_hot_offset(&self) -> usize {
+        DOUBLE_BUFFER_HEADER
+    }
+
+    pub(crate) fn collider_hot_offset(&self) -> usize {
+        self.body_hot_offset() + self.body_capacity * DOUBLE_BUFFER_BODY_HOT
+    }
+
+    pub(crate) fn body_cold_offset(&self) -> usize {
+        self.collider_hot_offset() + self.collider_capacity * DOUBLE_BUFFER_COLLIDER_HOT
+    }
+
+    pub(crate) fn collider_cold_offset(&self) -> usize {
+        self.body_cold_offset() + self.body_capacity * DOUBLE_BUFFER_BODY_COLD
+    }
+
+    pub(crate) fn joint_cold_offset(&self) -> usize {
+        self.collider_cold_offset() + self.collider_capacity * DOUBLE_BUFFER_COLLIDER_COLD
+    }
+
+    pub(crate) fn ring_offset(&self) -> usize {
+        DOUBLE_BUFFER_HEADER + self.data_size
+    }
+
+    pub(crate) fn read_address(&self) -> u64 {
+        self.read as u64
+    }
+
+    pub(crate) fn write_address(&self) -> u64 {
+        self.write as u64
+    }
+
+    /// Write one frame into the read region in place.
+    ///
+    /// Section order follows Rapier's collection order:
+    ///
+    /// ```text
+    /// body hot | collider hot | body cold | collider cold | joint cold
+    /// ```
+    ///
+    /// Cold records are built on the stack first so the old read-region bytes
+    /// can still be compared to produce the leading updated flag.
+    pub(crate) fn write_read_frame(
+        &mut self,
+        bodies: &RigidBodySet,
+        colliders: &ColliderSet,
+        impulse_joints: &ImpulseJointSet,
+    ) {
+        let out = self.read;
+        let body_hot = self.body_hot_offset();
+        let collider_hot = self.collider_hot_offset();
+        let body_cold = self.body_cold_offset();
+        let collider_cold = self.collider_cold_offset();
+        let joint_cold = self.joint_cold_offset();
+
+        unsafe {
+            db_write_u32(out, 0, MPS_DOUBLE_BUFFER_MAGIC);
+            db_write_u32(out, 4, MPS_DOUBLE_BUFFER_VERSION);
+            db_write_u32(out, 8, MPS_DOUBLE_BUFFER_HEADER_BYTES);
+            db_write_u32(out, 12, bodies.len().min(self.body_capacity) as u32);
+            db_write_u64(out, 16, self.read_size as u64);
+            db_write_u64(out, 24, self.data_size as u64);
+            db_write_u64(out, 32, self.ring_size as u64);
+            db_write_u32(out, 40, self.body_capacity as u32);
+            db_write_u32(out, 44, self.collider_capacity as u32);
+            db_write_u32(out, 48, self.joint_capacity as u32);
+            db_write_u32(
+                out,
+                52,
+                colliders.iter().count().min(self.collider_capacity) as u32,
+            );
+            db_write_u64(out, 56, body_hot as u64);
+            db_write_u64(out, 64, collider_hot as u64);
+            db_write_u64(out, 72, body_cold as u64);
+            db_write_u64(out, 80, collider_cold as u64);
+            db_write_u64(out, 88, joint_cold as u64);
+            db_write_u64(out, 96, self.ring_offset() as u64);
+            db_write_u32(out, 104, MPS_DOUBLE_BUFFER_BODY_HOT_BYTES);
+            db_write_u32(out, 108, MPS_DOUBLE_BUFFER_COLLIDER_HOT_BYTES);
+            db_write_u32(out, 112, MPS_DOUBLE_BUFFER_BODY_COLD_BYTES);
+            db_write_u32(out, 116, MPS_DOUBLE_BUFFER_COLLIDER_COLD_BYTES);
+            db_write_u32(out, 120, MPS_DOUBLE_BUFFER_JOINT_COLD_BYTES);
+            db_write_u32(
+                out,
+                124,
+                impulse_joints.iter().count().min(self.joint_capacity) as u32,
+            );
+        }
+
+        for (i, (handle, body)) in bodies.iter().enumerate().take(self.body_capacity) {
+            let base = unsafe { out.add(body_hot + i * DOUBLE_BUFFER_BODY_HOT) };
+            let t = body.translation();
+            let r = body.rotation();
+            let lv = body.linvel();
+            let av = body.angvel();
+            unsafe {
+                db_write_f64(base, 0, t.x);
+                db_write_f64(base, 8, t.y);
+                db_write_f64(base, 16, t.z);
+                db_write_f64(base, 24, r.x);
+                db_write_f64(base, 32, r.y);
+                db_write_f64(base, 40, r.z);
+                db_write_f64(base, 48, r.w);
+                db_write_f64(base, 56, lv.x);
+                db_write_f64(base, 64, lv.y);
+                db_write_f64(base, 72, lv.z);
+                db_write_f64(base, 80, av.x);
+                db_write_f64(base, 88, av.y);
+                db_write_f64(base, 96, av.z);
+                db_write_u32(base, 104, body.body_type() as u32);
+                let flags = (body.is_sleeping() as u32)
+                    | ((body.is_enabled() as u32) << 1)
+                    | ((body.is_ccd_active() as u32) << 2)
+                    | ((body.is_moving() as u32) << 3);
+                db_write_u32(base, 108, flags);
+            }
+
+            let offset = body_cold + i * DOUBLE_BUFFER_BODY_COLD;
+            let mut cold = [0u8; DOUBLE_BUFFER_BODY_COLD];
+            let c = cold.as_mut_ptr();
+            let mass = body.mass();
+            unsafe {
+                db_write_u64(c, 8, pack_rigid_body_handle(handle));
+                db_write_f64(c, 16, mass);
+                db_write_f64(c, 24, if mass > 0.0 { 1.0 / mass } else { 0.0 });
+                db_write_f64(c, 32, body.linear_damping());
+                db_write_f64(c, 40, body.angular_damping());
+                db_write_f64(c, 48, body.gravity_scale());
+                db_write_u32(c, 56, body.locked_axes().bits() as u32);
+                db_write_u8(c, 60, body.is_ccd_enabled() as u8);
+                db_write_u8(c, 61, body.is_enabled() as u8);
+                db_write_u128(c, 64, body.user_data);
+                db_finish_cold_stack(out, offset, &mut cold);
+            }
+        }
+
+        for (i, (handle, collider)) in colliders.iter().enumerate().take(self.collider_capacity) {
+            let base = unsafe { out.add(collider_hot + i * DOUBLE_BUFFER_COLLIDER_HOT) };
+            let t = collider.translation();
+            let r = collider.rotation();
+            unsafe {
+                db_write_f64(base, 0, t.x);
+                db_write_f64(base, 8, t.y);
+                db_write_f64(base, 16, t.z);
+                db_write_f64(base, 24, r.x);
+                db_write_f64(base, 32, r.y);
+                db_write_f64(base, 40, r.z);
+                db_write_f64(base, 48, r.w);
+                db_write_u64(base, 56, pack_collider_handle(handle));
+            }
+
+            let offset = collider_cold + i * DOUBLE_BUFFER_COLLIDER_COLD;
+            let mut cold = [0u8; DOUBLE_BUFFER_COLLIDER_COLD];
+            let c = cold.as_mut_ptr();
+            let collision_groups = collider.collision_groups();
+            let solver_groups = collider.solver_groups();
+            unsafe {
+                db_write_u64(c, 8, collider.parent().map_or(0, pack_rigid_body_handle));
+                db_write_f64(c, 16, collider.friction());
+                db_write_f64(c, 24, collider.restitution());
+                db_write_f64(c, 32, collider.density());
+                db_write_f64(c, 40, collider.mass());
+                db_write_u64(
+                    c,
+                    48,
+                    ((collision_groups.memberships.bits() as u64) << 32)
+                        | collision_groups.filter.bits() as u64,
+                );
+                db_write_u64(
+                    c,
+                    56,
+                    ((solver_groups.memberships.bits() as u64) << 32)
+                        | solver_groups.filter.bits() as u64,
+                );
+                let flags = (collider.is_sensor() as u32) | ((collider.is_enabled() as u32) << 1);
+                db_write_u32(c, 64, flags);
+                db_write_u32(c, 68, collider.active_events().bits());
+                db_write_u32(c, 72, collider.active_hooks().bits());
+                db_write_u32(c, 76, collider.active_collision_types().bits() as u32);
+                db_write_f64(c, 80, collider.contact_skin());
+                db_write_f64(c, 88, collider.contact_force_event_threshold());
+                db_write_u128(c, 96, collider.user_data);
+                db_finish_cold_stack(out, offset, &mut cold);
+            }
+        }
+
+        for (i, (handle, joint)) in impulse_joints.iter().enumerate().take(self.joint_capacity) {
+            let offset = joint_cold + i * DOUBLE_BUFFER_JOINT_COLD;
+            let anchor1 = joint.data.local_anchor1();
+            let anchor2 = joint.data.local_anchor2();
+            let axis1 = joint.data.local_axis1();
+            let axis2 = joint.data.local_axis2();
+            let mut cold = [0u8; DOUBLE_BUFFER_JOINT_COLD];
+            let c = cold.as_mut_ptr();
+            unsafe {
+                db_write_u64(c, 8, pack_impulse_joint_handle(handle));
+                db_write_u64(c, 16, pack_rigid_body_handle(joint.body1()));
+                db_write_u64(c, 24, pack_rigid_body_handle(joint.body2()));
+                db_write_f64(c, 32, anchor1.x);
+                db_write_f64(c, 40, anchor1.y);
+                db_write_f64(c, 48, anchor1.z);
+                db_write_f64(c, 56, anchor2.x);
+                db_write_f64(c, 64, anchor2.y);
+                db_write_f64(c, 72, anchor2.z);
+                db_write_f64(c, 80, axis1.x);
+                db_write_f64(c, 88, axis1.y);
+                db_write_f64(c, 96, axis1.z);
+                db_write_f64(c, 104, axis2.x);
+                db_write_f64(c, 112, axis2.y);
+                db_write_f64(c, 120, axis2.z);
+                db_write_u32(c, 128, joint.data.locked_axes.bits() as u32);
+                let flags = (joint.data.is_enabled() as u32)
+                    | ((joint.data.contacts_enabled() as u32) << 1);
+                db_write_u32(c, 132, flags);
+                db_finish_cold_stack(out, offset, &mut cold);
+            }
+        }
+    }
+}
+
+// SAFETY: the regions are plain owned allocations; callers only receive their
+// addresses and must obey the single-writer/single-reader contract.
+unsafe impl Send for WorldDoubleBuffer {}
+unsafe impl Sync for WorldDoubleBuffer {}
+
+impl Drop for WorldDoubleBuffer {
+    fn drop(&mut self) {
+        let Ok(read_layout) = std::alloc::Layout::from_size_align(self.read_size, Self::ALIGN)
+        else {
+            return;
+        };
+        let Ok(write_layout) = std::alloc::Layout::from_size_align(self.write_size, Self::ALIGN)
+        else {
+            return;
+        };
+        let Ok(write_out_layout) =
+            std::alloc::Layout::from_size_align(self.write_out_size, Self::ALIGN)
+        else {
+            return;
+        };
+        // SAFETY: all three pointers came from `alloc_zeroed` with these layouts.
+        unsafe {
+            std::alloc::dealloc(self.read, read_layout);
+            std::alloc::dealloc(self.write, write_layout);
+            std::alloc::dealloc(self.write_out, write_out_layout);
+        }
+    }
+}
+
 pub struct PhysicsWorld {
     body_spatial_index: parking_lot::Mutex<Option<RegionIndexState>>,
     pub(crate) regions: Vec<WorldRegion>,
@@ -575,6 +1167,9 @@ pub struct PhysicsWorld {
     /// once the step has integrated it into angular velocity. See
     /// [`world_set_clear_user_torque_after_step`].
     pub(crate) clear_user_torque_after_step: bool,
+    /// Optional two-region bridge: native data is written into `read`;
+    /// `write` is reserved for the Java command queue.
+    pub(crate) double_buffer: Option<WorldDoubleBuffer>,
     /// Natural-disaster sources (typhoon / tornado / hailstorm) driving the
     /// `disaster_*` FFI. Keyed by a stable id assigned at creation.
     pub(crate) disasters: IdRegistry<crate::rapier::disasters::Disaster>,
@@ -635,6 +1230,32 @@ pub struct PhysicsWorld {
 }
 
 impl PhysicsWorld {
+    /// Resize the two bridge regions to the current body/collider/joint counts.
+    /// Returns `true` when the regions were reallocated.
+    pub(crate) fn ensure_double_buffer_layout(&mut self) -> bool {
+        if self.double_buffer.is_none() {
+            return false;
+        }
+        let bodies = self.bodies.len();
+        let colliders = self.colliders.len();
+        let joints = self.impulse_joints.len() + self.multibody_joints.iter().count();
+        self.double_buffer
+            .as_mut()
+            .is_some_and(|buffer| buffer.ensure_layout(bodies, colliders, joints))
+    }
+
+    /// Write the current world state into the read region.
+    pub(crate) fn refresh_double_buffer_read(&mut self) {
+        if self.double_buffer.is_none() {
+            return;
+        }
+        self.ensure_double_buffer_layout();
+        let Some(buffer) = self.double_buffer.as_mut() else {
+            return;
+        };
+        buffer.write_read_frame(&self.bodies, &self.colliders, &self.impulse_joints);
+    }
+
     fn region_handles(&self, center: Vector, radius: f64, dt: f64) -> Vec<RigidBodyHandle> {
         let mut cache = self.body_spatial_index.lock();
         let state =
@@ -731,6 +1352,7 @@ impl PhysicsWorld {
             // user torque keeps acting until an explicit reset entry is called.
             clear_user_force_after_step: true,
             clear_user_torque_after_step: false,
+            double_buffer: None,
             disasters: IdRegistry::new(),
             volcanoes: IdRegistry::new(),
             volcano_bodies: std::collections::HashMap::new(),
@@ -2970,6 +3592,677 @@ pub extern "C" fn world_get_clear_user_torque_after_step(world: *const WorldHand
             return Bool::FALSE;
         };
         Bool::from(world.inner.clear_user_torque_after_step)
+    })
+}
+
+/// Allocate the world's two native bridge regions (`read` and `write`).
+///
+/// The regions are zeroed, 64-byte aligned and owned by the world. Native data
+/// is written into `read`; `write` is reserved for the Java command queue.
+///
+/// # Safety
+///
+/// `world` must be a valid pointer returned by `world_create`.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_double_buffer_create(world: *mut WorldHandle, ring_bytes: u64) -> Bool {
+    ffi_guard(Bool::FALSE, || {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
+            set_error(ERR_NULL_POINTER, "world is null");
+            return Bool::FALSE;
+        };
+        let Ok(ring_size) = usize::try_from(ring_bytes) else {
+            set_error(ERR_CAPACITY, "ring size does not fit usize");
+            return Bool::FALSE;
+        };
+        let body_capacity =
+            WorldDoubleBuffer::target_capacity(world.inner.bodies.len(), DOUBLE_BUFFER_MIN_BODIES);
+        let collider_capacity = WorldDoubleBuffer::target_capacity(
+            world.inner.colliders.len(),
+            DOUBLE_BUFFER_MIN_COLLIDERS,
+        );
+        let joint_capacity = WorldDoubleBuffer::target_capacity(
+            world.inner.impulse_joints.len() + world.inner.multibody_joints.iter().count(),
+            DOUBLE_BUFFER_MIN_JOINTS,
+        );
+        let Some(buffer) =
+            WorldDoubleBuffer::new(ring_size, body_capacity, collider_capacity, joint_capacity)
+        else {
+            set_error(ERR_CAPACITY, "invalid double buffer size");
+            return Bool::FALSE;
+        };
+        world.inner.double_buffer = Some(buffer);
+        clear_error();
+        Bool::TRUE
+    })
+}
+
+/// Refresh the read region with one frame of world data and return its base
+/// address, or 0 on failure. The returned pointer starts with the 128-byte
+/// read header; all section offsets in the header are relative to it.
+///
+/// # Safety
+///
+/// `world` must be a valid pointer returned by `world_create`.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_double_buffer_refresh_read(world: *mut WorldHandle) -> u64 {
+    ffi_guard(0, || {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
+            set_error(ERR_NULL_POINTER, "world is null");
+            return 0;
+        };
+        if world.inner.double_buffer.is_none() {
+            set_error(ERR_INVALID_ARGUMENT, "double buffer was not created");
+            return 0;
+        }
+        world.inner.refresh_double_buffer_read();
+        clear_error();
+        world
+            .inner
+            .double_buffer
+            .as_ref()
+            .map_or(0, WorldDoubleBuffer::read_address)
+    })
+}
+
+/// Address of the writable command region.
+///
+/// # Safety
+///
+/// `world` must be a valid pointer returned by `world_create` (or null).
+#[unsafe(no_mangle)]
+pub extern "C" fn world_double_buffer_write_address(world: *const WorldHandle) -> u64 {
+    ffi_guard(0, || {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
+            return 0;
+        };
+        world
+            .inner
+            .double_buffer
+            .as_ref()
+            .map_or(0, WorldDoubleBuffer::write_address)
+    })
+}
+
+/// Address of the command write-out region: one `u64` result per slot.
+///
+/// # Safety
+///
+/// `world` must be a valid pointer returned by `world_create` (or null).
+#[unsafe(no_mangle)]
+pub extern "C" fn world_double_buffer_write_out_address(world: *const WorldHandle) -> u64 {
+    ffi_guard(0, || {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
+            return 0;
+        };
+        world
+            .inner
+            .double_buffer
+            .as_ref()
+            .map_or(0, WorldDoubleBuffer::write_out_address)
+    })
+}
+
+/// Bytes per command write-out slot.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_command_write_out_slot_size() -> u32 {
+    ffi_guard(0, || MPS_COMMAND_WRITE_OUT_SLOT_BYTES)
+}
+
+/// Bytes of the command write-out region.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_command_write_out_bytes() -> u32 {
+    ffi_guard(0, || MPS_COMMAND_WRITE_OUT_BYTES)
+}
+
+/// Bytes per command slot.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_command_slot_size() -> u32 {
+    ffi_guard(0, || MPS_COMMAND_SLOT_BYTES)
+}
+
+/// Maximum number of command slots in the write ring.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_command_capacity() -> u32 {
+    ffi_guard(0, || MPS_COMMAND_CAPACITY)
+}
+
+/// Bytes required by the command ring in the write region.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_command_ring_bytes() -> u32 {
+    ffi_guard(0, || MPS_COMMAND_RING_BYTES)
+}
+
+const CMD_WORLD_ADD_RIGID_BODY: u32 = 0;
+const CMD_WORLD_ADD_COLLIDER_BODY: u32 = 1;
+const CMD_WORLD_ADD_COLLIDER_WITH_PARENT: u32 = 2;
+const CMD_WORLD_REMOVE_RIGID_BODY: u32 = 3;
+const CMD_WORLD_REMOVE_COLLIDER_BODY: u32 = 4;
+const CMD_WORLD_REMOVE_RIGID_BODY_AFTER_COPY: u32 = 5;
+const CMD_WORLD_REMOVE_COLLIDER_BODY_AFTER_COPY: u32 = 6;
+const CMD_WORLD_ADD_IMPULSE_JOINT: u32 = 7;
+const CMD_WORLD_REMOVE_IMPULSE_JOINT: u32 = 8;
+const CMD_WORLD_ADD_MULTIBODY_JOINT: u32 = 9;
+const CMD_WORLD_REMOVE_MULTIBODY_JOINT: u32 = 10;
+const CMD_WORLD_DESTROY: u32 = 11;
+const CMD_WORLD_CLEAR_EVENTS: u32 = 12;
+const CMD_MULTIBODY_JOINT_SET_MOTOR: u32 = 13;
+const CMD_BODY_SET_STATUS: u32 = 14;
+const CMD_BODY_SET_POSE: u32 = 15;
+const CMD_BODY_SET_NEXT_KINEMATIC_POSITION: u32 = 16;
+const CMD_BODY_SET_TRANSLATION: u32 = 17;
+const CMD_BODY_SET_ROTATION: u32 = 18;
+const CMD_BODY_SET_LINVEL: u32 = 19;
+const CMD_BODY_SET_ANGVEL: u32 = 20;
+const CMD_BODY_ADD_FORCE: u32 = 21;
+const CMD_BODY_ADD_FORCE_AT_POINT: u32 = 22;
+const CMD_BODY_RESET_FORCE: u32 = 23;
+const CMD_BODY_ADD_TORQUE: u32 = 24;
+const CMD_BODY_RESET_TORQUE: u32 = 25;
+const CMD_BODY_APPLY_IMPULSE: u32 = 26;
+const CMD_BODY_APPLY_TORQUE_IMPULSE: u32 = 27;
+const CMD_BODY_SET_ENABLE_CCD: u32 = 28;
+const CMD_BODY_SET_SLEEP: u32 = 29;
+const CMD_BODY_SET_WAKE_UP: u32 = 30;
+const CMD_COLLIDER_SET_TRANSLATION: u32 = 31;
+const CMD_COLLIDER_SET_ROTATION: u32 = 32;
+const CMD_COLLIDER_SET_POSE: u32 = 33;
+const CMD_COLLIDER_SET_SENSOR: u32 = 34;
+const CMD_COLLIDER_SET_FRICTION: u32 = 35;
+const CMD_COLLIDER_SET_FRICTION_COMBINE_RULE: u32 = 36;
+const CMD_COLLIDER_SET_RESTITUTION: u32 = 37;
+const CMD_COLLIDER_SET_RESTITUTION_COMBINE_RULE: u32 = 38;
+const CMD_COLLIDER_SET_COLLISION_GROUPS: u32 = 39;
+const CMD_COLLIDER_SET_SOLVER_GROUPS: u32 = 40;
+const CMD_COLLIDER_SET_ACTIVE_EVENTS: u32 = 41;
+const CMD_COLLIDER_SET_ACTIVE_HOOKS: u32 = 42;
+const CMD_COLLIDER_SET_CONTACT_FORCE_EVENT_THRESHOLD: u32 = 43;
+
+#[inline]
+#[allow(dead_code)]
+unsafe fn cmd_u8(base: *const u8, off: usize) -> u8 {
+    unsafe { base.add(off).read_unaligned() }
+}
+#[inline]
+unsafe fn cmd_u32(base: *const u8, off: usize) -> u32 {
+    unsafe { base.add(off).cast::<u32>().read_unaligned() }
+}
+#[inline]
+unsafe fn cmd_u64(base: *const u8, off: usize) -> u64 {
+    unsafe { base.add(off).cast::<u64>().read_unaligned() }
+}
+#[inline]
+unsafe fn cmd_f64(base: *const u8, off: usize) -> f64 {
+    unsafe { base.add(off).cast::<f64>().read_unaligned() }
+}
+#[inline]
+unsafe fn cmd_vec3(base: *const u8, off: usize) -> Vec3 {
+    Vec3 {
+        x: unsafe { cmd_f64(base, off) },
+        y: unsafe { cmd_f64(base, off + 8) },
+        z: unsafe { cmd_f64(base, off + 16) },
+    }
+}
+#[inline]
+unsafe fn cmd_quat(base: *const u8, off: usize) -> Quat {
+    Quat {
+        i: unsafe { cmd_f64(base, off) },
+        j: unsafe { cmd_f64(base, off + 8) },
+        k: unsafe { cmd_f64(base, off + 16) },
+        w: unsafe { cmd_f64(base, off + 24) },
+    }
+}
+#[inline]
+fn cmd_bool(value: bool) -> Bool {
+    if value { Bool::TRUE } else { Bool::FALSE }
+}
+
+/// Resolve a write-out slot reference written by Java for a same-batch add.
+#[inline]
+unsafe fn out_slot_handle(write_out: *mut u8, slot: u32) -> u64 {
+    if write_out.is_null() || slot as usize >= COMMAND_CAPACITY {
+        return 0;
+    }
+    unsafe {
+        write_out
+            .add(slot as usize * COMMAND_WRITE_OUT_SLOT_BYTES)
+            .cast::<u64>()
+            .read_unaligned()
+    }
+}
+
+/// Apply one serial command slot. `payload` points at slot + 4 (60 bytes).
+unsafe fn apply_command(
+    world: *mut WorldHandle,
+    kind: u32,
+    payload: *const u8,
+    write_out: *mut u8,
+) -> u64 {
+    // Structural adds return the packed handle of the new object in the
+    // write-out region; Java reads it after `world_read_commands`.
+    match kind {
+        CMD_WORLD_ADD_RIGID_BODY => unsafe {
+            let ptr = cmd_u64(payload, 0) as *mut RigidBodyMemHandle;
+            return crate::rapier::rigid_body::world_insert_rigid_body(world, ptr);
+        },
+        CMD_WORLD_ADD_COLLIDER_BODY => unsafe {
+            let ptr = cmd_u64(payload, 0) as *mut ColliderMemHandle;
+            return crate::rapier::collider::world_insert_collider(world, ptr);
+        },
+        CMD_WORLD_ADD_COLLIDER_WITH_PARENT => unsafe {
+            let ptr = cmd_u64(payload, 0) as *mut ColliderMemHandle;
+            let mut parent = cmd_u64(payload, 8);
+            if parent == u64::MAX {
+                parent = out_slot_handle(write_out, cmd_u32(payload, 16));
+            }
+            if parent == 0 {
+                return 0;
+            }
+            return crate::rapier::collider::world_insert_collider_with_parent(world, ptr, parent);
+        },
+        CMD_WORLD_ADD_IMPULSE_JOINT => unsafe {
+            let mut body1 = cmd_u64(payload, 8);
+            if body1 == u64::MAX {
+                body1 = out_slot_handle(write_out, cmd_u32(payload, 32));
+            }
+            let mut body2 = cmd_u64(payload, 16);
+            if body2 == u64::MAX {
+                body2 = out_slot_handle(write_out, cmd_u32(payload, 36));
+            }
+            if body1 == 0 || body2 == 0 {
+                return 0;
+            }
+            let ptr = cmd_u64(payload, 24) as *mut JointBuilderHandle;
+            return crate::rapier::joints::world_insert_impulse_joint(
+                world,
+                body1,
+                body2,
+                ptr,
+                Bool::TRUE,
+            );
+        },
+        CMD_WORLD_ADD_MULTIBODY_JOINT => unsafe {
+            let mut body1 = cmd_u64(payload, 8);
+            if body1 == u64::MAX {
+                body1 = out_slot_handle(write_out, cmd_u32(payload, 32));
+            }
+            let mut body2 = cmd_u64(payload, 16);
+            if body2 == u64::MAX {
+                body2 = out_slot_handle(write_out, cmd_u32(payload, 36));
+            }
+            if body1 == 0 || body2 == 0 {
+                return 0;
+            }
+            let ptr = cmd_u64(payload, 24) as *mut JointBuilderHandle;
+            return crate::rapier::joints::world_insert_multibody_joint(
+                world,
+                body1,
+                body2,
+                ptr,
+                Bool::TRUE,
+            );
+        },
+        _ => {}
+    }
+    let wake = cmd_bool(match kind {
+        CMD_BODY_SET_STATUS => (unsafe { cmd_u32(payload, 12) } != 0),
+        CMD_BODY_SET_POSE => (unsafe { cmd_u32(payload, 56) } & 1 != 0),
+        CMD_BODY_SET_TRANSLATION
+        | CMD_BODY_SET_LINVEL
+        | CMD_BODY_SET_ANGVEL
+        | CMD_BODY_ADD_FORCE
+        | CMD_BODY_ADD_TORQUE
+        | CMD_BODY_APPLY_IMPULSE
+        | CMD_BODY_APPLY_TORQUE_IMPULSE => (unsafe { cmd_u32(payload, 32) } != 0),
+        CMD_BODY_SET_ROTATION => (unsafe { cmd_u32(payload, 40) } != 0),
+        CMD_BODY_ADD_FORCE_AT_POINT => (unsafe { cmd_u32(payload, 56) } != 0),
+        CMD_BODY_RESET_FORCE | CMD_BODY_RESET_TORQUE => (unsafe { cmd_u32(payload, 8) } != 0),
+        _ => false,
+    });
+    let handle = unsafe { cmd_u64(payload, 0) };
+    let ok = match kind {
+        CMD_WORLD_REMOVE_RIGID_BODY | CMD_WORLD_REMOVE_RIGID_BODY_AFTER_COPY => unsafe {
+            crate::rapier::rigid_body::world_remove_rigid_body(
+                world,
+                handle,
+                cmd_bool(cmd_u32(payload, 8) != 0),
+            )
+            .0 != 0
+        },
+        CMD_WORLD_REMOVE_COLLIDER_BODY | CMD_WORLD_REMOVE_COLLIDER_BODY_AFTER_COPY => unsafe {
+            crate::rapier::collider::world_remove_collider(
+                world,
+                handle,
+                cmd_bool(cmd_u32(payload, 8) != 0),
+            )
+            .0 != 0
+        },
+        CMD_WORLD_REMOVE_IMPULSE_JOINT => unsafe {
+            crate::rapier::joints::world_remove_impulse_joint(
+                world,
+                handle,
+                cmd_bool(cmd_u32(payload, 8) != 0),
+            )
+            .0 != 0
+        },
+        CMD_WORLD_REMOVE_MULTIBODY_JOINT => unsafe {
+            crate::rapier::joints::world_remove_multibody_joint(
+                world,
+                handle,
+                cmd_bool(cmd_u32(payload, 8) != 0),
+            )
+            .0 != 0
+        },
+        CMD_WORLD_DESTROY => {
+            set_error(
+                ERR_UNSUPPORTED,
+                "world destroy cannot run inside the command ring",
+            );
+            false
+        }
+        CMD_WORLD_CLEAR_EVENTS => {
+            crate::rapier::events::world_clear_events(world);
+            true
+        }
+        CMD_MULTIBODY_JOINT_SET_MOTOR => unsafe {
+            crate::rapier::joints::world_multibody_joint_set_motor(
+                world,
+                handle,
+                cmd_u32(payload, 8),
+                cmd_f64(payload, 16),
+                cmd_f64(payload, 24),
+            )
+            .0 != 0
+        },
+        CMD_BODY_SET_STATUS => unsafe {
+            crate::rapier::rigid_body::rigid_body_set_status(
+                world,
+                handle,
+                cmd_u32(payload, 8),
+                wake,
+            )
+            .0 != 0
+        },
+        CMD_BODY_SET_POSE => unsafe {
+            let pos = cmd_vec3(payload, 8);
+            let x = cmd_f64(payload, 32);
+            let y = cmd_f64(payload, 40);
+            let z = cmd_f64(payload, 48);
+            let w2 = 1.0 - x * x - y * y - z * z;
+            let mut w = w2.max(0.0).sqrt();
+            if (cmd_u32(payload, 56) & 2) != 0 {
+                w = -w;
+            }
+            let q = Quat {
+                i: x,
+                j: y,
+                k: z,
+                w,
+            };
+            crate::rapier::rigid_body::rigid_body_set_pose(world, handle, pos, q, wake).0 != 0
+        },
+        CMD_BODY_SET_NEXT_KINEMATIC_POSITION => unsafe {
+            crate::rapier::rigid_body::rigid_body_set_next_kinematic_position(
+                world,
+                handle,
+                cmd_vec3(payload, 8),
+            )
+            .0 != 0
+        },
+        CMD_BODY_SET_TRANSLATION => unsafe {
+            crate::rapier::rigid_body::rigid_body_set_translation(
+                world,
+                handle,
+                cmd_vec3(payload, 8),
+                wake,
+            )
+            .0 != 0
+        },
+        CMD_BODY_SET_ROTATION => unsafe {
+            crate::rapier::rigid_body::rigid_body_set_rotation(
+                world,
+                handle,
+                cmd_quat(payload, 8),
+                wake,
+            )
+            .0 != 0
+        },
+        CMD_BODY_SET_LINVEL => unsafe {
+            crate::rapier::rigid_body::rigid_body_set_linvel(
+                world,
+                handle,
+                cmd_vec3(payload, 8),
+                wake,
+            )
+            .0 != 0
+        },
+        CMD_BODY_SET_ANGVEL => unsafe {
+            crate::rapier::rigid_body::rigid_body_set_angvel(
+                world,
+                handle,
+                cmd_vec3(payload, 8),
+                wake,
+            )
+            .0 != 0
+        },
+        CMD_BODY_ADD_FORCE => unsafe {
+            crate::rapier::rigid_body::rigid_body_add_force(
+                world,
+                handle,
+                cmd_vec3(payload, 8),
+                wake,
+            )
+            .0 != 0
+        },
+        CMD_BODY_ADD_FORCE_AT_POINT => unsafe {
+            crate::rapier::rigid_body::rigid_body_add_force_at_point(
+                world,
+                handle,
+                cmd_vec3(payload, 8),
+                cmd_vec3(payload, 32),
+                wake,
+            )
+            .0 != 0
+        },
+        CMD_BODY_RESET_FORCE => {
+            crate::rapier::rigid_body::rigid_body_reset_force(world, handle, wake).0 != 0
+        }
+        CMD_BODY_ADD_TORQUE => unsafe {
+            crate::rapier::rigid_body::rigid_body_add_torque(
+                world,
+                handle,
+                cmd_vec3(payload, 8),
+                wake,
+            )
+            .0 != 0
+        },
+        CMD_BODY_RESET_TORQUE => {
+            crate::rapier::rigid_body::rigid_body_reset_torque(world, handle, wake).0 != 0
+        }
+        CMD_BODY_APPLY_IMPULSE => unsafe {
+            crate::rapier::rigid_body::rigid_body_apply_impulse(
+                world,
+                handle,
+                cmd_vec3(payload, 8),
+                wake,
+            )
+            .0 != 0
+        },
+        CMD_BODY_APPLY_TORQUE_IMPULSE => unsafe {
+            crate::rapier::rigid_body::rigid_body_apply_torque_impulse(
+                world,
+                handle,
+                cmd_vec3(payload, 8),
+                wake,
+            )
+            .0 != 0
+        },
+        CMD_BODY_SET_ENABLE_CCD => unsafe {
+            crate::rapier::rigid_body::rigid_body_enable_ccd(
+                world,
+                handle,
+                cmd_bool(cmd_u32(payload, 8) != 0),
+            )
+            .0 != 0
+        },
+        CMD_BODY_SET_SLEEP => crate::rapier::rigid_body::rigid_body_sleep(world, handle).0 != 0,
+        CMD_BODY_SET_WAKE_UP => unsafe {
+            crate::rapier::rigid_body::rigid_body_wake_up(
+                world,
+                handle,
+                cmd_bool(cmd_u32(payload, 8) != 0),
+            )
+            .0 != 0
+        },
+        CMD_COLLIDER_SET_TRANSLATION => unsafe {
+            crate::rapier::collider::collider_set_translation(world, handle, cmd_vec3(payload, 8)).0
+                != 0
+        },
+        CMD_COLLIDER_SET_ROTATION => unsafe {
+            crate::rapier::collider::collider_set_rotation(world, handle, cmd_quat(payload, 8)).0
+                != 0
+        },
+        CMD_COLLIDER_SET_POSE => unsafe {
+            let pos = cmd_vec3(payload, 8);
+            let x = cmd_f64(payload, 32);
+            let y = cmd_f64(payload, 40);
+            let z = cmd_f64(payload, 48);
+            let w2 = 1.0 - x * x - y * y - z * z;
+            let mut w = w2.max(0.0).sqrt();
+            if (cmd_u32(payload, 56) & 2) != 0 {
+                w = -w;
+            }
+            crate::rapier::collider::collider_set_pose(
+                world,
+                handle,
+                pos,
+                Quat {
+                    i: x,
+                    j: y,
+                    k: z,
+                    w,
+                },
+            )
+            .0 != 0
+        },
+        CMD_COLLIDER_SET_SENSOR => unsafe {
+            crate::rapier::collider::collider_set_sensor(
+                world,
+                handle,
+                cmd_bool(cmd_u32(payload, 8) != 0),
+            )
+            .0 != 0
+        },
+        CMD_COLLIDER_SET_FRICTION => unsafe {
+            crate::rapier::collider::collider_set_friction(world, handle, cmd_f64(payload, 8)).0
+                != 0
+        },
+        CMD_COLLIDER_SET_FRICTION_COMBINE_RULE => unsafe {
+            crate::rapier::collider::collider_set_friction_combine_rule(
+                world,
+                handle,
+                cmd_u32(payload, 8),
+            )
+            .0 != 0
+        },
+        CMD_COLLIDER_SET_RESTITUTION => unsafe {
+            crate::rapier::collider::collider_set_restitution(world, handle, cmd_f64(payload, 8)).0
+                != 0
+        },
+        CMD_COLLIDER_SET_RESTITUTION_COMBINE_RULE => unsafe {
+            crate::rapier::collider::collider_set_restitution_combine_rule(
+                world,
+                handle,
+                cmd_u32(payload, 8),
+            )
+            .0 != 0
+        },
+        CMD_COLLIDER_SET_COLLISION_GROUPS => unsafe {
+            let groups = InteractionGroupsDesc {
+                memberships: cmd_u32(payload, 8),
+                filter: cmd_u32(payload, 12),
+            };
+            crate::rapier::collider::collider_set_collision_groups(world, handle, groups).0 != 0
+        },
+        CMD_COLLIDER_SET_SOLVER_GROUPS => unsafe {
+            let groups = InteractionGroupsDesc {
+                memberships: cmd_u32(payload, 8),
+                filter: cmd_u32(payload, 12),
+            };
+            crate::rapier::collider::collider_set_solver_groups(world, handle, groups).0 != 0
+        },
+        CMD_COLLIDER_SET_ACTIVE_EVENTS => unsafe {
+            crate::rapier::collider::collider_set_active_events(world, handle, cmd_u32(payload, 8))
+                .0
+                != 0
+        },
+        CMD_COLLIDER_SET_ACTIVE_HOOKS => unsafe {
+            crate::rapier::collider::collider_set_active_hooks(world, handle, cmd_u32(payload, 8)).0
+                != 0
+        },
+        CMD_COLLIDER_SET_CONTACT_FORCE_EVENT_THRESHOLD => unsafe {
+            crate::rapier::collider::collider_set_contact_force_event_threshold(
+                world,
+                handle,
+                cmd_f64(payload, 8),
+            )
+            .0 != 0
+        },
+        _ => {
+            set_error(ERR_UNSUPPORTED, "unsupported command type");
+            false
+        }
+    };
+    if ok { 1 } else { 0 }
+}
+
+/// Read `[tail, head)` command slots serially.
+///
+/// The Java producer owns `head`/`tail`. This function only reads and parses
+/// slots; it returns the number read. The write region must be at least
+/// [`MPS_COMMAND_RING_BYTES`] bytes, which means `world_double_buffer_create`
+/// must receive a large enough `ring_bytes`.
+///
+/// The world gate is held only while the region addresses are fetched:
+/// `apply_command` dispatches to the public entries, which take the gate
+/// themselves.
+///
+/// # Safety
+///
+/// `world` must be a valid pointer returned by `world_create`.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_read_commands(world: *mut WorldHandle, count: u32) -> u32 {
+    ffi_guard(0, || {
+        let (base, write_out) = {
+            let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
+                set_error(ERR_NULL_POINTER, "world is null");
+                return 0;
+            };
+            let Some(buffer) = world.inner.double_buffer.as_ref() else {
+                return 0;
+            };
+            if buffer.write_size() < COMMAND_RING_BYTES {
+                return 0;
+            }
+            (
+                buffer.write_address() as *const u8,
+                buffer.write_out_address() as *mut u8,
+            )
+        };
+        let count = count as usize;
+        for index in 0..count {
+            let slot = index * COMMAND_SLOT_BYTES;
+            let kind = unsafe { base.add(slot).cast::<u32>().read_unaligned() };
+            let result = unsafe { apply_command(world, kind, base.add(slot + 4), write_out) };
+            let result = if result == 0 { u64::MAX - 1 } else { result };
+            unsafe {
+                write_out
+                    .add(index * COMMAND_WRITE_OUT_SLOT_BYTES)
+                    .cast::<u64>()
+                    .write_unaligned(result);
+            }
+        }
+        clear_error();
+        count as u32
     })
 }
 

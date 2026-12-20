@@ -1,4 +1,4 @@
-//! `rapier` / `lifecycle` / `rigid_body`: 11 JNI entries.
+//! `rapier` / `lifecycle` / `rigid_body`: 12 JNI entries.
 //!
 //! Purpose: creating, rebuilding and destroying the entities, builders and bodies.
 //! Domain: the MPS module the entries drive.
@@ -9,6 +9,8 @@ use crate::prelude::*;
 jni!(long worldInsertRigidBody(long world, long memory_handle) { handle_or_fail(rb::world_insert_rigid_body(wm(world), m::<RB>(memory_handle)) as u64) });
 
 jni!(boolean worldRemoveRigidBody(long world, long handle, int remove_attached_colliders) { rb::world_remove_rigid_body(wm(world), handle as RRaw, jb(remove_attached_colliders)).0 as jbyte });
+
+jni!(boolean rigidBodySetNextKinematicRotation(long world, long body, double qi, double qj, double qk, double qw) { rb::rigid_body_set_next_kinematic_rotation(wm(world), body as RRaw, qt(qi, qj, qk, qw)).0 as jbyte });
 
 jni!(void rigidBodyDestroyRaw(long rigid_body) { rb::rigid_body_destroy_raw(m::<RB>(rigid_body)); });
 

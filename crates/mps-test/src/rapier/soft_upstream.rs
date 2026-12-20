@@ -217,4 +217,186 @@ mod tests {
 
         world_destroy(world);
     }
+
+    /// An official tear piece becomes an authoritative body: the mirror conversion
+    /// copies the piece's particles, edges, cells and boundary, keeps the template's
+    /// material, and resets the per-fragment topology fields.
+    #[test]
+    fn fork_from_upstream_converts_an_official_tear_piece() {
+        use mps_core::rapier::soft_data::{
+            CohesionParams, PlasticityParams, SelfCollisionParams, SkinBinding, SoftBody,
+            SoftSolver, TearCriterion, VertexSkin,
+        };
+        use mps_core::rapier::soft_upstream::fork_from_upstream;
+        use rapier3d::math::Vector;
+        use rapier3d::prelude::{SoftBody as UpstreamSoftBody, SoftBodyBuilder};
+        use std::collections::HashMap;
+
+        let mut template = SoftBody::new(Vector::new(0.0, -9.81, 0.0));
+        template.solver = SoftSolver::Xpbd {
+            iterations: 6,
+            compliance: 1.0e-5,
+        };
+        template.damping = 0.25;
+        template.pressure = Some(4.0);
+        template.plasticity = Some(PlasticityParams {
+            yield_strain: 0.1,
+            creep: 0.5,
+        });
+        template.corotated = Some(0.5);
+        template.neo_hookean = Some(0.25);
+        template.cohesion = Some(CohesionParams {
+            radius: 0.2,
+            stiffness: 0.0,
+            break_distance: 0.5,
+        });
+        template.tear = Some(TearCriterion::Strain(0.5));
+        template.self_collision = Some(SelfCollisionParams {
+            radius: 0.1,
+            stiffness: 0.0,
+            friction: Some(0.3),
+        });
+        template.cross_collision = Some(SelfCollisionParams {
+            radius: 0.1,
+            stiffness: 0.0,
+            friction: Some(0.2),
+        });
+        template.skin = Some(SkinBinding {
+            bones: Vec::new(),
+            bind_translation: Vec::new(),
+            bind_rotation: Vec::new(),
+            vertices: HashMap::from([(
+                0,
+                VertexSkin {
+                    bone_idx: [0; 4],
+                    weight: [0.0; 4],
+                    local: [Vector::ZERO; 4],
+                },
+            )]),
+        });
+        template.skin_targets = vec![Vector::new(9.0, 9.0, 9.0); 8];
+        template.rest_positions = vec![Vector::ZERO; 8];
+        template.tetra_rest_shapes = vec![[[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]];
+        let template_revision = template.topology_revision;
+
+        let positions = vec![
+            Vector::new(0.0, 0.0, 0.0),
+            Vector::new(1.0, 0.0, 0.0),
+            Vector::new(0.0, 1.0, 0.0),
+            Vector::new(0.0, 0.0, 1.0),
+        ];
+        let mut sim: UpstreamSoftBody = SoftBodyBuilder::new(positions.clone())
+            .mass(8.0)
+            .cells(vec![[0, 1, 2, 3]])
+            .into();
+        let velocities = [
+            Vector::new(0.1, 0.0, 0.0),
+            Vector::new(0.0, 0.2, 0.0),
+            Vector::new(0.0, 0.0, 0.3),
+            Vector::new(-0.1, 0.0, 0.0),
+        ];
+        for (i, v) in velocities.iter().enumerate() {
+            sim.set_particle_velocity(i, *v);
+        }
+        let edges: Vec<(usize, usize, f64)> = sim
+            .edges()
+            .iter()
+            .map(|e| {
+                (
+                    e.vertices[0] as usize,
+                    e.vertices[1] as usize,
+                    e.rest_length,
+                )
+            })
+            .collect();
+        let cells: Vec<([u32; 4], f64)> = sim
+            .cells()
+            .iter()
+            .map(|c| (c.vertices, c.rest_volume))
+            .collect();
+        let boundary: Vec<[u32; 3]> = sim.boundary().to_vec();
+
+        let fragment = fork_from_upstream(&sim, &template);
+
+        assert_eq!(fragment.particles.len(), positions.len());
+        for (i, p) in fragment.particles.iter().enumerate() {
+            assert_eq!(p.pos, positions[i], "particle {i} position must be copied");
+            assert_eq!(p.vel, velocities[i], "particle {i} velocity must be copied");
+            // 8 kg split over 4 particles gives 2 kg per particle.
+            assert!(
+                (p.mass() - 2.0).abs() < 1.0e-9,
+                "particle {i} mass must be equally split, got {}",
+                p.mass()
+            );
+            assert!(p.bound_body.is_none(), "the piece starts unbound");
+        }
+        assert_eq!(
+            fragment.rest_positions, positions,
+            "the rest pose must follow the fragment's current pose"
+        );
+
+        assert!(
+            fragment.springs.is_empty(),
+            "edges become distance constraints"
+        );
+        assert_eq!(fragment.distance_constraints.len(), edges.len());
+        for (c, &(a, b, rest)) in fragment.distance_constraints.iter().zip(&edges) {
+            assert_eq!((c.a, c.b), (a, b));
+            assert_eq!(c.rest, rest, "the upstream rest length is authoritative");
+            assert_eq!(c.compliance, 1.0e-6);
+            assert_eq!(c.compression, 1.0e-6);
+            assert_eq!(c.activation, 0.0);
+            assert!(c.fibre.is_none());
+        }
+
+        assert_eq!(fragment.tetrahedra.len(), cells.len());
+        assert_eq!(fragment.tetra_rest_volumes.len(), cells.len());
+        for ((tet, volume), &(cell, rest_volume)) in fragment
+            .tetrahedra
+            .iter()
+            .zip(fragment.tetra_rest_volumes.iter())
+            .zip(&cells)
+        {
+            assert_eq!(*tet, cell);
+            assert_eq!(*volume, rest_volume);
+        }
+        assert_eq!(fragment.triangles, boundary);
+
+        assert!(matches!(fragment.solver, SoftSolver::Xpbd { .. }));
+        assert!(
+            fragment.tetra_rest_shapes.is_empty(),
+            "stale rest shapes from the template must be cleared"
+        );
+        assert!(
+            fragment.skin.is_none(),
+            "template skin indices do not fit the piece"
+        );
+        assert!(fragment.skin_targets.is_empty());
+        assert!(fragment.tear.is_none());
+        assert!(fragment.self_collision.is_none());
+        assert!(fragment.cross_collision.is_none());
+
+        // Material fields stay on the fragment.
+        assert_eq!(fragment.gravity, template.gravity);
+        assert_eq!(fragment.damping, template.damping);
+        assert_eq!(fragment.pressure, template.pressure);
+        assert_eq!(
+            fragment.plasticity.unwrap().yield_strain,
+            template.plasticity.unwrap().yield_strain
+        );
+        assert_eq!(
+            fragment.plasticity.unwrap().creep,
+            template.plasticity.unwrap().creep
+        );
+        assert_eq!(fragment.corotated, template.corotated);
+        assert_eq!(fragment.neo_hookean, template.neo_hookean);
+        assert_eq!(
+            fragment.cohesion.unwrap().break_distance,
+            template.cohesion.unwrap().break_distance
+        );
+        assert!(
+            fragment.topology_revision != template_revision,
+            "the fragment is a new topology and must get a fresh revision"
+        );
+    }
 }

@@ -1,4 +1,4 @@
-//! `rapier` / `simulate` / `world`: 6 JNI entries.
+//! `rapier` / `simulate` / `world`: 9 JNI entries.
 //!
 //! Purpose: advancing, syncing and applying forces to a live world.
 //! Domain: the MPS module the entries drive.
@@ -29,4 +29,12 @@ jni!(int worldWakeRegion(long world, double x, double y, double z, double radius
 
 jni!(int worldUpdateBodyPoses(long world, long handles, long values, int count, int wake_up) { wo::world_update_body_poses(wm(world), p::<RRaw>(handles), p::<f64>(values), checked_u32_from_jint(count), jb(wake_up)) as jint });
 
+jni!(int worldUpdateBodyPosesBehind(long world, long handles, long values, int count, int wake_up) { wo::world_update_body_poses_behind(wm(world), p::<RRaw>(handles), p::<f64>(values), checked_u32_from_jint(count), jb(wake_up)) as jint });
+
 jni!(int worldUpdateBodyVelocities(long world, long handles, long values, int count, int wake_up) { wo::world_update_body_velocities(wm(world), p::<RRaw>(handles), p::<f64>(values), checked_u32_from_jint(count), jb(wake_up)) as jint });
+
+// Whether `worldStep` clears the accumulated user force after stepping.
+jni!(boolean worldGetClearUserForceAfterStep(long world) { wo::world_get_clear_user_force_after_step(wcp(world)).0 as jbyte });
+
+// Set the clear-user-force-after-step flag (takes the world gate).
+jni!(boolean worldSetClearUserForceAfterStep(long world, boolean enabled) { wo::world_set_clear_user_force_after_step(wm(world), jb(enabled as jint)).0 as jbyte });

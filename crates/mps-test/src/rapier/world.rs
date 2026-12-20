@@ -4,6 +4,18 @@ mod tests {
     use mps_core::rapier::ffi::*;
     use mps_core::rapier::world::*;
 
+    fn u32_at(base: *const u8, offset: usize) -> u32 {
+        unsafe { base.add(offset).cast::<u32>().read_unaligned() }
+    }
+
+    fn u64_at(base: *const u8, offset: usize) -> u64 {
+        unsafe { base.add(offset).cast::<u64>().read_unaligned() }
+    }
+
+    fn read_data(world: *mut mps_core::rapier::ffi::WorldHandle) -> *const u8 {
+        world_double_buffer_refresh_read(world) as *const u8
+    }
+
     #[test]
     fn integration_parameters_and_body_batch_updates_work() {
         let world = world_create(Vec3 {
@@ -1435,5 +1447,363 @@ mod tests {
 
         world_destroy(world_plain);
         world_destroy(world_region);
+    }
+
+    #[test]
+    fn double_buffer_allocates_read_region() {
+        const MIN_DATA: u64 = 8 * 192 + 8 * 176 + 4 * 160;
+        let world = world_create(Vec3::default());
+        assert!(!world.is_null());
+        assert_eq!(world_double_buffer_create(world, 4096), Bool::TRUE);
+
+        let read = read_data(world);
+        assert_ne!(read as u64, 0);
+        assert_eq!(u32_at(read, 0), 0x4d505352);
+        assert_eq!(u32_at(read, 4), 1);
+        assert_eq!(u32_at(read, 8), 128);
+        assert_eq!(u64_at(read, 16), 128 + MIN_DATA + 4096);
+        assert_eq!(u64_at(read, 24), MIN_DATA);
+        assert_eq!(u64_at(read, 32), 4096);
+        assert_eq!(u32_at(read, 40), 8);
+        assert_eq!(u32_at(read, 44), 8);
+        assert_eq!(u32_at(read, 48), 4);
+        assert_eq!(u64_at(read, 56), 128);
+        assert_eq!(u64_at(read, 64), 128 + 8 * 112);
+        assert_eq!(u64_at(read, 72), 128 + 8 * 112 + 8 * 64);
+        assert_eq!(u64_at(read, 80), 128 + 8 * 112 + 8 * 64 + 8 * 80);
+        assert_eq!(u64_at(read, 88), 128 + 8 * 112 + 8 * 64 + 8 * 80 + 8 * 112);
+        assert_eq!(u64_at(read, 96), 128 + MIN_DATA);
+
+        // Adding bodies grows capacity by powers of two and keeps the ring.
+        let mut handles = Vec::new();
+        for _ in 0..17 {
+            let builder =
+                mps_core::rapier::rigid_body::rigid_body_builder_create(BodyStatus::Dynamic as u32);
+            let body = mps_core::rapier::rigid_body::rigid_body_builder_build(builder);
+            handles.push(mps_core::rapier::rigid_body::world_insert_rigid_body(
+                world, body,
+            ));
+        }
+        let read = read_data(world);
+        assert_eq!(u32_at(read, 40), 32);
+        assert_eq!(u64_at(read, 32), 4096);
+        assert_eq!(u64_at(read, 16), 128 + 32 * 192 + 8 * 176 + 4 * 160 + 4096);
+
+        // Removing bodies shrinks one step to half once count is at most 1/4 capacity.
+        for handle in handles.drain(..9) {
+            assert_eq!(
+                mps_core::rapier::rigid_body::world_remove_rigid_body(world, handle, Bool::TRUE),
+                Bool::TRUE
+            );
+        }
+        let read = read_data(world);
+        assert_eq!(u32_at(read, 40), 16);
+        assert_eq!(u64_at(read, 16), 128 + 16 * 192 + 8 * 176 + 4 * 160 + 4096);
+
+        // Removing the rest shrinks all the way in one check (count 0 -> min).
+        for handle in handles.drain(..) {
+            mps_core::rapier::rigid_body::world_remove_rigid_body(world, handle, Bool::TRUE);
+        }
+        let read = read_data(world);
+        assert_eq!(u32_at(read, 40), 8);
+        assert_eq!(u64_at(read, 16), 128 + MIN_DATA + 4096);
+        world_destroy(world);
+    }
+
+    #[test]
+    fn double_buffer_writes_hot_and_cold_after_step() {
+        let world = world_create(Vec3::default());
+        assert!(!world.is_null());
+        assert_eq!(world_double_buffer_create(world, 256), Bool::TRUE);
+
+        let builder =
+            mps_core::rapier::rigid_body::rigid_body_builder_create(BodyStatus::Dynamic as u32);
+        mps_core::rapier::rigid_body::rigid_body_builder_set_translation(
+            builder,
+            Vec3 {
+                x: 5.0,
+                y: 6.0,
+                z: 7.0,
+            },
+        );
+        let body = mps_core::rapier::rigid_body::rigid_body_builder_build(builder);
+        let handle = mps_core::rapier::rigid_body::world_insert_rigid_body(world, body);
+        assert_ne!(handle, 0);
+
+        world_step(world, 1.0 / 60.0);
+        let read = read_data(world);
+        assert_ne!(read as u64, 0);
+        // Body hot: x, y, z. Section offsets come from the read header.
+        let body_hot = u64_at(read, 56) as usize;
+        let x = unsafe { read.add(body_hot).cast::<f64>().read_unaligned() };
+        let y = unsafe { read.add(body_hot + 8).cast::<f64>().read_unaligned() };
+        let z = unsafe { read.add(body_hot + 16).cast::<f64>().read_unaligned() };
+        assert!((x - 5.0).abs() < 1e-12);
+        assert!((y - 6.0).abs() < 1e-12);
+        assert!((z - 7.0).abs() < 1e-12);
+
+        // Cold body section comes from the header too.
+        let body_cold = u64_at(read, 72) as usize;
+        let updated = unsafe { *read.add(body_cold) };
+        assert_eq!(updated, 1, "first frame must mark cold data updated");
+        let cold_handle = unsafe { read.add(body_cold + 8).cast::<u64>().read_unaligned() };
+        assert_eq!(cold_handle, handle);
+
+        // Nothing cold changed: the next frame must clear the update flag.
+        world_step(world, 1.0 / 60.0);
+        let read = read_data(world);
+        let updated = unsafe { *read.add(body_cold) };
+        assert_eq!(updated, 0, "unchanged cold data must not be marked updated");
+
+        world_destroy(world);
+    }
+
+    #[test]
+    fn double_buffer_layout_matches_rapier() {
+        use mps_core::rapier::ffi::Sphere;
+
+        fn f64_at(base: *const u8, offset: usize) -> f64 {
+            unsafe { base.add(offset).cast::<f64>().read_unaligned() }
+        }
+        fn u32_at(base: *const u8, offset: usize) -> u32 {
+            unsafe { base.add(offset).cast::<u32>().read_unaligned() }
+        }
+        fn u64_at(base: *const u8, offset: usize) -> u64 {
+            unsafe { base.add(offset).cast::<u64>().read_unaligned() }
+        }
+        fn u128_at(base: *const u8, offset: usize) -> u128 {
+            unsafe { base.add(offset).cast::<u128>().read_unaligned() }
+        }
+
+        let world = world_create(Vec3::default());
+        assert!(!world.is_null());
+        assert_eq!(world_double_buffer_create(world, 512), Bool::TRUE);
+
+        let builder =
+            mps_core::rapier::rigid_body::rigid_body_builder_create(BodyStatus::Dynamic as u32);
+        mps_core::rapier::rigid_body::rigid_body_builder_set_translation(
+            builder,
+            Vec3 {
+                x: 1.0,
+                y: 2.0,
+                z: 3.0,
+            },
+        );
+        mps_core::rapier::rigid_body::rigid_body_builder_set_rotation(
+            builder,
+            Vec3 {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            },
+        );
+        mps_core::rapier::rigid_body::rigid_body_builder_set_linvel(
+            builder,
+            Vec3 {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            },
+        );
+        mps_core::rapier::rigid_body::rigid_body_builder_set_angvel(
+            builder,
+            Vec3 {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            },
+        );
+        mps_core::rapier::rigid_body::rigid_body_builder_set_linear_damping(builder, 0.5);
+        mps_core::rapier::rigid_body::rigid_body_builder_set_angular_damping(builder, 0.6);
+        mps_core::rapier::rigid_body::rigid_body_builder_set_gravity_scale(builder, 0.7);
+        let user_low = 0x1122_3344_5566_7788u64;
+        let user_high = 0x99aa_bbcc_ddee_ff00u64;
+        mps_core::rapier::rigid_body::rigid_body_builder_set_user_data(
+            builder, user_low, user_high,
+        );
+        let body = mps_core::rapier::rigid_body::rigid_body_builder_build(builder);
+        let body_handle = mps_core::rapier::rigid_body::world_insert_rigid_body(world, body);
+        assert_ne!(body_handle, 0);
+
+        let cb = mps_core::rapier::collider::collider_builder_create_sphere(Sphere {
+            center: Vec3::default(),
+            radius: 0.5,
+        });
+        mps_core::rapier::collider::collider_builder_set_friction(cb, 0.4);
+        mps_core::rapier::collider::collider_builder_set_restitution(cb, 0.3);
+        mps_core::rapier::collider::collider_builder_set_density(cb, 2.0);
+        mps_core::rapier::collider::collider_builder_set_sensor(cb, Bool::FALSE);
+        let collider = mps_core::rapier::collider::collider_builder_build(cb);
+        let collider_handle = mps_core::rapier::collider::world_insert_collider_with_parent(
+            world,
+            collider,
+            body_handle,
+        );
+        assert_ne!(collider_handle, 0);
+
+        world_step(world, 1.0 / 60.0);
+
+        let read = read_data(world);
+        let body_hot = u64_at(read, 56) as usize;
+        let collider_hot = u64_at(read, 64) as usize;
+        let body_cold = u64_at(read, 72) as usize;
+        let collider_cold = u64_at(read, 80) as usize;
+        // Body hot: X/Y/Z, identity quat, linvel, angvel, type, flags.
+        assert!(
+            (f64_at(read, body_hot) - 1.0).abs() < 1e-12,
+            "x={}",
+            f64_at(read, body_hot)
+        );
+        assert!((f64_at(read, body_hot + 8) - 2.0).abs() < 1e-12);
+        assert!((f64_at(read, body_hot + 16) - 3.0).abs() < 1e-12);
+        assert!((f64_at(read, body_hot + 24)).abs() < 1e-12);
+        assert!((f64_at(read, body_hot + 32)).abs() < 1e-12);
+        assert!((f64_at(read, body_hot + 40)).abs() < 1e-12);
+        assert!((f64_at(read, body_hot + 48) - 1.0).abs() < 1e-12);
+        assert!(f64_at(read, body_hot + 56).abs() < 1e-12);
+        assert!(f64_at(read, body_hot + 64).abs() < 1e-12);
+        assert!(f64_at(read, body_hot + 72).abs() < 1e-12);
+        assert!(f64_at(read, body_hot + 80).abs() < 1e-12);
+        assert!(f64_at(read, body_hot + 88).abs() < 1e-12);
+        assert!(f64_at(read, body_hot + 96).abs() < 1e-12);
+        assert_eq!(u32_at(read, body_hot + 104), 0, "dynamic body type");
+        assert_ne!(u32_at(read, body_hot + 108) & 2, 0, "enabled flag");
+
+        // Body cold.
+        assert_eq!(unsafe { *read.add(body_cold) }, 1);
+        assert_ne!(u64_at(read, body_cold + 8), 0);
+        let mass = f64_at(read, body_cold + 16);
+        assert!(mass > 0.0, "body mass was {mass}");
+        assert!((f64_at(read, body_cold + 24) - 1.0 / mass).abs() < 1e-12);
+        assert!((f64_at(read, body_cold + 32) - 0.5).abs() < 1e-12);
+        assert!((f64_at(read, body_cold + 40) - 0.6).abs() < 1e-12);
+        assert!((f64_at(read, body_cold + 48) - 0.7).abs() < 1e-12);
+        let expected_data = ((user_high as u128) << 64) | user_low as u128;
+        assert_eq!(u128_at(read, body_cold + 64), expected_data);
+
+        // Collider hot: pose + handle.
+        assert!((f64_at(read, collider_hot) - 1.0).abs() < 1e-12);
+        assert!((f64_at(read, collider_hot + 8) - 2.0).abs() < 1e-12);
+        assert!((f64_at(read, collider_hot + 16) - 3.0).abs() < 1e-12);
+        assert_ne!(u64_at(read, collider_hot + 56), 0);
+
+        // Collider cold: parent, friction, restitution, density, flags.
+        assert_eq!(unsafe { *read.add(collider_cold) }, 1);
+        assert_ne!(u64_at(read, collider_cold + 8), 0, "parent handle");
+        assert!((f64_at(read, collider_cold + 16) - 0.4).abs() < 1e-12);
+        assert!((f64_at(read, collider_cold + 24) - 0.3).abs() < 1e-12);
+        assert!((f64_at(read, collider_cold + 32) - 2.0).abs() < 1e-12);
+        assert_eq!(u32_at(read, collider_cold + 64) & 1, 0, "not sensor");
+
+        // No world change: next refresh must clear both cold flags.
+        let read = read_data(world);
+        assert_eq!(unsafe { *read.add(body_cold) }, 0);
+        assert_eq!(unsafe { *read.add(collider_cold) }, 0);
+
+        world_destroy(world);
+    }
+
+    #[test]
+    fn command_ring_reads_slots_serially() {
+        let world = world_create(Vec3::default());
+        assert!(!world.is_null());
+        let builder =
+            mps_core::rapier::rigid_body::rigid_body_builder_create(BodyStatus::Dynamic as u32);
+        let body = mps_core::rapier::rigid_body::rigid_body_builder_build(builder);
+        let body_handle = mps_core::rapier::rigid_body::world_insert_rigid_body(world, body);
+        assert_ne!(body_handle, 0);
+        assert_eq!(world_double_buffer_create(world, 512), Bool::TRUE);
+        let write = world_double_buffer_write_address(world) as *mut u8;
+        assert_ne!(write as u64, 0);
+
+        // Two RIGID_BODY_SET_TRANSLATION commands.
+        for (i, xyz) in [(0usize, [1.0, 2.0, 3.0]), (1, [4.0, 5.0, 6.0])] {
+            let slot = i * 64;
+            unsafe {
+                write.add(slot).cast::<u32>().write_unaligned(17);
+                write
+                    .add(slot + 4)
+                    .cast::<u64>()
+                    .write_unaligned(body_handle);
+                write.add(slot + 12).cast::<f64>().write_unaligned(xyz[0]);
+                write.add(slot + 20).cast::<f64>().write_unaligned(xyz[1]);
+                write.add(slot + 28).cast::<f64>().write_unaligned(xyz[2]);
+            }
+        }
+        assert_eq!(world_read_commands(world, 2), 2);
+        let pos = mps_core::rapier::rigid_body::rigid_body_get_translation(world, body_handle);
+        assert!((pos.x - 4.0).abs() < 1e-12);
+        assert!((pos.y - 5.0).abs() < 1e-12);
+        assert!((pos.z - 6.0).abs() < 1e-12);
+
+        world_destroy(world);
+    }
+
+    #[test]
+    fn command_ring_dispatches_add_and_remove() {
+        let world = world_create(Vec3::default());
+        assert!(!world.is_null());
+        assert_eq!(world_double_buffer_create(world, 512), Bool::TRUE);
+        let write = world_double_buffer_write_address(world) as *mut u8;
+
+        let builder =
+            mps_core::rapier::rigid_body::rigid_body_builder_create(BodyStatus::Dynamic as u32);
+        let memory = mps_core::rapier::rigid_body::rigid_body_builder_build(builder);
+        unsafe {
+            write.cast::<u32>().write_unaligned(0);
+            write.add(4).cast::<u64>().write_unaligned(memory as u64);
+        }
+        assert_eq!(world_read_commands(world, 1), 1);
+        assert_eq!(world_get_rigid_body_set_size(world), 1);
+
+        let handle = unsafe { (*world).inner.bodies.iter().next().unwrap().0 };
+        let raw = mps_core::rapier::ffi::pack_rigid_body_handle(handle);
+        let write_out = world_double_buffer_write_out_address(world) as *const u8;
+        assert_eq!(unsafe { write_out.cast::<u64>().read_unaligned() }, raw);
+        unsafe {
+            write.cast::<u32>().write_unaligned(3);
+            write.add(4).cast::<u64>().write_unaligned(raw);
+            write.add(12).cast::<u32>().write_unaligned(0);
+        }
+        assert_eq!(world_read_commands(world, 1), 1);
+        assert_eq!(world_get_rigid_body_set_size(world), 0);
+        assert_eq!(unsafe { write_out.cast::<u64>().read_unaligned() }, 1);
+
+        world_destroy(world);
+    }
+
+    #[test]
+    fn command_ring_adds_collider_with_pending_parent() {
+        let world = world_create(Vec3::default());
+        assert_eq!(world_double_buffer_create(world, 512), Bool::TRUE);
+        let write = world_double_buffer_write_address(world) as *mut u8;
+        let body = mps_core::rapier::rigid_body::rigid_body_builder_build(
+            mps_core::rapier::rigid_body::rigid_body_builder_create(BodyStatus::Dynamic as u32),
+        );
+        let collider = mps_core::rapier::collider::collider_builder_build(
+            mps_core::rapier::collider::collider_builder_create(
+                0,
+                Vec3 {
+                    x: 0.5,
+                    y: 0.0,
+                    z: 0.0,
+                },
+            ),
+        );
+        unsafe {
+            write.cast::<u32>().write_unaligned(0);
+            write.add(4).cast::<u64>().write_unaligned(body as u64);
+            write.add(64).cast::<u32>().write_unaligned(2);
+            write
+                .add(64 + 4)
+                .cast::<u64>()
+                .write_unaligned(collider as u64);
+            write.add(64 + 12).cast::<u64>().write_unaligned(u64::MAX);
+            write.add(64 + 20).cast::<u32>().write_unaligned(0);
+        }
+        assert_eq!(world_read_commands(world, 2), 2);
+        assert_eq!(world_get_rigid_body_set_size(world), 1);
+        assert_eq!(world_get_collider_set_size(world), 1);
+        world_destroy(world);
     }
 }
