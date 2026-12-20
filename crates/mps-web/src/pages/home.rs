@@ -106,6 +106,7 @@ use crate::pages::mars_tutorial::MarsTutorial;
 use crate::pages::material_tutorial::MaterialTutorial;
 use crate::pages::moon_tutorial::MoonTutorial;
 use crate::pages::moons::Moons;
+use crate::pages::neutron_star_tutorial::NeutronStarTutorial;
 use crate::pages::perturbation_tutorial::PerturbationTutorial;
 use crate::pages::pipeline_tutorial::PipelineTutorial;
 use crate::pages::query_character_tutorial::QueryCharacterTutorial;
@@ -131,6 +132,7 @@ use crate::pages::spin_tutorial::SpinTutorial;
 use crate::pages::star_blackhole_tutorial::StarBlackholeTutorial;
 use crate::pages::tear_tutorial::TearTutorial;
 use crate::pages::terrain_tutorial::TerrainTutorial;
+use crate::pages::three_body_tutorial::ThreeBodyTutorial;
 use crate::pages::timeline_tutorial::TimelineTutorial;
 use crate::pages::tire_tutorial::TireTutorial;
 use crate::pages::tornado_tutorial::TornadoTutorial;
@@ -275,6 +277,8 @@ pub fn Home() -> Element {
                     JupiterTutorial {}
                     StarBlackholeTutorial {}
                     BlackHoleMergerTutorial {}
+                    NeutronStarTutorial {}
+                    ThreeBodyTutorial {}
                     ExoplanetTutorial {}
                     RocheTutorial {}
                     LambertTutorial {}

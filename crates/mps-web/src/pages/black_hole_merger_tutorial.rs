@@ -445,6 +445,24 @@ fn main() {
     }
 }"##;
 
+const BM_S7_RS: &str = r##"// ⟦每步读出相对位置与相对速度，按圆轨道四极辐射把相对速度乘 1 - |da/dt| dt / (2a)。|Each step reads the relative position and speed, then scales the relative speed by 1 - |da/dt| dt / (2a).⟧
+let a = (p1 - p2).length();
+let f_gw = (G * m_tot / (a * a * a)).sqrt() / PI;
+let strain = gw_strain_amplitude(distance, m_chirp, f_gw).unwrap_or(0.0) / (C * C).cbrt();
+writeln!(out, "{t:.6},{:.3},{:.3},{:.6e},{:.3},{:.3},{:.3},{:.3},{:.3}",
+    a / 1e3, f_gw, strain, p1.x / 1e3, p1.y / 1e3, p2.x / 1e3, p2.y / 1e3, v_rel / 1e3)?;
+if a <= a_isco { break; }
+
+// ⟦圆轨道四极辐射：da/dt = -(64/5) G^3 m1 m2 M / (c^5 a^3)；|Circular quadrupole reaction: da/dt = -(64/5) G^3 m1 m2 M / (c^5 a^3);⟧
+// ⟦按比例缩小相对速度，并按质量比重新分配，总动量保持为零。|scale the relative speed down and split it by mass ratio, keeping total momentum zero.⟧
+let da_dt = -(64.0 / 5.0) * G.powi(3) * m1 * m2 * m_tot / (C.powi(5) * a.powi(3));
+let damping = da_dt.abs() * DT / (2.0 * a);
+let rel_vel = (u1 - u2) * (1.0 - damping);
+world.set_body_linvel(bh1, rel_vel * (m2 / m_tot));
+world.set_body_linvel(bh2, rel_vel * (-m1 / m_tot));
+let _ = world.step(DT);
+t += DT;"##;
+
 /// A binary black hole merger — the inspiral the formula layer predicts and the
 /// orbit the engine actually integrates.
 ///
@@ -681,6 +699,21 @@ pub fn BlackHoleMergerTutorial() -> Element {
             p { class: "p-muted", { t!("bm-s6-p3") } }
             div { class: "callout-note",
                 p { { t!("bm-s6-p4") } }
+            }
+        }
+
+
+        // ── 7. From the circular orbit to the ISCO ─────────────────────────
+        div { class: "section-divider",
+            h2 { class: "section-heading", { t!("bm-s7-title") } }
+            p { { t!("bm-s7-p1") } }
+            div { class: "code-block",
+                pre { code { { crate::code_loc::loc(BM_S7_RS) } } }
+            }
+            p { class: "p-muted", { t!("bm-s7-p2") } }
+            p { class: "p-muted", { t!("bm-s7-p3") } }
+            div { class: "callout-note",
+                p { { t!("bm-s7-note") } }
             }
         }
 

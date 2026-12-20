@@ -448,6 +448,15 @@ pub fn BalloonTutorial() -> Element {
             p { class: "p-muted", { t!("bl-s6-p3") } }
         }
 
+
+        // ── 7. The experiment binaries ──────────────────────────────────
+        div { class: "section-divider",
+            h2 { class: "section-heading", { t!("bl-s7-title") } }
+            p { { t!("bl-s7-p1") } }
+            p { class: "p-muted", { t!("bl-s7-p2") } }
+            p { class: "p-muted", { t!("bl-s7-p3") } }
+        }
+
         }
     }
 }

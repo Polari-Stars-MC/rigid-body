@@ -3900,3 +3900,58 @@ nav-tutorial-lambert = Lambert 拦截
 nav-tutorial-ffm-host = JNI 与 FFM 宿主
 nav-tutorial-sleep = 睡眠与大规模世界
 nav-tutorial-command-ring = 命令环与固定步长
+# --- neutron star tutorial, section 7 of the black-hole/balloon/tear chapters, experiment binaries ---
+nav-tutorial-neutron-star = 双中子星与脉冲星
+bm-s7-title = 7. 从圆轨道到 ISCO
+bm-s7-p1 = 第 6 节的程序只走四圈圆轨道。`crates/mps-test/examples/black_hole_merger_dump.rs` 加入领头阶辐射反作用：每一步读出间距 a 与相对速度，写出 t、a、f_gw、410 Mpc 处的应变以及两个天体的位置，然后按 da/dt = -(64/5) G^3 m1 m2 M / (c^5 a^3) 把相对速度乘以 1 - |da/dt| dt / (2a)。之后再按质量比重新分配速度，总动量保持为零。运行止于史瓦西 ISCO：a_ISCO = 6 G M / c^2 = 575.901 km，此时 f_gw = 67.647 Hz。
+bm-s7-p2 = CSV 表头为 `t_s,a_km,f_gw_hz,strain,x1_km,y1_km,x2_km,y2_km,v_rel_kms`。第一行是第 2 节的轨道：1297.656 km、20.000 Hz、410 Mpc 处应变 5.546683e-22。最后一行是 823 步、0.823000 s 之后的 575.410 km、67.734 Hz、1.250880e-21。它比公式窗口 t_c(20 Hz) - t_c(ISCO) = 0.845441 - 0.032797 = 0.812644 s 多 0.010356 s；这一差异来自离散时间步对圆轨道施加阻尼时注入的少量偏心率，不是数值相对论波形。
+bm-s7-p3 = 运行：`cargo run --release -p mps-test --example black_hole_merger_dump`。`python crates/mps-test/scripts/render_blackhole.py` 把 CSV 变成 `target/merge/black_hole_merger.gif` 与 `.webp`：按真实史瓦西半径（106.3 km 与 85.6 km）画视界圆、带渐隐的轨道尾迹，并逐帧显示 t、间距、f_gw 与应变。
+bm-s7-note = 示例使用显式速度 Verlet 路径。对两个都在动的 n 体源，Yoshida4 会把另一个源固定在步初位置：在当前树上，同一组 20 Hz 轨道 100 步后会增长到 1549.061 km，而 Verlet 保持教程给出的值（600 步后 1297.659 km、81533.881 km/s）。这是引擎侧有待修复的限制，不是物理本身的性质。
+ns-tag = // 教程 · 双中子星
+ns-title = 双中子星旋近：四极阻尼、脉冲星时钟与引擎能跟到哪一步
+ns-desc = 两颗 1.4 倍太阳质量的中子星在一个 cosmos 世界里从 100 Hz 旋近到 ISCO；公式层给出啁啾质量、并合时间、脉冲星自转减速诊断、多普勒频移与表面红移。
+ns-intro = 本章把引擎实验 `neutron_star_binary_dump` 与公式层对照起来，使同一对双星同时成为一台脉冲星。引擎回答两颗星在哪、运动多快；公式层回答射电望远镜会看到什么。两边都不构造状态方程或磁层。
+ns-intro-note = 这里全部是点质量四极近似加闭式脉冲星标量。旋近在 ISCO 截止（2.8 倍太阳质量时为 24.808 km），刚好在两个 12 km 半径的 24 km 接触间距之外；没有并合残骸、中微子辐射或磁制动。
+ns-s1-title = 1. 从 100 Hz 到 ISCO
+ns-s1-p1 = 初始圆轨道间距由开普勒第三定律给出：f_gw = 100 Hz 时 a = (G M / (pi f_gw)^2)^(1/3) = 155.571 km，相对速度 48,873.963 km/s。示例 `neutron_star_binary_dump` 每步按圆轨道 Peters–Mathews 公式把相对速度乘以 1 - |da/dt| dt / (2a)，保持质心速度分配，止于史瓦西 ISCO：a_ISCO = 6 G M / c^2 = 24.808 km（f_gw = 1,570.372 Hz）。
+ns-s1-p2 = dt = 2e-5 s 的显式 Verlet 路径一共跑 107,926 步、2.158520 s，对应公式窗口 t_c(100 Hz) - t_c(ISCO) = 2.159513 - 0.001396 = 2.158117 s。最后一行导出数据为 a = 24.773 km、f_gw = 1,573.737 Hz，10 Mpc 处应变为 2.236451e-21；第一行为 155.571 km、100.000 Hz、3.561267e-22。示例写出 target/merge/neutron_star_binary_frames.csv 并打印脉冲星诊断，`render_neutron.py` 负责画图。
+ns-s2-title = 2. 脉冲星自转减速诊断
+ns-s2-p1 = `mps_formula::high_energy_astro` 把周期及其导数变成三个观测量：特征年龄 P/(2 Pdot)、自转减速光度 4 pi^2 I Pdot / P^3，以及偶极表面磁场 sqrt(3 mu_0 c^3 I P Pdot / (32 pi^3 R^6))，采用标准转动惯量 1e38 kg·m² 与 12 km 半径。
+ns-s2-p2 = 对蟹状星云量级脉冲星（P = 33 ms，Pdot = 4.2e-13 s/s），这些函数给出年龄 1.245e3 yr、光度 4.614e31 W、表面磁场 2.180e8 T；对回收毫秒脉冲星（P = 2 ms，Pdot = 1e-19 s/s）给出 3.169e8 yr、4.935e28 W、2.619e4 T。这些是自转减速标量，不是射电光变曲线；双星里的两颗星按 1.4 倍太阳质量点质量建模，并不等同于这里引用的具体脉冲星。
+ns-s3-title = 3. 多普勒计时与表面红移
+ns-s3-p1 = 33 ms 脉冲星的自转频率约为 30.3 Hz；视线速度会让观测频率按 f_obs = f_src / sqrt((1 - beta)/(1 + beta)) 移动（接近时；远离时为倒数）。示例为 +x 方向的观察者记录 `doppler1`，视线速度取 v_los = u1.x；整个旋近过程中该比值在 0.873359 到 1.13915 之间变化。同一个函数是 `mps_formula::relativity::relativistic_doppler_longitudinal`。
+ns-s3-p2 = 表面引力红移 `gravitational_redshift(1.4 Msun, 12 km, G)` 为 0.23519：表面发出的光被拉伸 23.5%。引擎的 N 体世界不会把该红移作用到时钟上，因此这列是公式层观测量；CSV 的时间轴是平直空间轨道的坐标时间。
+ns-s4-title = 4. 完整程序，四种宿主
+ns-s4-p1 = 下面的程序从 100 Hz 圆轨道出发，走 400 步、每步 1e-5 s（4 ms，约为 0.02 s 轨道的五分之一），每 100 步打印一次间距与相对速度，并在程序内重算脉冲星诊断与表面红移——当前树里这些公式入口都没有 C 或 JNI 包装。
+ns-s4-p2 = 预期的轨道行：每次打印 sep 155.571 km、v_rel 约 48,873.9 km/s（速度的最后几位会随 Verlet 的微小径向振荡漂移）。预期诊断：P 33 ms -> 年龄 1.245e3 yr、L 4.614e31 W、B 2.180e8 T；P 2 ms -> 3.169e8 yr、4.935e28 W、2.619e4 T；表面红移 0.23519。
+ns-s4-p3 = 世界用轨道积分 1 = Verlet，而不是 2 = Yoshida4。对两个都在动的 n 体源，Yoshida4 会把另一个源固定在步初位置并漂移（黑洞教程第 7 节给出测量）；Verlet 保持教程给出的圆轨道间距。
+ns-s4-note = 构建链接：C 与 JNI 宿主链接 mps-jni cdylib（`-l:libmps.so`，Windows 下为 mps.dll）；FFM 宿主打开同一个 cdylib 并检查 `abi_supports_ffm`。用到的 JNI 方法是 `cosmosWorldCreate`、`cosmosSatelliteBuilder`、`cosmosWorldInsertBodyAsGravitySource`、`cosmosWorldStep`、`cosmosBodyTranslationOut`、`cosmosBodyLinvelOut` 和 `cosmosWorldDestroy`。
+bl-s7-title = 7. 实验二进制
+bl-s7-p1 = 前面章节手工放置调用；`crates/mps-test/examples` 下有两个二进制把气球实验端到端跑完，且不需要宿主语言：`balloon_collision_dump` 让脆性气球落向地面并把粒子与边导出到 `target/merge/balloon_frames.csv`（行格式 `P,frame,body,index,x,y,z` 与 `E,frame,body,a,b`），`balloon_sweep` 做参数扫描并打印 tear/speed/edges 列。两者在 `core` 特性下直接使用 `mps_core`。
+bl-s7-p2 = 在工作区根目录运行：`cargo run --release -p mps-test --example balloon_collision_dump`（用 `BALLOON_CSV` 覆盖输出路径）以及 `cargo run --release -p mps-test --example balloon_sweep`。`python crates/mps-test/scripts/render_vertices.py` 通过 `VERT_CSV` 读取顶点 CSV，并把 GIF 与 WebP 写到 `VERT_OUT`（默认：`target/merge/solid_split_frames.csv` 到 `target/merge/official_vertices`）。
+bl-s7-p3 = 这四个实验（气球、气球扫描、实心球、实心撕裂）就是旧 fast-interaction 分支发布的那一批；移植时把 `chunks_exact` 换成 `as_chunks`，清理了死局部变量，并让渲染脚本从 CSV 读取最后一帧而不是写死帧数。
+tr-s7-title = 7. 实心实验与顶点渲染器
+tr-s7-p1 = `crates/mps-test/examples` 下另外两个二进制走体积实心路径：`solid_ball_dump` 让两个实心四面体球碰撞，并写出 `target/merge/solid_ball_frames.csv`（`P,frame,body,index,x,y,z` 与 `T,frame,body,a,b,c`）；`solid_split_dump` 找出官方撕裂路径生成的每个碎片并按母体一侧分组，额外写出 `B,frame,body,parent` 行到 `target/merge/solid_split_frames.csv`。两者只使用 `mps_core` 与 `core` 特性。
+tr-s7-p2 = `render_vertices.py` 读取顶点 CSV（默认是官方撕裂导出；其它文件用 `VERT_CSV` 指定），从数据本身取最后一帧，用固定的 yaw/pitch 投影并输出 GIF 与 WebP 到 `VERT_OUT`。默认输出为 `target/merge/official_vertices.gif` 与 `.webp`。示例运行：`cargo run --release -p mps-test --example solid_split_dump` 等。
+tr-s7-p3 = 官方撕裂示例读回的是撕裂回调创建的真实碎片刚体，所以画面展示的是引擎的真实输出，而不是重新模拟的副本；这正是上文所述碎片镜像的实战对应物。
+# --- three-body tutorial ---
+nav-tutorial-three-body = 三体 8 字形轨道
+tb-tag = // 教程 · 三体 8 字形
+tb-title = 三体 8 字形轨道：等质量、一个周期解，以及能保持形状的积分器
+tb-desc = 三个等质量太阳质量天体在 cosmos 世界里沿 Chenciner–Montgomery 8 字形轨道运动；示例 `three_body_dump` 让它与一个平移了 1e-6 个长度单位的孪生世界一起跑三个周期，并把两套轨迹写入 CSV。
+tb-intro = 这是第三个空间实验：在圆轨道双星和它的旋近之后，同一套 N 体相互吸引被用于真正的三体构型。8 字形是等质量天体的已知周期解；示例测量引擎在三个周期内保持它的程度，以及一个极小初始平移如何传播。尺度选得使引擎的 10 s 最大步长仍能分辨轨道。
+tb-intro-note = 全部是牛顿点质量引力加一个速度 Verlet 步。该轨道是周期测试案例，不是对真实恒星系统的断言；0.01 AU 的长度单位和 5 s 步长是数值设置。示例并排运行孪生世界；渲染器画名义运行。
+tb-s1-title = 1. 初始条件与单位
+tb-s1-p1 = 在 G = m = 1 单位下，8 字形解为 x = (±0.97000436, ∓0.24308753), (0, 0)，v = (∓0.466203685, ∓0.43236573), (0.93240737, 0.86473146)。质量单位取 1 M_sun、长度单位取 0.01 AU 时，时间单位为 sqrt(L^3 / (G M_sun)) = 5022.57 s（1.395 h），速度单位 297.851 km/s，周期 6.32591398 个时间单位 = 8.8256 h。
+tb-s1-p2 = 示例用这些初始位置与速度创建三个 n 体引力源，并以 `OrbitIntegration::Verlet`、dt = 5 s 推进。在该步长下 6,354 步覆盖一个周期，19,064 步覆盖写入 CSV 的三个周期。长度单位取 0.01 AU 而不是 1 AU，是为了让 dt = 5 s 只占周期的一小部分，同时仍低于引擎的 10 s 步长上限。
+tb-s2-title = 2. 能量、动量与积分器
+tb-s2-p1 = 归一化能量 E = Σ(1/2 |v_i|^2) - Σ 1/|r_i - r_j|，动量 P = Σ v_i，两者都用上面的单位。初始能量为 -1.287141991766。三个周期后名义运行的 |ΔE| 约 1.54e-12、|P| 约 3.76e-14；平移后的孪生世界也同样。示例在运行后打印这些数。
+tb-s2-p2 = 步进路径在该引擎中很重要：对三个都在动的 n 体源，Yoshida4 会把其他源固定在步初位置，同一步长下三体运行比 Verlet 漂得更快。双星章节（黑洞教程第 7 节与中子星教程）解释同一限制；示例和四宿主程序都用轨道积分 1 = Verlet。
+tb-s3-title = 3. 三个周期后的 1e-6 平移
+tb-s3-p1 = 孪生世界把第一个天体的 x 平移 1e-6 个长度单位（1.496 km），其余完全相同。其初始能量与名义解相差 1.212e-6（归一化单位）。三个周期后两套位置的最大差为 3.681e-5 个长度单位，即 55.07 km，同时两套能量都保持在初始值约 1.5e-12 以内。因此在当前尺度下 8 字形仍是干净的周期轨道；实验测量的是小扰动的增长，而不是混沌地破坏轨道。
+tb-s3-p2 = `cargo run --release -p mps-test --example three_body_dump` 把名义与平移后的坐标写入 target/merge/three_body_frames.csv（单位 km；表头 `t_s,x1_km,y1_km,x2_km,y2_km,x3_km,y3_km,p1x_km,...,p3y_km`；`TB_CSV` 可覆盖路径）。`python crates/mps-test/scripts/render_threebody.py` 把名义轨迹画成 target/merge/three_body.gif 与 .webp。
+tb-s4-title = 4. 完整程序，四种宿主
+tb-s4-p1 = 下面的四个宿主程序从同一个 8 字形解出发，以 5 s 步长推进 900 步（4500 s，约为周期的 14%），Verlet 步进，每 300 步打印归一化能量与第一天体的位置。只用 cosmos C ABI；能量辅助函数用读回的位置与速度重算同一个求和。
+tb-s4-p2 = 第 300、600、900 步的预期行：E = -1.287142354428, -1.287142693000, -1.287142092653；天体 1 = (1,588,737.1 km, -159,712.7 km), (1,614,553.3 km, 49,028.8 km), (1,540,401.5 km, 257,199.0 km)。初始能量为 -1.287141991766。各宿主在打印位数上一致；Verlet 的能量误差是振荡的，不是每一步都为零。
+tb-s4-p3 = 世界参数：dt = 5 s、8 次求解迭代、0 个 ccd 子步、轨道积分 1 = Verlet、1 个 verlet 子步、软化 0.0。示例运行的三周期数据在第 3 节；这个四宿主程序是简短、可直接抄写的版本。构建链接与 JNI 名称同中子星教程：`cosmosWorldCreate`、`cosmosSatelliteBuilder`、`cosmosWorldInsertBodyAsGravitySource`、`cosmosWorldStep`、`cosmosBodyTranslationOut`、`cosmosBodyLinvelOut`、`cosmosWorldDestroy`，FFM 宿主另用 `abi_supports_ffm`。
+tb-s4-note = 与双星示例一样，这是牛顿引力加辛步进。更小的 dt 会减小能量振荡（示例已用 5 s；1 s 步长是四分之一，能量误差约小 16 倍）。8 字形是检验积分器对称性与守恒性的好案例，不是碰撞或并合案例。

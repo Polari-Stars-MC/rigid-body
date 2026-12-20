@@ -176,7 +176,7 @@ mod tests {
         Baseline {
             path: "crates/mps-web",
             prose: 0,
-            data: 3916,
+            data: 3972,
         },
         Baseline {
             path: "crates/xtask",

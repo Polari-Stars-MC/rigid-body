@@ -152,3 +152,7 @@ required-features = ["cosmos"]
 [[example]]
 name = "neutron_star_binary_dump"
 required-features = ["cosmos"]
+
+[[example]]
+name = "three_body_dump"
+required-features = ["cosmos"]
