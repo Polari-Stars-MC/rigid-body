@@ -1,6 +1,118 @@
 use dioxus::prelude::*;
 use dioxus_i18n::t;
 
+// The same burn stage through the C ABI: cosmos.h is the only contract, and
+// launch() is a working replacement for the elided Java helper body.
+const RKT_S4_C1_C: &str = r##"/* ⟦rocket_burn.c —— 通过 C ABI 的一个燃烧阶段；cosmos.h 是唯一的契约。|rocket_burn.c -- one burn stage through the C ABI; cosmos.h is the only contract.⟧ */
+/* ⟦页面上 launch() 的 Java 体被省略，这里是可运行的替代：创建一个小物体、施加推力、循环步进。|The Java launch() body is elided on the page; this is a working replacement: create a small body, apply thrust, run the step loop.⟧ */
+#include "cosmos.h"
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+
+#define EARTH 3                         /* ⟦0 = Sun .. 9 = Neptune|0 = Sun .. 9 = Neptune⟧ */
+#define MU_EARTH 3.986004415e14         /* ⟦m^3/s^2|m^3/s^2⟧ */
+#define R_LEO 7.0e6                     /* ⟦m，622 km 高度|m, 622 km altitude⟧ */
+#define G0 9.80665
+#define DT 0.5                          /* ⟦s，一个燃烧步|s, one burn step⟧ */
+#define BURN_S 60.0
+#define DRY 12000.0                     /* ⟦表中的第 3 级：干质量|stage 3 of the table: dry mass⟧ */
+#define PROPELLANT 105000.0             /* ⟦推进剂|propellant⟧ */
+#define THRUST 1000000.0                /* ⟦推力|thrust⟧ */
+#define ISP 421.0                       /* ⟦比冲|specific impulse⟧ */
+
+static void write_command(unsigned char *a, uint32_t cmd, uint32_t body_index,
+                          double fx, double fy, double fz) {
+    uint64_t ring = *(const uint64_t *)(a + OFF_CMD_RING); /* ⟦cmd_ring_offset|cmd_ring_offset⟧ */
+    uint32_t stride = *(const uint32_t *)(a + 56);         /* ⟦cmd_slot_stride|cmd_slot_stride⟧ */
+    uint32_t cap = *(const uint32_t *)(a + 28);            /* ⟦max_commands|max_commands⟧ */
+    uint32_t n = *(const uint32_t *)(a + OFF_CMD_WRITE);   /* ⟦cmd_write = 待处理命令|cmd_write = pending commands⟧ */
+    unsigned char *slot = a + ring + (uint64_t)(n % cap) * stride;
+    *(uint32_t *)(slot + MPS_COSMOS_CMD_OFF_TYPE) = cmd;
+    *(uint32_t *)(slot + MPS_COSMOS_CMD_OFF_BODY) = body_index; /* ⟦arena 索引，而非句柄|arena index, not the handle⟧ */
+    *(double *)(slot + MPS_COSMOS_CMD_OFF_ARG0) = fx;
+    *(double *)(slot + MPS_COSMOS_CMD_OFF_ARG0 + MPS_COSMOS_CMD_ARG_STRIDE) = fy;
+    *(double *)(slot + MPS_COSMOS_CMD_OFF_ARG0 + 2 * MPS_COSMOS_CMD_ARG_STRIDE) = fz;
+    *(uint32_t *)(a + OFF_CMD_WRITE) = n + 1;              /* ⟦提交：下一步会排空它|commit: the next step drains it⟧ */
+}
+
+static int launch(void) {
+    /* ⟦该阶段的新世界：带质点引力场的地球。|A fresh world for the stage: Earth with the point-mass field.⟧ */
+    struct CosmosWorld *world = cosmos_world_create(DT, 8, 0, 2, 1, 0.0);
+    if (world == NULL) {
+        fprintf(stderr, "cosmos world\n");
+        return 1;
+    }
+    if (!cosmos_world_set_central_body(world, EARTH)) {
+        fprintf(stderr, "central body\n");
+        cosmos_world_destroy(world);
+        return 1;
+    }
+    if (cosmos_world_add_celestial(world, EARTH, 0) < 0) {
+        fprintf(stderr, "celestial\n");
+        cosmos_world_destroy(world);
+        return 1;
+    }
+
+    double m0 = DRY + PROPELLANT;      /* ⟦本阶段点火时的质量|mass at this stage's ignition⟧ */
+    double mdot = THRUST / (ISP * G0);
+    double v_leo = sqrt(MU_EARTH / R_LEO);
+    uint64_t body = cosmos_world_insert_body(
+        world,
+        cosmos_satellite_builder(m0, R_LEO, 0.0, 0.0, 0.0, v_leo, 0.0, 10.0));
+    if (body == 0) {
+        fprintf(stderr, "insert failed\n");
+        cosmos_world_destroy(world);
+        return 1;
+    }
+
+    uint64_t base = 0, size = 0;
+    if (cosmos_world_create_shared_arena(world, 4, 64, &base, &size) != 1) {
+        fprintf(stderr, "arena\n");
+        cosmos_world_destroy(world);
+        return 1;
+    }
+    unsigned char *a = (unsigned char *)(uintptr_t)base;
+
+    /* ⟦强制握手：flags 的位 16..32 声明命令协议 3。|Mandatory handshake: flags bits 16..32 declare command protocol 3.⟧ */
+    uint32_t flags = *(const uint32_t *)(a + OFF_FLAGS);
+    *(uint32_t *)(a + OFF_FLAGS) = (flags & 0xFFFFu) |
+        ((uint32_t)MPS_COSMOS_CMD_PROTOCOL_VERSION << MPS_COSMOS_CMD_HOST_PROTOCOL_SHIFT);
+
+    double t = 0.0;
+    struct Vec3 v = { 0.0, 0.0, 0.0 };
+    while (t < BURN_S) {
+        double m = m0 - mdot * t;        /* ⟦质量本应是多少|what the mass WOULD be⟧ */
+        double thrust = THRUST * m0 / m; /* ⟦因此 a = F/m0 = T/m（事实 1）|so a = F/m0 = T/m (fact 1)⟧ */
+        /* ⟦在入轨点顺行；本页的 PITCH 表把|Prograde at the insertion point; the page's PITCH table splits the⟧ */
+        /* ⟦同一推力分配到沿轨和当地垂直方向。|same thrust between along-track and local vertical.⟧ */
+        write_command(a, 0, /* ⟦AddForce|AddForce⟧ */
+                      0,    /* ⟦刚体索引|body index⟧ */
+                      0.0, thrust, 0.0);
+        int32_t r = cosmos_world_step(world, DT); /* ⟦排空 -> 积分 -> 发布|drain -> integrate -> publish⟧ */
+        if (r < 0) {
+            fprintf(stderr, "step %d\n", (int)r);
+            cosmos_world_destroy(world);
+            return 1;
+        }
+        if (cosmos_body_linvel_out(world, body, &v) != 1) {
+            fprintf(stderr, "linvel\n");
+            cosmos_world_destroy(world);
+            return 1;
+        }
+        t += DT;
+    }
+
+    double speed = sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
+    printf("after %.0f s: v %.2f m/s, propellant %.0f kg\n", BURN_S, speed, mdot * t);
+
+    cosmos_world_destroy(world);
+    return 0;
+}
+
+int main(void) {
+    return launch();
+}"##;
 const RKT_S4_C1: &str = r##"// ⟦MPSNative 声明本地方法；本文件是程序。|MPSNative declares the natives; this file is the program.⟧
 static final int    EARTH = 3;                       // ⟦0 = Sun .. 9 = Neptune|0 = Sun .. 9 = Neptune⟧
 static final double MU = 3.9860044147e14;            // ⟦m^3/s^2|m^3/s^2⟧
@@ -338,8 +450,8 @@ pub fn RocketTutorial() -> Element {
 
             div { class: "section-divider",
                 h2 { class: "section-heading", { t!("rkt-s4-title") } }
-                // No C frame: RKT_S4_C1 is a Java-side sketch whose launch body is elided.
                 div { class: "code-lang-group",
+                    pre { "data-lang": "c", code { { crate::code_loc::loc(RKT_S4_C1_C) } } }
                     pre { "data-lang": "jni", code { { crate::code_loc::loc(RKT_S4_C1) } } }
                     pre { "data-lang": "ffm", code { { crate::code_loc::loc(RKT_S4_C1_FFM) } } }
                     pre { "data-lang": "rust", code { { crate::code_loc::loc(RKT_S4_C1_RUST) } } }

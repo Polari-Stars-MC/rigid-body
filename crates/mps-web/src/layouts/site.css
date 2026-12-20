@@ -251,6 +251,7 @@ strong { color: var(--ink); font-weight: 600; }
   background: var(--panel-2); border: 1px solid var(--border-strong); border-radius: 12px;
   box-shadow: var(--shadow);
 }
+.lang-menu:not([open]) > .lang-list { display: none; }
 .lang-item {
   display: flex; align-items: center; gap: 9px; padding: 9px 12px; border-radius: 8px;
   color: var(--dim); font-size: 14px; text-decoration: none;

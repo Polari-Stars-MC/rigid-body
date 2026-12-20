@@ -271,3 +271,4 @@ log: 2026-12-19 19:31:43 - [Split the tutorial sidebar into four groups and add 
 log: 2026-12-19 22:10:46 - [Add fifteen chapters and a multi-language code switch](logs/2026-12-19_22-10-46.md).
 log: 2026-12-20 03:35:05 - [Give every tutorial four code languages and fix the language switch](logs/2026-12-20_03-35-05.md).
 log: 2026-12-20 14:26:41 - [Localize code comments with the site language](logs/2026-12-20_14-26-41.md).
+log: 2026-12-20 15:41:50 - [Repair the site language switch and the code language switch](logs/2026-12-20_15-41-50.md).

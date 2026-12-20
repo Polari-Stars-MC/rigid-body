@@ -82,6 +82,78 @@ if (fluidGetBackend(world, fluid, backend.address())) {
     boolean hasDevice = backend.get(ValueLayout.JAVA_BYTE, 12) != 0;
     System.out.printf("backend=%d gpu=%b reason=%d device=%b%n", code, onGpu, reason, hasDevice);
 }"##;
+// The same frame through the C ABI: rigid_body.h declares every entry.
+const SPC_S5_C1_C: &str = r##"/* ⟦spectrum.c —— 通过 C ABI 的帧循环；rigid_body.h 声明了每个入口。|spectrum.c -- the frame loop through the C ABI; rigid_body.h declares every entry.⟧ */
+#include <stdint.h>
+#include <stdio.h>
+
+#include "rigid_body.h"
+
+#define DT (1.0 / 60.0)
+
+int main(void) {
+    struct WorldHandle *world = world_create((struct Vec3){ 0.0, -9.81, 0.0 });
+    if (world == NULL) {
+        fprintf(stderr, "world: %s\n", last_error_message());
+        return 1;
+    }
+
+    uint32_t fluid = fluid_create(world, 0.0, -9.81, 0.0,
+                                  0.25, 2000.0, 1000.0, 0.01, 0.02);
+    if (fluid == UINT32_MAX) {
+        fprintf(stderr, "fluid_create: %s\n", last_error_message());
+        world_destroy(world);
+        return 1;
+    }
+
+    /* ⟦16^3 的块，每个 1 g；页面上的 80 x 80 x 16 粒子池是同一个调用|A 16^3 block, 1 g each; the page's 80 x 80 x 16 pool is the same call⟧ */
+    /* ⟦的 10 万颗粒版本，这里保持较小，以便纯 CPU 运行也能完成。|at 100k particles, kept smaller here so a CPU-only run finishes.⟧ */
+    for (uint32_t i = 0; i < 16; i++)
+        for (uint32_t j = 0; j < 16; j++)
+            for (uint32_t k = 0; k < 16; k++)
+                if (fluid_add_particle(world, fluid, i * 0.1, 5.0 + k * 0.1, j * 0.1,
+                                       0.0, 0.0, 0.0, 1.0e-3) == UINT32_MAX) {
+                    fprintf(stderr, "particle: %s\n", last_error_message());
+                    world_destroy(world);
+                    return 1;
+                }
+
+    /* ⟦力队列部分是第 2 步布局的宿主内存；这一帧|The force-queue half is host memory laid out in step 2; this frame⟧ */
+    /* ⟦保持顺序：先刚体，再流体，最后光谱。|keeps the order: rigid bodies, then the fluid, then the spectrum.⟧ */
+    struct Vec3 origin = { 0.0, 8.0, -6.0 };
+    struct Vec3 direction = { 0.0, -0.35, 1.0 };
+    double r = 0.0, g = 0.0, b = 0.0;
+
+    for (int f = 0; f < 600; f++) {
+        world_step(world, DT);                  /* ⟦刚体|rigid bodies⟧ */
+        if (!fluid_step(world, fluid, DT)._0) { /* ⟦粒子云（力场在此应用）|particle cloud (force fields apply here)⟧ */
+            fprintf(stderr, "fluid_step refused\n");
+            world_destroy(world);
+            return 1;
+        }
+        if (f % 20 != 0) continue;
+
+        struct Bool ok = tyndall_spectral_full_from_world(
+            world,
+            TYNDALL_SOURCE_FLUID, fluid,        /* ⟦直接从世界中读取颗粒|read the particles straight out of the world⟧ */
+            origin, direction,                  /* ⟦射线原点、射线方向|ray origin, ray direction⟧ */
+            12.0,                               /* ⟦射线长度|ray length⟧ */
+            0.25,                               /* ⟦平滑半径，与 SPH h 匹配|smoothing radius, match the SPH h⟧ */
+            0.9, 2.2, 5.4,                      /* ⟦sigma_sca r/g/b —— 蓝色更强 = 偏蓝的烟|sigma_sca r/g/b -- stronger at blue = bluish smoke⟧ */
+            1.0, 2.5, 6.0,                      /* ⟦sigma_ext r/g/b|sigma_ext r/g/b⟧ */
+            0.6,                                /* ⟦Henyey-Greenstein 各向异性 g|Henyey-Greenstein anisotropy g⟧ */
+            1.0, 1.0, 1.0,                      /* ⟦光照 rgb|light rgb⟧ */
+            32,                                 /* ⟦每段采样数|samples per segment⟧ */
+            3,                                  /* ⟦多次散射阶数；1 = 单次散射|multiple-scattering orders; 1 = single scattering⟧ */
+            0.5,                                /* ⟦geometric_factor|geometric_factor⟧ */
+            &r, &g, &b);
+        if (ok._0)
+            printf("frame %3d  rgb %.4f %.4f %.4f\n", f, r, g, b);
+    }
+
+    world_destroy(world);
+    return 0;
+}"##;
 const SPC_S5_C1: &str = r##"MemorySegment rgb = arena.allocate(24);                   // ⟦三个 f64：r / g / b|three f64: r / g / b⟧
 
 for (int f = 0; f < 600; f++) {
@@ -525,8 +597,8 @@ pub fn SpectrumTutorial() -> Element {
 
             div { class: "section-divider",
                 h2 { class: "section-heading", { t!("spc-s5-title") } }
-                // No C frame: SPC_S5_C1 continues the Java-only force-queue setup of step 2.
                 div { class: "code-lang-group",
+                    pre { "data-lang": "c", code { { crate::code_loc::loc(SPC_S5_C1_C) } } }
                     pre { "data-lang": "jni", code { { crate::code_loc::loc(SPC_S5_C1) } } }
                     pre { "data-lang": "ffm", code { { crate::code_loc::loc(SPC_S5_C1_FFM) } } }
                     pre { "data-lang": "rust", code { { crate::code_loc::loc(SPC_S5_C1_RUST) } } }

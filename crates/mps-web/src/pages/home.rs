@@ -6,17 +6,30 @@ use unic_langid::langid;
 
 /// Detect the requested UI language for SSR rendering.
 ///
-/// Preference order (all server-readable, none require a URL change):
-/// 1. `lang` cookie — set by the lang toggle (survives reload with the URL
-///    staying `/`, which sidesteps GitHub-Pages `?lang=` routing issues).
-/// 2. legacy `?lang=` query (kept for backward-compatible deep links; the
-///    client script migrates it into a cookie on first load).
+/// Preference order:
+/// 1. explicit `?lang=` query — the language menu links to it, so a choice
+///    always wins even when cookie writes are blocked.
+/// 2. `lang` cookie — set by the client script, which strips the query afterwards.
 ///
 /// Falls back to `zh-CN`.
 fn detect_lang() -> LanguageIdentifier {
     if let Some(ctx) = FullstackContext::current() {
         let parts = ctx.parts_mut();
-        // 1) cookie
+        // 1) explicit URL query: an <a href="/?lang=..."> choice always wins
+        if let Some(query) = parts.uri.query() {
+            for pair in query.split('&') {
+                let mut it = pair.splitn(2, '=');
+                if let (Some(key), Some(val)) = (it.next(), it.next()) {
+                    if key == "lang" && val == "en" {
+                        return langid!("en");
+                    }
+                    if key == "lang" && val == "zh-CN" {
+                        return langid!("zh-CN");
+                    }
+                }
+            }
+        }
+        // 2) cookie: the client script stores the choice here and strips the query
         if let Some(s) = parts
             .headers
             .get(dioxus_fullstack::http::header::COOKIE)
@@ -29,20 +42,6 @@ fn detect_lang() -> LanguageIdentifier {
                         return langid!("en");
                     }
                     if k == "lang" && v == "zh-CN" {
-                        return langid!("zh-CN");
-                    }
-                }
-            }
-        }
-        // 2) legacy URL query
-        if let Some(query) = parts.uri.query() {
-            for pair in query.split('&') {
-                let mut it = pair.splitn(2, '=');
-                if let (Some(key), Some(val)) = (it.next(), it.next()) {
-                    if key == "lang" && val == "en" {
-                        return langid!("en");
-                    }
-                    if key == "lang" && val == "zh-CN" {
                         return langid!("zh-CN");
                     }
                 }

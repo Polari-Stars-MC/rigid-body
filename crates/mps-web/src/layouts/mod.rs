@@ -180,30 +180,36 @@ const CLIENT_JS: &str = r##"
     // Migrate any legacy ?lang= deep link into cookie + localStorage, then
     // strip the query so the URL stays clean. The click handler is delegated
     // on `document` (not bound per node) so it survives any DOM rebuild.
+    function readCookie() {
+      try { return document.cookie; } catch (e) { return ''; }
+    }
+    function writeCookie(lang) {
+      try { document.cookie = 'lang=' + lang + ';path=/;max-age=31536000'; } catch (e) {}
+    }
     var legacy = new URLSearchParams(location.search).get('lang');
     if (legacy === 'en' || legacy === 'zh-CN') {
       var params = new URLSearchParams(location.search);
       params.delete('lang');
       var cleanUrl = location.pathname + (params.size ? '?' + params.toString() : '') + location.hash;
-      var chosen = document.querySelector('.lang-item.is-active');
-      document.cookie = 'lang=' + legacy + ';path=/;max-age=31536000';
+      writeCookie(legacy);
       try { localStorage.setItem('lang', legacy); } catch (e) {}
-      if (chosen && chosen.dataset.lang !== legacy && document.cookie.split('; ').includes('lang=' + legacy)) {
-        location.replace(cleanUrl);
-        return;
-      }
       history.replaceState(null, '', cleanUrl);
     }
-    var cookie = document.cookie.match(/(?:^|;\s*)lang=(en|zh-CN)\b/);
+    var cookie = readCookie().match(/(?:^|;\s*)lang=(en|zh-CN)\b/);
     root.lang = cookie && cookie[1] === 'en' ? 'en' : 'zh-CN';
     document.addEventListener('click', function (e) {
+      var menu = e.target.closest ? e.target.closest('.lang-menu') : null;
+      if (!menu) {
+        var other = document.querySelector('.lang-menu[open]');
+        if (other) { other.open = false; }
+      }
       var item = e.target.closest ? e.target.closest('.lang-item') : null;
       if (!item) { return; }
       e.preventDefault();
       var lang = item.getAttribute('data-lang') || 'zh-CN';
-      document.cookie = 'lang=' + lang + ';path=/;max-age=31536000';
+      writeCookie(lang);
       try { localStorage.setItem('lang', lang); } catch (err) {}
-      location.reload();
+      location.href = '/?lang=' + encodeURIComponent(lang);
     });
 
     // ---- Mobile drawer ----------------------------------------------------
@@ -449,8 +455,14 @@ const CLIENT_JS: &str = r##"
           if (frame.getAttribute('data-lang') === codeLang) { match = frame; }
         });
         var active = match || first;
+        var note = match ? '' : ' (no ' + (CODE_LABEL[codeLang] || codeLang) + ' for this block)';
         Array.prototype.forEach.call(frames, function (frame) {
           frame.classList.toggle('is-active', frame === active);
+          var lab = frame.querySelector('.code-lang');
+          if (lab) {
+            var base = lab.getAttribute('data-base') || lab.textContent || '';
+            lab.textContent = base + (frame === active ? note : '');
+          }
         });
       });
     }
@@ -470,6 +482,7 @@ const CLIENT_JS: &str = r##"
       var label = document.createElement('span');
       label.className = 'code-lang';
       label.textContent = CODE_LABEL[declared] || LANG_LABEL[lang] || ui.codeText || 'Text';
+      label.setAttribute('data-base', label.textContent);
       var btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'copy-btn';
