@@ -141,6 +141,13 @@ const NAV: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
+        "nav-group-tutorials-performance",
+        &[
+            ("sec-tutorial-performance", "nav-tutorial-performance"),
+            ("sec-tutorial-highrise", "nav-tutorial-highrise"),
+        ],
+    ),
+    (
         "nav-group-jni",
         &[
             ("sec-debug-replay", "nav-debug-replay"),

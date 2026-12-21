@@ -3905,7 +3905,7 @@ nav-tutorial-neutron-star = 双中子星与脉冲星
 bm-s7-title = 7. 从圆轨道到 ISCO
 bm-s7-p1 = 第 6 节的程序只走四圈圆轨道。`crates/mps-test/examples/black_hole_merger_dump.rs` 加入领头阶辐射反作用：每一步读出间距 a 与相对速度，写出 t、a、f_gw、410 Mpc 处的应变以及两个天体的位置，然后按 da/dt = -(64/5) G^3 m1 m2 M / (c^5 a^3) 把相对速度乘以 1 - |da/dt| dt / (2a)。之后再按质量比重新分配速度，总动量保持为零。运行止于史瓦西 ISCO：a_ISCO = 6 G M / c^2 = 575.901 km，此时 f_gw = 67.647 Hz。
 bm-s7-p2 = CSV 表头为 `t_s,a_km,f_gw_hz,strain,x1_km,y1_km,x2_km,y2_km,v_rel_kms`。第一行是第 2 节的轨道：1297.656 km、20.000 Hz、410 Mpc 处应变 5.546683e-22。最后一行是 823 步、0.823000 s 之后的 575.410 km、67.734 Hz、1.250880e-21。它比公式窗口 t_c(20 Hz) - t_c(ISCO) = 0.845441 - 0.032797 = 0.812644 s 多 0.010356 s；这一差异来自离散时间步对圆轨道施加阻尼时注入的少量偏心率，不是数值相对论波形。
-bm-s7-p3 = 运行：`cargo run --release -p mps-test --example black_hole_merger_dump`。`python crates/mps-test/scripts/render_blackhole.py` 把 CSV 变成 `target/merge/black_hole_merger.gif` 与 `.webp`：按真实史瓦西半径（106.3 km 与 85.6 km）画视界圆、带渐隐的轨道尾迹，并逐帧显示 t、间距、f_gw 与应变。
+bm-s7-p3 = 运行：`cargo run --release -p mps-test --example black_hole_merger_dump`，它会写出 `target/merge/black_hole_merger_frames.csv`，包含每一步的 `t_s`、间距、`f_gw_hz`、应变以及两个天体的位置。
 bm-s7-note = 示例使用显式速度 Verlet 路径。对两个都在动的 n 体源，Yoshida4 会把另一个源固定在步初位置：在当前树上，同一组 20 Hz 轨道 100 步后会增长到 1549.061 km，而 Verlet 保持教程给出的值（600 步后 1297.659 km、81533.881 km/s）。这是引擎侧有待修复的限制，不是物理本身的性质。
 ns-tag = // 教程 · 双中子星
 ns-title = 双中子星旋近：四极阻尼、脉冲星时钟与引擎能跟到哪一步
@@ -3914,7 +3914,7 @@ ns-intro = 本章把引擎实验 `neutron_star_binary_dump` 与公式层对照�
 ns-intro-note = 这里全部是点质量四极近似加闭式脉冲星标量。旋近在 ISCO 截止（2.8 倍太阳质量时为 24.808 km），刚好在两个 12 km 半径的 24 km 接触间距之外；没有并合残骸、中微子辐射或磁制动。
 ns-s1-title = 1. 从 100 Hz 到 ISCO
 ns-s1-p1 = 初始圆轨道间距由开普勒第三定律给出：f_gw = 100 Hz 时 a = (G M / (pi f_gw)^2)^(1/3) = 155.571 km，相对速度 48,873.963 km/s。示例 `neutron_star_binary_dump` 每步按圆轨道 Peters–Mathews 公式把相对速度乘以 1 - |da/dt| dt / (2a)，保持质心速度分配，止于史瓦西 ISCO：a_ISCO = 6 G M / c^2 = 24.808 km（f_gw = 1,570.372 Hz）。
-ns-s1-p2 = dt = 2e-5 s 的显式 Verlet 路径一共跑 107,926 步、2.158520 s，对应公式窗口 t_c(100 Hz) - t_c(ISCO) = 2.159513 - 0.001396 = 2.158117 s。最后一行导出数据为 a = 24.773 km、f_gw = 1,573.737 Hz，10 Mpc 处应变为 2.236451e-21；第一行为 155.571 km、100.000 Hz、3.561267e-22。示例写出 target/merge/neutron_star_binary_frames.csv 并打印脉冲星诊断，`render_neutron.py` 负责画图。
+ns-s1-p2 = dt = 2e-5 s 的显式 Verlet 路径一共跑 107,926 步、2.158520 s，对应公式窗口 t_c(100 Hz) - t_c(ISCO) = 2.159513 - 0.001396 = 2.158117 s。最后一行导出数据为 a = 24.773 km、f_gw = 1,573.737 Hz，10 Mpc 处应变为 2.236451e-21；第一行为 155.571 km、100.000 Hz、3.561267e-22。示例写出 target/merge/neutron_star_binary_frames.csv 并打印脉冲星诊断。
 ns-s2-title = 2. 脉冲星自转减速诊断
 ns-s2-p1 = `mps_formula::high_energy_astro` 把周期及其导数变成三个观测量：特征年龄 P/(2 Pdot)、自转减速光度 4 pi^2 I Pdot / P^3，以及偶极表面磁场 sqrt(3 mu_0 c^3 I P Pdot / (32 pi^3 R^6))，采用标准转动惯量 1e38 kg·m² 与 12 km 半径。
 ns-s2-p2 = 对蟹状星云量级脉冲星（P = 33 ms，Pdot = 4.2e-13 s/s），这些函数给出年龄 1.245e3 yr、光度 4.614e31 W、表面磁场 2.180e8 T；对回收毫秒脉冲星（P = 2 ms，Pdot = 1e-19 s/s）给出 3.169e8 yr、4.935e28 W、2.619e4 T。这些是自转减速标量，不是射电光变曲线；双星里的两颗星按 1.4 倍太阳质量点质量建模，并不等同于这里引用的具体脉冲星。
@@ -3928,11 +3928,11 @@ ns-s4-p3 = 世界用轨道积分 1 = Verlet，而不是 2 = Yoshida4。对两个
 ns-s4-note = 构建链接：C 与 JNI 宿主链接 mps-jni cdylib（`-l:libmps.so`，Windows 下为 mps.dll）；FFM 宿主打开同一个 cdylib 并检查 `abi_supports_ffm`。用到的 JNI 方法是 `cosmosWorldCreate`、`cosmosSatelliteBuilder`、`cosmosWorldInsertBodyAsGravitySource`、`cosmosWorldStep`、`cosmosBodyTranslationOut`、`cosmosBodyLinvelOut` 和 `cosmosWorldDestroy`。
 bl-s7-title = 7. 实验二进制
 bl-s7-p1 = 前面章节手工放置调用；`crates/mps-test/examples` 下有两个二进制把气球实验端到端跑完，且不需要宿主语言：`balloon_collision_dump` 让脆性气球落向地面并把粒子与边导出到 `target/merge/balloon_frames.csv`（行格式 `P,frame,body,index,x,y,z` 与 `E,frame,body,a,b`），`balloon_sweep` 做参数扫描并打印 tear/speed/edges 列。两者在 `core` 特性下直接使用 `mps_core`。
-bl-s7-p2 = 在工作区根目录运行：`cargo run --release -p mps-test --example balloon_collision_dump`（用 `BALLOON_CSV` 覆盖输出路径）以及 `cargo run --release -p mps-test --example balloon_sweep`。`python crates/mps-test/scripts/render_vertices.py` 通过 `VERT_CSV` 读取顶点 CSV，并把 GIF 与 WebP 写到 `VERT_OUT`（默认：`target/merge/solid_split_frames.csv` 到 `target/merge/official_vertices`）。
-bl-s7-p3 = 这四个实验（气球、气球扫描、实心球、实心撕裂）就是旧 fast-interaction 分支发布的那一批；移植时把 `chunks_exact` 换成 `as_chunks`，清理了死局部变量，并让渲染脚本从 CSV 读取最后一帧而不是写死帧数。
-tr-s7-title = 7. 实心实验与顶点渲染器
+bl-s7-p2 = 在工作区根目录运行：`cargo run --release -p mps-test --example balloon_collision_dump`（用 `BALLOON_CSV` 覆盖输出路径）以及 `cargo run --release -p mps-test --example balloon_sweep`。前者写出 CSV，后者打印扫描表；两者都不需要额外工具。
+bl-s7-p3 = 这四个实验（气球、气球扫描、实心球、实心撕裂）就是旧 fast-interaction 分支发布的那一批；移植时把 `chunks_exact` 换成 `as_chunks`，并清理了死局部变量。
+tr-s7-title = 7. 实心实验
 tr-s7-p1 = `crates/mps-test/examples` 下另外两个二进制走体积实心路径：`solid_ball_dump` 让两个实心四面体球碰撞，并写出 `target/merge/solid_ball_frames.csv`（`P,frame,body,index,x,y,z` 与 `T,frame,body,a,b,c`）；`solid_split_dump` 找出官方撕裂路径生成的每个碎片并按母体一侧分组，额外写出 `B,frame,body,parent` 行到 `target/merge/solid_split_frames.csv`。两者只使用 `mps_core` 与 `core` 特性。
-tr-s7-p2 = `render_vertices.py` 读取顶点 CSV（默认是官方撕裂导出；其它文件用 `VERT_CSV` 指定），从数据本身取最后一帧，用固定的 yaw/pitch 投影并输出 GIF 与 WebP 到 `VERT_OUT`。默认输出为 `target/merge/official_vertices.gif` 与 `.webp`。示例运行：`cargo run --release -p mps-test --example solid_split_dump` 等。
+tr-s7-p2 = 示例运行：`cargo run --release -p mps-test --example solid_split_dump` 等；每个示例按上一段的格式写出 CSV，每帧每个粒子或四面体一行。
 tr-s7-p3 = 官方撕裂示例读回的是撕裂回调创建的真实碎片刚体，所以画面展示的是引擎的真实输出，而不是重新模拟的副本；这正是上文所述碎片镜像的实战对应物。
 # --- three-body tutorial ---
 nav-tutorial-three-body = 三体 8 字形轨道
@@ -3940,7 +3940,7 @@ tb-tag = // 教程 · 三体 8 字形
 tb-title = 三体 8 字形轨道：等质量、一个周期解，以及能保持形状的积分器
 tb-desc = 三个等质量太阳质量天体在 cosmos 世界里沿 Chenciner–Montgomery 8 字形轨道运动；示例 `three_body_dump` 让它与一个平移了 1e-6 个长度单位的孪生世界一起跑三个周期，并把两套轨迹写入 CSV。
 tb-intro = 这是第三个空间实验：在圆轨道双星和它的旋近之后，同一套 N 体相互吸引被用于真正的三体构型。8 字形是等质量天体的已知周期解；示例测量引擎在三个周期内保持它的程度，以及一个极小初始平移如何传播。尺度选得使引擎的 10 s 最大步长仍能分辨轨道。
-tb-intro-note = 全部是牛顿点质量引力加一个速度 Verlet 步。该轨道是周期测试案例，不是对真实恒星系统的断言；0.01 AU 的长度单位和 5 s 步长是数值设置。示例并排运行孪生世界；渲染器画名义运行。
+tb-intro-note = 全部是牛顿点质量引力加一个速度 Verlet 步。该轨道是周期测试案例，不是对真实恒星系统的断言；0.01 AU 的长度单位和 5 s 步长是数值设置。示例并排运行孪生世界，并把两套轨迹写入 CSV。
 tb-s1-title = 1. 初始条件与单位
 tb-s1-p1 = 在 G = m = 1 单位下，8 字形解为 x = (±0.97000436, ∓0.24308753), (0, 0)，v = (∓0.466203685, ∓0.43236573), (0.93240737, 0.86473146)。质量单位取 1 M_sun、长度单位取 0.01 AU 时，时间单位为 sqrt(L^3 / (G M_sun)) = 5022.57 s（1.395 h），速度单位 297.851 km/s，周期 6.32591398 个时间单位 = 8.8256 h。
 tb-s1-p2 = 示例用这些初始位置与速度创建三个 n 体引力源，并以 `OrbitIntegration::Verlet`、dt = 5 s 推进。在该步长下 6,354 步覆盖一个周期，19,064 步覆盖写入 CSV 的三个周期。长度单位取 0.01 AU 而不是 1 AU，是为了让 dt = 5 s 只占周期的一小部分，同时仍低于引擎的 10 s 步长上限。
@@ -3949,9 +3949,127 @@ tb-s2-p1 = 归一化能量 E = Σ(1/2 |v_i|^2) - Σ 1/|r_i - r_j|，动量 P = �
 tb-s2-p2 = 步进路径在该引擎中很重要：对三个都在动的 n 体源，Yoshida4 会把其他源固定在步初位置，同一步长下三体运行比 Verlet 漂得更快。双星章节（黑洞教程第 7 节与中子星教程）解释同一限制；示例和四宿主程序都用轨道积分 1 = Verlet。
 tb-s3-title = 3. 三个周期后的 1e-6 平移
 tb-s3-p1 = 孪生世界把第一个天体的 x 平移 1e-6 个长度单位（1.496 km），其余完全相同。其初始能量与名义解相差 1.212e-6（归一化单位）。三个周期后两套位置的最大差为 3.681e-5 个长度单位，即 55.07 km，同时两套能量都保持在初始值约 1.5e-12 以内。因此在当前尺度下 8 字形仍是干净的周期轨道；实验测量的是小扰动的增长，而不是混沌地破坏轨道。
-tb-s3-p2 = `cargo run --release -p mps-test --example three_body_dump` 把名义与平移后的坐标写入 target/merge/three_body_frames.csv（单位 km；表头 `t_s,x1_km,y1_km,x2_km,y2_km,x3_km,y3_km,p1x_km,...,p3y_km`；`TB_CSV` 可覆盖路径）。`python crates/mps-test/scripts/render_threebody.py` 把名义轨迹画成 target/merge/three_body.gif 与 .webp。
+tb-s3-p2 = `cargo run --release -p mps-test --example three_body_dump` 把名义与平移后的坐标写入 target/merge/three_body_frames.csv（单位 km；表头 `t_s,x1_km,y1_km,x2_km,y2_km,x3_km,y3_km,p1x_km,...,p3y_km`；`TB_CSV` 可覆盖路径）。
 tb-s4-title = 4. 完整程序，四种宿主
 tb-s4-p1 = 下面的四个宿主程序从同一个 8 字形解出发，以 5 s 步长推进 900 步（4500 s，约为周期的 14%），Verlet 步进，每 300 步打印归一化能量与第一天体的位置。只用 cosmos C ABI；能量辅助函数用读回的位置与速度重算同一个求和。
 tb-s4-p2 = 第 300、600、900 步的预期行：E = -1.287142354428, -1.287142693000, -1.287142092653；天体 1 = (1,588,737.1 km, -159,712.7 km), (1,614,553.3 km, 49,028.8 km), (1,540,401.5 km, 257,199.0 km)。初始能量为 -1.287141991766。各宿主在打印位数上一致；Verlet 的能量误差是振荡的，不是每一步都为零。
 tb-s4-p3 = 世界参数：dt = 5 s、8 次求解迭代、0 个 ccd 子步、轨道积分 1 = Verlet、1 个 verlet 子步、软化 0.0。示例运行的三周期数据在第 3 节；这个四宿主程序是简短、可直接抄写的版本。构建链接与 JNI 名称同中子星教程：`cosmosWorldCreate`、`cosmosSatelliteBuilder`、`cosmosWorldInsertBodyAsGravitySource`、`cosmosWorldStep`、`cosmosBodyTranslationOut`、`cosmosBodyLinvelOut`、`cosmosWorldDestroy`，FFM 宿主另用 `abi_supports_ffm`。
 tb-s4-note = 与双星示例一样，这是牛顿引力加辛步进。更小的 dt 会减小能量振荡（示例已用 5 s；1 s 步长是四分之一，能量误差约小 16 倍）。8 字形是检验积分器对称性与守恒性的好案例，不是碰撞或并合案例。
+# --- performance and high-rise tutorials ---
+nav-group-tutorials-performance = 性能实战
+nav-tutorial-performance = 性能与规模测试
+nav-tutorial-highrise = 高楼跌落
+pf-tag = // 教程 · 性能实战
+pf-title = 性能实战：从一万个落体到 Vulkan 流体路径
+pf-desc = 用刚体自由落体示例测 10,000 个刚体、扫描线程数、跨过百万级门槛，并通过可加载 GPU 栈测量 f64 Vulkan 流体阶段。
+pf-intro = 本章把基准测试变成可复现的实战流程。示例都用 cargo run --release，并显式写出预热步数；下面的数字来自 Intel Core i7-8750H（6 核 12 线程）、16 GB 内存、Windows 10 与 rustc 1.100.1。换一台机器，绝对值会不同，但原因相同：内存带宽、接触、帧内串行部分以及 f64 设备路径。
+pf-intro-note = 除非标明范围，所有时间都是墙钟、单次运行。GPU 契约 v2 没有 rigid 阶段，所以刚体的 GPU 环境行只是加载了 GPU 库的 CPU 运行；只有流体行真正使用了设备。
+pf-s1-title = 1. 10,000 刚体自由落体装置
+pf-s1-p1 = free_fall_bench 在 25×20×20、间距 3 m 的格点上创建 10,000 个 1 kg 动态刚体，重力 (0, -9.81, 0)，无地面、无接触，全部保持唤醒。可选球碰撞体是每个刚体上的 0.5 m 半径球；3 m 间距保证它们永不相碰。运行格式为 free_fall_bench [bodies] [measured_steps] [warmup_steps] [variant]；variant 为 none、colliders 或 both，默认 10000 600 60 both。设置 FF_NO_SCALING=1 可跳过多出的 1,000 刚体对照。
+pf-s1-p2 = 600 个计时步（dt = 1/60 s，预热 60 步，共 11 s 仿真）的两次运行：无碰撞体 15.93 与 16.64 ms/步（1.59–1.66 µs/刚体·步）；带球碰撞体 23.31 与 29.48 ms/步（2.33–2.95 µs）。创建 10,000 个刚体耗时 17–27 ms。1,000 刚体对照在无/有碰撞体时分别为 1.04–1.25 ms 与 1.61–1.71 ms。11 s 后两种情况下第 0 号刚体都读到 vy = -107.91 m/s、dy = -593.73 m，说明重力积分一致。
+pf-s1-note = 10,000 个刚体时无碰撞体运行接近实时：600 步（10 s）在 9.6–10.0 s 内完成，而带球碰撞体需要 14–18 s。10,000 刚体的无碰撞体成本约为每个刚体·步 1.6 µs；即使没有接触，碰撞管线也会再加约一半。
+pf-s2-title = 2. 线程数：并行工作在哪里
+pf-s2-p1 = world_step 使用 rapier 的 parallel 特性和共享 rayon 线程池。线程池大小在进程启动时由 RAYON_NUM_THREADS 或 MPS_CORE_THREADS 决定；在第一次并行操作之前也可以调用 mps_core::rapier::parallel 的 set_thread_count(n)（C 侧函数是 parallel_set_thread_count 与 parallel_thread_count）。逐刚体的力计算只有超过 PAR_MIN_ITEMS = 128 个刚体才会切到线程池，所以小场景保持串行。
+pf-s2-p2 = 下表比较 10,000 到 1,000 万刚体时的 1 线程与 12 线程。范围表示两次运行，只有单个值时表示一次运行。无接触自由落体的并行工作很少；带碰撞体和接触密集的场景收益更明显。
+pf-s2-t1-h1 = 工作负载
+pf-s2-t1-h2 = 1 线程
+pf-s2-t1-h3 = 12 线程
+pf-s2-t1-h4 = 观察
+pf-s2-t1-r1c1 = 10,000 刚体，无碰撞体
+pf-s2-t1-r1c2 = 9.9–14.1 ms
+pf-s2-t1-r1c3 = 8.9–9.4 ms
+pf-s2-t1-r1c4 = 1.1–1.5×，噪声大
+pf-s2-t1-r2c1 = 10,000 刚体，球碰撞体
+pf-s2-t1-r2c2 = 23.8–24.2 ms
+pf-s2-t1-r2c3 = 15.8–16.2 ms
+pf-s2-t1-r2c4 = 约 1.5×
+pf-s2-t1-r3c1 = 1,000,000 刚体，无碰撞体
+pf-s2-t1-r3c2 = 1,139.66 ms
+pf-s2-t1-r3c3 = 1,170.22 ms
+pf-s2-t1-r3c4 = 本次运行没有收益
+pf-s2-t1-r4c1 = 1,000,000 刚体，球碰撞体
+pf-s2-t1-r4c2 = 1,384.51 ms
+pf-s2-t1-r4c3 = 1,223.64 ms
+pf-s2-t1-r4c4 = 约 13%
+pf-s2-t1-r5c1 = 10 × 1,000,000，无碰撞体
+pf-s2-t1-r5c2 = 1,119.9 ms/世界
+pf-s2-t1-r5c3 = 1,015.4 ms/世界
+pf-s2-t1-r5c4 = 约 10%
+pf-s2-p3 = 第一轮扫描还测了 2、4、6 线程：无碰撞体为 14.24、16.71、11.21 ms，带球碰撞体为 36.35、18.65、16.67 ms。两个注意点：在这台 Windows 机器上，10,000 刚体无碰撞体在完全相同的运行之间可以差 40%（例如 1 线程 14.05 vs 9.94 ms），且 2 线程带碰撞体是明显离群值；1M 无碰撞体的一次运行在 12 线程下也反而更慢。多测几次并同时报告中位数，不要只报最好看的均值。
+pf-s3-title = 3. 百万与千万刚体：内存墙
+pf-s3-p1 = 超过 10,000 个刚体后，示例切换到立方格点（side = ceil(cbrt(bodies))）：1,000,000 用 100×100×100。5 个计时步加 2 个预热步时，创建耗时 1.20–1.80 s。无碰撞体的单步均值是 1,139.66 ms（1 线程）、1,170.22 ms（12 线程）、1,021.57 ms（GPU 环境）；每个刚体·步 1.02–1.17 µs。峰值工作集 1.61–1.62 GB。每个刚体都带球时单步均值 1,223.64–1,384.51 ms（1.22–1.38 µs/刚体·步）。
+pf-s3-p2 = 尝试过单世界 10,000,000：free_fall_bench 10000000 2 1 none。峰值工作集达到 8.49 GB，运行十余分钟后仍停留在建体阶段；可用物理内存降到 0.68 GB，只能停止进程。按每个刚体约 1.6 KB 估算，10M 需要约 16 GB，也就是整台机器。按 1M 线性放大，10M 单步约 10.2–11.7 s，但这只是估算，不是实测。
+pf-s3-p3 = 这台机器上可行的千万级测试是：同一配置下顺序运行 10 个 1,000,000 刚体世界，每个世界 2 个计时步加 1 个预热步。10 个世界的建体总耗时分别为 11.61 / 11.48 / 11.35 s（1 线程 / 12 线程 / GPU 环境）；每个世界的单步均值为 1,119.9 / 1,015.4 / 1,010.5 ms，20,000,000 刚体·步的计时总计 22.40 / 20.31 / 20.21 s（0.893 / 0.985 / 0.990 M 刚体·步/s）。这只能说明吞吐量：它不是单个 10M 世界。
+pf-s4-title = 4. GPU 路径：f64 Vulkan 流体
+pf-s4-p1 = 可加载 GPU 契约是版本 2，只实现流体 pair 阶段和软体 strain limiter；没有 rigid 阶段，所以上面的刚体行从未使用设备。用 cargo build --release -p mps-gpu -p mps-vulkan 构建分发器与后端，然后设置 MPS_GPU_LIB、MPS_GPU_BACKEND_LIB 与 MPS_GPU_BACKEND=vulkan。cargo test -p mps-test --lib gpu:: 在这台机器上 50 个测试全部通过（含设备 parity）；设备是 NVIDIA GeForce GTX 1060，Vulkan，f64，workgroup 64，驱动 70.112.0。不设这些变量时，流体会以 CPU 原因码 10 回退到 CPU。
+pf-s4-t1-h1 = 粒子数
+pf-s4-t1-h2 = CPU ms/步
+pf-s4-t1-h3 = GPU ms/步
+pf-s4-t1-h4 = CPU/GPU
+pf-s4-t1-r1c1 = 512
+pf-s4-t1-r1c2 = 0.489
+pf-s4-t1-r1c3 = 1.038
+pf-s4-t1-r1c4 = 0.47×
+pf-s4-t1-r2c1 = 1,728
+pf-s4-t1-r2c2 = 1.239
+pf-s4-t1-r2c3 = 1.923
+pf-s4-t1-r2c4 = 0.64×
+pf-s4-t1-r3c1 = 4,096
+pf-s4-t1-r3c2 = 3.692
+pf-s4-t1-r3c3 = 8.342
+pf-s4-t1-r3c4 = 0.44×
+pf-s4-t1-r4c1 = 32,768
+pf-s4-t1-r4c2 = 32.669
+pf-s4-t1-r4c3 = 62.313
+pf-s4-t1-r4c4 = 0.52×
+pf-s4-t1-r5c1 = 1,000,000
+pf-s4-t1-r5c2 = 1,020.456
+pf-s4-t1-r5c3 = 1,929.997
+pf-s4-t1-r5c4 = 0.53×
+pf-s4-p2 = 流体示例把 CPU 运行的 GPU 模式设为 OFF，把设备运行设为 AUTO 且阈值 0；两者使用相同的立方晶格、0.5 m 光滑半径、2000 气体常数、1000 静止密度、0.05 粘度与 dt = 1/60 s。所有尺寸与 CPU 参考的最大相对差都是 0.000e0（容差 1e-12）。在这条 f64 路径上，GTX 1060 在每个测试尺寸都慢于 CPU，包括一百万个粒子（每步 1.02 vs 1.93 s）；设备路径在这里的用处是数值正确性，不是加速。
+pf-s5-title = 5. 报数前的检查清单
+pf-s5-p1 = 用 release 构建，计时前先预热，只用 Instant 包住 world_step（不含创建、CSV 写入或回读）；计时时关闭任何 CSV 导出；线程数在第一次并行调用前或通过环境变量设置；每个线程数独立进程；多跑几次并同时报告中位数、P95 与均值。记录刚体数、碰撞体变体、线程数、内存峰值与机器配置。
+pf-s5-p2 = 这些数字不包含：单世界 10M 单步耗时、刚体 GPU 路径、自由落体场景中的多关节或软体工作。接触密集的高楼场景是另一章；两个 1M 世界并不能替代一个 10M 世界。永远读取后端报告与错误码，不要猜哪条路径真正运行了。
+hri-tag = // 教程 · 高楼跌落
+hri-title = 300 m 高楼四周的 10,000 个胶囊：一个接触密集的刚体场景
+hri-desc = highrise_fall_bench 让 10,000 个人形胶囊从 300 m 高楼四面外墙跌向地面半空间，测量线程扫描并写出轨迹 CSV。
+hri-intro = 自由落体没有接触，这个场景有。塔楼是固定的 20×20×300 m 长方体，地面是 y = 0 的半空间，10,000 个刚体各是一个 70 kg、1.75 m 的胶囊，分布在四面外墙的 100 层上。碰撞与接触求解开启后，单步成本和线程扩展都与无接触基准很不一样。
+hri-intro-note = 这是合成的刚体场景：每个刚体一个胶囊，不是多关节布娃娃。它不使用 GPU 路径（契约 v2 没有 rigid 阶段），也没有破坏效果。数字来自 Intel i7-8750H（6 核 12 线程）上一次 540 步运行。
+hri-s1-title = 1. 手工搭建场景
+hri-s1-p1 = 塔楼 100 层、每层 3 m；四面墙每面 25 个刚体，所以 100×4×25 = 10,000 个。胶囊由 0.65 m 半段与 0.225 m 半径组成（高 1.75 m、宽 0.45 m）；其表面距墙面 0.125 m，中心的离地高度为 2.0 m + 3.0 m×楼层。每个刚体带 3 m/s 水平外向初速度，角速度为零。地面摩擦 0.6，塔楼 0.7，胶囊 0.45，恢复系数 0.05；所有刚体 can_sleep = false。
+hri-s1-p2 = 模拟 540 步 × 1/60 s = 9.0 s。顶层从 299 m 出发，约 7.8 s 落地，所以最后一秒包含地面接触与堆积相互作用。世界没有阻尼，除重力外没有外力。
+hri-s1-p3 = 改几何时有两个细节：沿墙间距要大于一个胶囊直径（0.45 m），墙外偏移要保持为正，否则第一次接触会碰到塔楼而不是地面。楼体碰撞体是普通长方体，可以换成空心或更细的形状而不改动刚体循环。
+hri-s2-title = 2. 线程扫描
+hri-s2-p1 = 用 release 构建并改变 RAYON_NUM_THREADS。HF_NO_CSV=1 把 CSV 写入器从计时循环中移除；单步计时只包住 world_step。每个线程数在独立进程中运行 540 步。
+hri-s2-p2 = 单步均值从 1 线程的 102.0 ms 降到 12 线程的 39.9 ms；9 s 仿真的总耗时从 55.1 s 降到 21.5 s。中位数与 P95 的改善大于均值（中位数 82.7 -> 30.4 ms，P95 211.4 -> 76.5 ms），因为所有配置的最大单步仍约 500 ms。
+hri-s2-t1-h1 = 线程数
+hri-s2-t1-h2 = 单步均值
+hri-s2-t1-h3 = 540 步总计
+hri-s2-t1-h4 = 加速比（均值）
+hri-s2-t1-r1c1 = 1
+hri-s2-t1-r1c2 = 102.046 ms
+hri-s2-t1-r1c3 = 55.105 s
+hri-s2-t1-r1c4 = 1.00×
+hri-s2-t1-r2c1 = 2
+hri-s2-t1-r2c2 = 65.210 ms
+hri-s2-t1-r2c3 = 35.214 s
+hri-s2-t1-r2c4 = 1.56×
+hri-s2-t1-r3c1 = 4
+hri-s2-t1-r3c2 = 48.343 ms
+hri-s2-t1-r3c3 = 26.105 s
+hri-s2-t1-r3c4 = 2.11×
+hri-s2-t1-r4c1 = 6
+hri-s2-t1-r4c2 = 43.611 ms
+hri-s2-t1-r4c3 = 23.550 s
+hri-s2-t1-r4c4 = 2.34×
+hri-s2-t1-r5c1 = 12
+hri-s2-t1-r5c2 = 39.890 ms
+hri-s2-t1-r5c3 = 21.541 s
+hri-s2-t1-r5c4 = 2.56×
+hri-s2-p3 = 加速会饱和：6 线程已经达到 2.34×，12 线程只再增加约 9%。步间重叠仍受串行接触建立与簿记限制。所有线程数的末态相同：y 在 [0.203, 3.344] m，8,346 个刚体低于 1.5 m，没有负 y；最小 0.203 m 是胶囊侧躺在地面上。
+hri-s3-title = 3. CSV 与观察重点
+hri-s3-p1 = 每 6 步写出每个刚体一行，列为 t_s、body、side、x_m、y_m、z_m。540 步得到 91 帧、910,000 行数据（约 31.6 MB），位于 target/merge/highrise_frames.csv。HF_NO_CSV=1 跳过它，HF_CSV 改路径。
+hri-s3-p2 = side 列 0 西、1 东、2 北、3 南。这些行就是普通 CSV，外部工具可以画运动；示例本身只打印计时与最终 y 范围，不附带渲染器。
+hri-s4-title = 4. 变体与限制
+hri-s4-p1 = 可以尝试：改变楼高或楼层数（想让刚体数仍为 10,000 就保持乘积不变）、改胶囊质量或摩擦/恢复系数、为顶层刚体开启 CCD，或用复合碰撞体做更像人的形状。地面半空间与固定塔楼让场景足够确定，可以比较线程数；但刚体胶囊仍是单个凸形状。
+hri-s4-note = 记住自由落体章节的内存规则：10,000 个胶囊只需几十 MB，但 1,000,000 个刚体约需 1.6 GB，10,000,000 个约需 16 GB。如果增大层数或体量，先看工作集再测。

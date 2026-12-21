@@ -156,3 +156,15 @@ required-features = ["cosmos"]
 [[example]]
 name = "three_body_dump"
 required-features = ["cosmos"]
+
+[[example]]
+name = "free_fall_bench"
+required-features = ["core"]
+
+[[example]]
+name = "gpu_bench"
+required-features = ["core"]
+
+[[example]]
+name = "highrise_fall_bench"
+required-features = ["core"]

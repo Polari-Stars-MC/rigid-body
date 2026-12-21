@@ -3907,7 +3907,7 @@ nav-tutorial-neutron-star = Binary neutron star and pulsars
 bm-s7-title = 7. From the circular orbit to the ISCO
 bm-s7-p1 = The section 6 program stops after four circular orbits. The example `crates/mps-test/examples/black_hole_merger_dump.rs` adds a leading-order radiation reaction: each step reads a and the relative speed, writes t, a, f_gw, the 410 Mpc strain and both positions, then scales the relative speed by 1 - |da/dt| dt / (2a) with da/dt = -(64/5) G^3 m1 m2 M / (c^5 a^3). The barycentric split is re-applied afterwards, so total momentum stays zero. The run stops at the Schwarzschild ISCO a_ISCO = 6 G M / c^2 = 575.901 km, where f_gw = 67.647 Hz.
 bm-s7-p2 = The CSV header is `t_s,a_km,f_gw_hz,strain,x1_km,y1_km,x2_km,y2_km,v_rel_kms`. The first row is the section 2 orbit: 1297.656 km, 20.000 Hz, 5.546683e-22 at 410 Mpc. The last row is 575.410 km, 67.734 Hz, 1.250880e-21, after 823 steps and 0.823000 s. That is 0.010356 s above the formula window t_c(20 Hz) - t_c(ISCO) = 0.845441 - 0.032797 = 0.812644 s; the difference is the slight eccentricity injected when a circular orbit is damped in discrete steps, not a numerical-relativity waveform.
-bm-s7-p3 = Run it with `cargo run --release -p mps-test --example black_hole_merger_dump`; `python crates/mps-test/scripts/render_blackhole.py` turns the CSV into `target/merge/black_hole_merger.gif` and `.webp`, with horizon circles at the real Schwarzschild radii (106.3 km and 85.6 km), fading orbital tails, and the per-frame t, separation, f_gw and strain.
+bm-s7-p3 = Run it with `cargo run --release -p mps-test --example black_hole_merger_dump`; it writes `target/merge/black_hole_merger_frames.csv` with the per-step `t_s`, separation, `f_gw_hz`, strain and both positions.
 bm-s7-note = The example uses the explicit velocity-Verlet path. With two moving n-body sources Yoshida4 holds the other source at its start-of-step pose: on this tree the same 20 Hz orbit grows to 1549.061 km after 100 steps, while Verlet keeps the tutorial's values (600 steps: 1297.659 km, 81533.881 km/s). That is an engine limitation to fix, not a property of the physics.
 ns-tag = // tutorial · binary neutron star
 ns-title = A binary neutron star inspiral: quadrupole damping, pulsar clocks, and what the engine can follow
@@ -3916,7 +3916,7 @@ ns-intro = This chapter pairs the engine experiment `neutron_star_binary_dump` w
 ns-intro-note = Everything here is a point-mass quadrupole approximation plus closed-form pulsar scalars. The inspiral stops at the ISCO (24.808 km for 2.8 solar masses), just outside the 24 km contact separation of two 12 km radii; no merger remnant, neutrino emission or magnetic braking is simulated.
 ns-s1-title = 1. From 100 Hz to the ISCO
 ns-s1-p1 = The initial circular separation follows Kepler's third law: at f_gw = 100 Hz, a = (G M / (pi f_gw)^2)^(1/3) = 155.571 km and the relative speed is 48,873.963 km/s. The example `neutron_star_binary_dump` then applies the circular Peters-Mathews decay each step by scaling the relative speed with 1 - |da/dt| dt / (2a), keeps the barycentric split, and stops at the Schwarzschild ISCO a_ISCO = 6 G M / c^2 = 24.808 km (f_gw = 1,570.372 Hz).
-ns-s1-p2 = With dt = 2e-5 s and the explicit Verlet path the run takes 107,926 steps and 2.158520 s against the formula window t_c(100 Hz) - t_c(ISCO) = 2.159513 - 0.001396 = 2.158117 s. The last dumped row has a = 24.773 km, f_gw = 1,573.737 Hz and a 10 Mpc strain of 2.236451e-21; the first row has 155.571 km, 100.000 Hz and 3.561267e-22. The example writes target/merge/neutron_star_binary_frames.csv and prints the pulsar diagnostics; render_neutron.py draws it.
+ns-s1-p2 = With dt = 2e-5 s and the explicit Verlet path the run takes 107,926 steps and 2.158520 s against the formula window t_c(100 Hz) - t_c(ISCO) = 2.159513 - 0.001396 = 2.158117 s. The last dumped row has a = 24.773 km, f_gw = 1,573.737 Hz and a 10 Mpc strain of 2.236451e-21; the first row has 155.571 km, 100.000 Hz and 3.561267e-22. The example writes target/merge/neutron_star_binary_frames.csv and prints the pulsar diagnostics.
 ns-s2-title = 2. Pulsar spin-down diagnostics
 ns-s2-p1 = `mps_formula::high_energy_astro` turns a period and its derivative into three observables: characteristic age P / (2 Pdot), spin-down luminosity 4 pi^2 I Pdot / P^3, and the dipolar surface field sqrt(3 mu_0 c^3 I P Pdot / (32 pi^3 R^6)), using a canonical moment of inertia 1e38 kg m^2 and a 12 km radius.
 ns-s2-p2 = For a Crab-like pulsar (P = 33 ms, Pdot = 4.2e-13 s/s) the functions return an age of 1.245e3 yr, a luminosity of 4.614e31 W and a surface field of 2.180e8 T. A recycled millisecond pulsar (P = 2 ms, Pdot = 1e-19 s/s) gives 3.169e8 yr, 4.935e28 W and 2.619e4 T. These are spin-down scalars, not a radio light curve; the binary's two stars are modelled as 1.4 solar-mass point masses, not as the specific pulsars quoted here.
@@ -3930,11 +3930,11 @@ ns-s4-p3 = The world is created with orbit integration 1 = Verlet, not 2 = Yoshi
 ns-s4-note = Build links: C and the JNI host link the mps-jni cdylib (`-l:libmps.so`, or mps.dll on Windows); the FFM host opens the same cdylib and checks `abi_supports_ffm`. The JNI methods used are `cosmosWorldCreate`, `cosmosSatelliteBuilder`, `cosmosWorldInsertBodyAsGravitySource`, `cosmosWorldStep`, `cosmosBodyTranslationOut`, `cosmosBodyLinvelOut` and `cosmosWorldDestroy`.
 bl-s7-title = 7. The experiment binaries
 bl-s7-p1 = The chapter above places calls by hand; two binaries under `crates/mps-test/examples` run the balloon experiment end to end and need no host language. `balloon_collision_dump` drops a brittle balloon onto a floor and dumps its particles and edges to `target/merge/balloon_frames.csv` (lines `P,frame,body,index,x,y,z` and `E,frame,body,a,b`), and `balloon_sweep` runs a parameter sweep and prints tear/speed/edges columns. Both use `mps_core` directly under the `core` feature.
-bl-s7-p2 = Run them from the workspace root: `cargo run --release -p mps-test --example balloon_collision_dump` (override the output path with `BALLOON_CSV`) and `cargo run --release -p mps-test --example balloon_sweep`. `python crates/mps-test/scripts/render_vertices.py` reads a vertex CSV through `VERT_CSV` and writes GIF and WebP to `VERT_OUT` (defaults: `target/merge/solid_split_frames.csv` to `target/merge/official_vertices`).
-bl-s7-p3 = These four experiments (balloon, balloon sweep, solid ball, solid split) are the same ones the old fast-interaction branch shipped; the port changed `chunks_exact` to `as_chunks`, trimmed dead locals and made the render script read the last frame from the CSV instead of a fixed count.
-tr-s7-title = 7. The solid experiments and the vertex renderer
+bl-s7-p2 = Run them from the workspace root: `cargo run --release -p mps-test --example balloon_collision_dump` (override the output path with `BALLOON_CSV`) and `cargo run --release -p mps-test --example balloon_sweep`. The first writes its CSV and the second prints its sweep table; neither needs another tool.
+bl-s7-p3 = These four experiments (balloon, balloon sweep, solid ball, solid split) are the same ones the old fast-interaction branch shipped; the port changed `chunks_exact` to `as_chunks` and trimmed dead locals.
+tr-s7-title = 7. The solid experiments
 tr-s7-p1 = Two more binaries under `crates/mps-test/examples` follow the volumetric solid path: `solid_ball_dump` drops two solid tetrahedral spheres and writes `target/merge/solid_ball_frames.csv` (`P,frame,body,index,x,y,z` and `T,frame,body,a,b,c`), while `solid_split_dump` discovers the fragments the official tear path spawns and groups them by parent side, additionally writing `B,frame,body,parent` rows to `target/merge/solid_split_frames.csv`. Both use only `mps_core` and the `core` feature.
-tr-s7-p2 = `render_vertices.py` reads vertex CSVs (default: the official split dump; set `VERT_CSV` for another file), takes the last frame from the data, projects with a fixed yaw/pitch and writes a GIF and a WebP under `VERT_OUT`. The default outputs are `target/merge/official_vertices.gif` and `.webp`. Run the examples with `cargo run --release -p mps-test --example solid_split_dump` and so on.
+tr-s7-p2 = Run the examples with `cargo run --release -p mps-test --example solid_split_dump` and so on; each writes the CSV described in the previous paragraph, with one row per particle or tetrahedron per frame.
 tr-s7-p3 = The official split example reads back the fragment rigid bodies the tear callback creates, so the picture shows the engine's actual output rather than a re-simulated copy; this is the practical counterpart of the fragment mirror described above.
 # --- three-body tutorial ---
 nav-tutorial-three-body = Three-body figure-eight
@@ -3942,7 +3942,7 @@ tb-tag = // tutorial · three-body figure-eight
 tb-title = A three-body figure-eight: equal masses, one periodic orbit, and an integrator that keeps its shape
 tb-desc = Three equal solar-mass bodies follow the Chenciner-Montgomery figure-eight in a cosmos world; the example `three_body_dump` runs it for three periods alongside a twin shifted by 1e-6 length units and writes both trajectories to CSV.
 tb-intro = This chapter is the third space experiment: after the circular binary and its inspiral, the same N-body mutual attraction is used for a genuinely three-body configuration. The figure-eight is a known periodic solution of equal masses; the example measures how well the engine holds it over three periods and how a tiny initial shift propagates. The scale is chosen so the engine's 10 s maximum step still resolves the orbit.
-tb-intro-note = Everything is Newtonian point-mass gravity with a velocity-Verlet step. The orbit is a periodic test case, not a claim about real stellar systems; the 0.01 AU length unit and 5 s step are a numerical setup. The example runs the twin worlds side by side; the renderer draws the nominal run.
+tb-intro-note = Everything is Newtonian point-mass gravity with a velocity-Verlet step. The orbit is a periodic test case, not a claim about real stellar systems; the 0.01 AU length unit and 5 s step are a numerical setup. The example runs the twin worlds side by side and writes both trajectories to a CSV.
 tb-s1-title = 1. The initial conditions and the units
 tb-s1-p1 = In units G = m = 1 the eight-shaped solution is x = (±0.97000436, ∓0.24308753), (0, 0) and v = (∓0.466203685, ∓0.43236573), (0.93240737, 0.86473146). With one mass unit of 1 M_sun and a length unit of 0.01 AU, the time unit is sqrt(L^3 / (G M_sun)) = 5022.57 s (1.395 h), the velocity unit is 297.851 km/s and the period is 6.32591398 time units = 8.8256 h.
 tb-s1-p2 = The example builds three n-body gravity sources with those initial positions and velocities and steps them with `OrbitIntegration::Verlet` at dt = 5 s. At that step 6,354 steps cover one period and 19,064 steps cover the three periods written to the CSV. The length unit is 0.01 AU rather than 1 AU so that dt = 5 s is a small fraction of a period while staying below the engine's 10 s step ceiling.
@@ -3951,9 +3951,127 @@ tb-s2-p1 = The normalized energy is E = sum(1/2 |v_i|^2) - sum(1/|r_i - r_j|) an
 tb-s2-p2 = The step path matters for this engine: with three moving n-body sources Yoshida4 holds the other sources at their start-of-step poses, and a three-body run drifts faster than Verlet at the same dt. The binary chapters (the black-hole chapter section 7 and the neutron-star chapter) explain the same limitation; the example and the four-host program use orbit integration 1 = Verlet.
 tb-s3-title = 3. A 1e-6 shift after three periods
 tb-s3-p1 = The twin world starts with the first body's x shifted by 1e-6 length units (1.496 km), everything else identical. Its initial energy differs by 1.212e-6 in the normalized units. After three periods the maximum position difference between the two runs is 3.681e-5 length units, or 55.07 km, while both energies stay within about 1.5e-12 of their starting values. The figure-eight therefore stays a clean periodic orbit at this scale; the experiment measures the growth of a small perturbation, not a chaotic destruction of the orbit.
-tb-s3-p2 = `cargo run --release -p mps-test --example three_body_dump` writes target/merge/three_body_frames.csv with the nominal and shifted coordinates in km (header `t_s,x1_km,y1_km,x2_km,y2_km,x3_km,y3_km,p1x_km,...,p3y_km`; `TB_CSV` overrides the path). `python crates/mps-test/scripts/render_threebody.py` draws the nominal trajectories as target/merge/three_body.gif and .webp.
+tb-s3-p2 = `cargo run --release -p mps-test --example three_body_dump` writes target/merge/three_body_frames.csv with the nominal and shifted coordinates in km (header `t_s,x1_km,y1_km,x2_km,y2_km,x3_km,y3_km,p1x_km,...,p3y_km`; `TB_CSV` overrides the path).
 tb-s4-title = 4. The complete program, four hosts
 tb-s4-p1 = The four host programs below start the same figure-eight, step 900 times at 5 s (4500 s, 14 percent of a period) with Verlet, and print the normalized energy and the first body's position every 300 steps. Only the cosmos C ABI is used; the energy helper recomputes the same sum from the positions and velocities it reads back.
 tb-s4-p2 = Expected lines at steps 300, 600 and 900: E = -1.287142354428, -1.287142693000, -1.287142092653; body 1 = (1,588,737.1 km, -159,712.7 km), (1,614,553.3 km, 49,028.8 km), (1,540,401.5 km, 257,199.0 km). The initial energy is -1.287141991766. Values agree to the printed digits between hosts; Verlet energy error oscillates, it does not vanish at every step.
 tb-s4-p3 = The world uses dt = 5 s, 8 solver iterations, 0 ccd substeps, orbit integration 1 = Verlet, 1 verlet substep and softening 0.0. The example run's three-period numbers live in section 3; this four-host program is the short, copyable version. Build links and JNI names are the same as in the neutron-star chapter: `cosmosWorldCreate`, `cosmosSatelliteBuilder`, `cosmosWorldInsertBodyAsGravitySource`, `cosmosWorldStep`, `cosmosBodyTranslationOut`, `cosmosBodyLinvelOut`, `cosmosWorldDestroy`, plus `abi_supports_ffm` for the FFM host.
 tb-s4-note = Like the binary examples, this is Newtonian gravity plus a symplectic step. A smaller dt reduces the energy oscillation (the example already uses 5 s; a 1 s step is four times smaller and roughly 16 times smaller in the energy error). The figure-eight is a good test for integrator symmetry and conservation; it is not a collision or merger case.
+# --- performance and high-rise tutorials ---
+nav-group-tutorials-performance = Performance practice
+nav-tutorial-performance = Performance and scale
+nav-tutorial-highrise = High-rise fall
+pf-tag = // tutorial · performance practice
+pf-title = Performance in practice: from 10,000 falling bodies to the Vulkan fluid path
+pf-desc = Benchmark the rigid-body free-fall example at 10,000 bodies, scan the thread count, cross the million-body line and measure the f64 Vulkan fluid stage through the loadable GPU stack.
+pf-intro = This chapter turns the benchmark runs into a reproducible practice. The examples are cargo run --release with explicit warm-up steps; the numbers below come from an Intel Core i7-8750H (6 cores, 12 threads), 16 GB of memory, Windows 10 and rustc 1.100.1. Expect different absolute numbers on another machine, but the same causes: memory traffic, contacts, the serial part of the frame and the f64 device path.
+pf-intro-note = All times are wall-clock single-run measurements unless a range is given. The GPU contract v2 has no rigid stage, so the GPU environment rows for rigid bodies are CPU runs with the GPU library loaded; only the fluid rows use the device.
+pf-s1-title = 1. The 10,000-body free-fall harness
+pf-s1-p1 = free_fall_bench builds 10,000 dynamic 1 kg bodies on a 25 x 20 x 20 lattice at 3 m spacing, with gravity (0, -9.81, 0), no ground, no contacts and every body kept awake. The optional ball collider is a 0.5 m radius sphere on each body; the 3 m spacing makes sure they never touch. Run it with free_fall_bench [bodies] [measured_steps] [warmup_steps] [variant]; variant is none, colliders or both and the defaults are 10000 600 60 both. FF_NO_SCALING=1 skips the 1,000-body control.
+pf-s1-p2 = Two runs of 600 measured steps at dt = 1/60 s (60 warm-up steps, 11 s simulated): without colliders 15.93 and 16.64 ms per step (1.59-1.66 us per body-step); with the ball collider 23.31 and 29.48 ms (2.33-2.95 us). Creating the 10,000 bodies takes 17-27 ms. The 1,000-body control runs at 1.04-1.25 ms without colliders and 1.61-1.71 ms with colliders. After 11 s body 0 reads vy = -107.91 m/s and dy = -593.73 m in both cases, which is the same gravity integration the other runs use.
+pf-s1-note = At 10,000 bodies the no-collider run is close to real time: 600 steps of 10 s finish in 9.6-10.0 s, while the ball collider case takes 14-18 s. The 10,000-body no-collider cost is about 1.6 us per body-step; the collider pipeline adds roughly half as much again even with no contacts.
+pf-s2-title = 2. Threads: where the parallel work is
+pf-s2-p1 = world_step runs on rapier's parallel feature and the shared rayon pool. The pool size is set at process start by RAYON_NUM_THREADS or MPS_CORE_THREADS; before the first parallel operation you can also call set_thread_count(n) from mps_core::rapier::parallel (the C names are parallel_set_thread_count and parallel_thread_count). Per-body force work only switches to the pool above PAR_MIN_ITEMS = 128 bodies, so small scenes stay serial.
+pf-s2-p2 = The table compares one and twelve threads for workloads from 10,000 to 10 million bodies. Ranges are two runs, or one run where only a single value is shown. The no-contact free-fall cases have little parallel work; the collider and contact-heavy cases benefit more.
+pf-s2-t1-h1 = workload
+pf-s2-t1-h2 = 1 thread
+pf-s2-t1-h3 = 12 threads
+pf-s2-t1-h4 = observed
+pf-s2-t1-r1c1 = 10,000 bodies, no colliders
+pf-s2-t1-r1c2 = 9.9-14.1 ms
+pf-s2-t1-r1c3 = 8.9-9.4 ms
+pf-s2-t1-r1c4 = 1.1-1.5x, noisy
+pf-s2-t1-r2c1 = 10,000 bodies, ball colliders
+pf-s2-t1-r2c2 = 23.8-24.2 ms
+pf-s2-t1-r2c3 = 15.8-16.2 ms
+pf-s2-t1-r2c4 = about 1.5x
+pf-s2-t1-r3c1 = 1,000,000 bodies, no colliders
+pf-s2-t1-r3c2 = 1,139.66 ms
+pf-s2-t1-r3c3 = 1,170.22 ms
+pf-s2-t1-r3c4 = no gain in this run
+pf-s2-t1-r4c1 = 1,000,000 bodies, ball colliders
+pf-s2-t1-r4c2 = 1,384.51 ms
+pf-s2-t1-r4c3 = 1,223.64 ms
+pf-s2-t1-r4c4 = about 13%
+pf-s2-t1-r5c1 = 10 x 1,000,000, no colliders
+pf-s2-t1-r5c2 = 1,119.9 ms/world
+pf-s2-t1-r5c3 = 1,015.4 ms/world
+pf-s2-t1-r5c4 = about 10%
+pf-s2-p3 = The first scan also measured 2, 4 and 6 threads: 14.24, 16.71 and 11.21 ms without colliders, and 36.35, 18.65 and 16.67 ms with the ball collider. Two cautions: the 10,000-body no-collider numbers move by 40% between identical runs on this Windows machine (for example 14.05 vs 9.94 ms at one thread), and the 2-thread collider figure is a clear outlier; a 1M no-collider run also got slower with 12 threads. Measure more than one run and report the median, not just the best mean.
+pf-s3-title = 3. Million and ten million bodies: the memory wall
+pf-s3-p1 = Above 10,000 bodies the example switches to a cubic lattice (side = ceil(cbrt(bodies))): 1,000,000 uses 100 x 100 x 100. With 5 measured steps and 2 warm-up steps, creation takes 1.20-1.80 s. No-collider step means are 1,139.66 ms (1 thread), 1,170.22 ms (12 threads) and 1,021.57 ms (GPU environment); 1.02-1.17 us per body-step. Peak working set is 1.61-1.62 GB. With a ball on every body the step mean is 1,223.64-1,384.51 ms (1.22-1.38 us per body-step).
+pf-s3-p2 = A single-world 10,000,000 run was attempted with free_fall_bench 10000000 2 1 none. It reached 8.49 GB peak working set and was still in body creation after more than 15 minutes; free physical memory fell to 0.68 GB and the process had to be stopped. At roughly 1.6 KB per body, 10M needs about 16 GB, which is the whole machine. Linear scaling from 1M would put one 10M step at 10.2-11.7 s, but that is an estimate, not a measurement.
+pf-s3-p3 = The workable ten-million test on this machine is ten sequential 1,000,000-body worlds in one configuration, two measured steps and one warm-up per world. Ten worlds create 11.61 / 11.48 / 11.35 s of body setup in total (1 thread / 12 threads / GPU environment); per-world step means are 1,119.9 / 1,015.4 / 1,010.5 ms, total measured step time 22.40 / 20.31 / 20.21 s for 20,000,000 body-steps (0.893 / 0.985 / 0.990 M body-steps/s). Use this for throughput only: it is not one 10M world.
+pf-s4-title = 4. The GPU path: fluid in f64 Vulkan
+pf-s4-p1 = The loadable GPU contract is version 2 and implements only the fluid pair stage and the soft strain limiter; there is no rigid stage, so rigid-body rows above never touch the device. Build the dispatcher and backend with cargo build --release -p mps-gpu -p mps-vulkan, then set MPS_GPU_LIB, MPS_GPU_BACKEND_LIB and MPS_GPU_BACKEND=vulkan. cargo test -p mps-test --lib gpu:: passes 50 tests (including device parity) on this machine; the device is an NVIDIA GeForce GTX 1060, Vulkan, f64, workgroup 64, driver 70.112.0. Without those variables the fluid falls back to the CPU with CPU-reason code 10.
+pf-s4-t1-h1 = particles
+pf-s4-t1-h2 = CPU ms/step
+pf-s4-t1-h3 = GPU ms/step
+pf-s4-t1-h4 = CPU/GPU
+pf-s4-t1-r1c1 = 512
+pf-s4-t1-r1c2 = 0.489
+pf-s4-t1-r1c3 = 1.038
+pf-s4-t1-r1c4 = 0.47x
+pf-s4-t1-r2c1 = 1,728
+pf-s4-t1-r2c2 = 1.239
+pf-s4-t1-r2c3 = 1.923
+pf-s4-t1-r2c4 = 0.64x
+pf-s4-t1-r3c1 = 4,096
+pf-s4-t1-r3c2 = 3.692
+pf-s4-t1-r3c3 = 8.342
+pf-s4-t1-r3c4 = 0.44x
+pf-s4-t1-r4c1 = 32,768
+pf-s4-t1-r4c2 = 32.669
+pf-s4-t1-r4c3 = 62.313
+pf-s4-t1-r4c4 = 0.52x
+pf-s4-t1-r5c1 = 1,000,000
+pf-s4-t1-r5c2 = 1,020.456
+pf-s4-t1-r5c3 = 1,929.997
+pf-s4-t1-r5c4 = 0.53x
+pf-s4-p2 = The fluid example sets GPU mode OFF for the CPU run and AUTO with threshold 0 for the device run; both use the same cubic lattice, smoothing radius 0.5 m, gas constant 2000, rest density 1000, viscosity 0.05 and dt = 1/60 s. Every size printed max relative difference 0.000e0 against the CPU reference (tolerance 1e-12). On this f64 path the GTX 1060 is slower than the CPU at every tested size, including one million particles (1.02 vs 1.93 s per step); the device path is numerically useful, not a speedup here.
+pf-s5-title = 5. A checklist before quoting a number
+pf-s5-p1 = Use a release build, warm up before timing, measure only world_step with Instant (not creation, CSV writing or readback), disable any CSV dump for the timing pass, set the thread count before the first parallel call or via the environment, run each thread count in its own process, and repeat enough times to report median and P95 as well as the mean. Record the body count, collider variant, thread count, memory peak and machine.
+pf-s5-p2 = What these numbers do not include: no single-world 10M step time, no rigid GPU path, and no multi-joint or soft-body work in the free-fall scenarios. The contact-heavy high-rise scene is a separate chapter; a pair of 1M worlds is not a substitute for one 10M world. Always read the backend report and error code instead of assuming which path ran.
+hri-tag = // tutorial · high-rise fall
+hri-title = 10,000 capsules around a 300 m tower: a contact-heavy rigid-body scene
+hri-desc = highrise_fall_bench drops 10,000 human-shaped capsules from the four outside faces of a 300 m tower to a ground half-space, measures the thread scan and writes a trajectory CSV.
+hri-intro = Free fall has no contacts; this scene does. The tower is a fixed 20 x 20 x 300 m cuboid, the ground is a half-space at y = 0, and each of the 10,000 bodies is a 1.75 m capsule of 70 kg on one of 100 floors around the four walls. With collisions and the contact solver active, the step cost and the thread scaling look very different from the no-contact benchmark.
+hri-intro-note = This is a synthetic rigid-body scene: one capsule per body, not a multi-joint ragdoll. It uses no GPU path (contract v2 has no rigid stage) and no destruction. Numbers are from a single 540-step run on the Intel i7-8750H with 6 cores / 12 threads.
+hri-s1-title = 1. The scene, built by hand
+hri-s1-p1 = The tower has 100 floors at 3 m, four sides with 25 bodies each, so 100 x 4 x 25 = 10,000 bodies. A capsule is 0.65 m half-segment plus 0.225 m radius (1.75 m tall and 0.45 m wide); its nearest surface sits 0.125 m outside the wall and its centre is at 2.0 m + 3.0 m x floor above the ground. Each body starts with a 3 m/s outward horizontal velocity and no angular velocity. The ground has friction 0.6, the tower 0.7, the capsules 0.45 with restitution 0.05. All bodies have can_sleep = false.
+hri-s1-p2 = The simulation runs 540 steps of 1/60 s = 9.0 s. The top floor starts at 299 m and would reach the ground in about 7.8 s, so the last second contains ground contacts and pile interactions. The world has no damping and no external forces beyond gravity.
+hri-s1-p3 = Two details matter if you change the geometry: keep the along-wall spacing above one capsule diameter (0.45 m) and keep the wall offset positive, or the first contact will be with the tower instead of the ground. The building collider is a plain cuboid, so it can be replaced by a hollow or detailed shape without touching the body loop.
+hri-s2-title = 2. The thread scan
+hri-s2-p1 = Run the example with a release build and vary RAYON_NUM_THREADS. HF_NO_CSV=1 removes the CSV writer from the timing loop; the step timer wraps only world_step. Each thread count ran in its own process with 540 steps.
+hri-s2-p2 = Mean step time falls from 102.0 ms at one thread to 39.9 ms at twelve; total time for 9 s of simulation falls from 55.1 s to 21.5 s. Median and P95 improve more than the mean (median 82.7 -> 30.4 ms, P95 211.4 -> 76.5 ms), because the single-step maximum stays around 500 ms in every configuration.
+hri-s2-t1-h1 = threads
+hri-s2-t1-h2 = mean step
+hri-s2-t1-h3 = total, 540 steps
+hri-s2-t1-h4 = speedup (mean)
+hri-s2-t1-r1c1 = 1
+hri-s2-t1-r1c2 = 102.046 ms
+hri-s2-t1-r1c3 = 55.105 s
+hri-s2-t1-r1c4 = 1.00x
+hri-s2-t1-r2c1 = 2
+hri-s2-t1-r2c2 = 65.210 ms
+hri-s2-t1-r2c3 = 35.214 s
+hri-s2-t1-r2c4 = 1.56x
+hri-s2-t1-r3c1 = 4
+hri-s2-t1-r3c2 = 48.343 ms
+hri-s2-t1-r3c3 = 26.105 s
+hri-s2-t1-r3c4 = 2.11x
+hri-s2-t1-r4c1 = 6
+hri-s2-t1-r4c2 = 43.611 ms
+hri-s2-t1-r4c3 = 23.550 s
+hri-s2-t1-r4c4 = 2.34x
+hri-s2-t1-r5c1 = 12
+hri-s2-t1-r5c2 = 39.890 ms
+hri-s2-t1-r5c3 = 21.541 s
+hri-s2-t1-r5c4 = 2.56x
+hri-s2-p3 = The speedup saturates: six threads already reach 2.34x and twelve add only about 9%. The step overlap is still limited by serial contact setup and bookkeeping. All thread counts end in the same state: y in [0.203, 3.344] m, 8,346 bodies below 1.5 m and no negative y; the minimum 0.203 m is a capsule lying on the ground.
+hri-s3-title = 3. CSV and what to look at
+hri-s3-p1 = Every 6 steps the example writes one row per body with t_s, body, side, x_m, y_m, z_m. For 540 steps that is 91 frames and 910,000 data rows (about 31.6 MB) in target/merge/highrise_frames.csv. Set HF_NO_CSV=1 to skip it and HF_CSV to move it.
+hri-s3-p2 = The side column is 0 west, 1 east, 2 north and 3 south. The rows are plain CSV, so any external tool can plot the motion; the example itself prints only timing and the final y range and ships no renderer.
+hri-s4-title = 4. Variations and limits
+hri-s4-p1 = Useful next experiments: change tower height or floor count (keep the body count product at 10,000 if you want the same comparison), make capsules lighter or change friction/restitution, enable CCD for the top-floor bodies, or use compound colliders for more human-like shapes. The ground half-space and fixed tower make the scene deterministic enough to compare thread counts, but the rigid capsule is still a single convex shape.
+hri-s4-note = Remember the memory rule from the free-fall chapter: 10,000 capsules need only tens of MB, but 1,000,000 bodies need about 1.6 GB and 10,000,000 need about 16 GB. If you scale hours or floors up, watch the working set before you measure.

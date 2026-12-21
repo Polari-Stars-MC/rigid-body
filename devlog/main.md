@@ -276,3 +276,4 @@ log: 2026-12-20 18:45:33 - [Port the fast-interaction branch's API into main](lo
 log: 2026-12-20 22:59:41 - [Port the soft-body experiment examples from fast-interaction](logs/2026-12-20_22-59-41.md).
 log: 2026-12-21 01:18:09 - [Add the black hole merger and binary neutron star experiment examples](logs/2026-12-21_01-18-09.md).
 log: 2026-12-21 02:27:24 - [Write the completed experiments into the tutorial site and add the three-body figure-eight chapter](logs/2026-12-21_02-27-24.md).
+log: 2026-12-21 17:11:48 - [Add large rigid-body benchmarks, performance tutorials, and remove Python renderers](logs/2026-12-21_17-11-48.md).

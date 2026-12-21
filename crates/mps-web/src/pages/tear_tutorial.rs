@@ -824,7 +824,7 @@ pub fn TearTutorial() -> Element {
             }
 
 
-        // ── 7. The solid experiments and the vertex renderer ─────────────
+        // ── 7. The solid experiments ─────────────────────────────────────
         div { class: "section-divider",
             h2 { class: "section-heading", { t!("tr-s7-title") } }
             p { { t!("tr-s7-p1") } }

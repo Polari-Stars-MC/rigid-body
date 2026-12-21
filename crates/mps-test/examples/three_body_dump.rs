@@ -1,6 +1,6 @@
 //! Three equal solar-mass bodies on the classic Chenciner-Montgomery
 //! figure-eight orbit, together with a twin whose first x coordinate is shifted
-//! by 1e-6 length units, dumped to CSV for offline rendering.
+//! by 1e-6 length units, dumped to CSV for offline analysis.
 //!
 //! Initial conditions in units G = m = 1: positions (+-0.97000436, -+0.24308753)
 //! and (0, 0); velocities (-+0.466203685, -+0.43236573) and (0.93240737,
@@ -12,8 +12,7 @@
 //! sources at their start-of-step poses.
 //!
 //! Run from the workspace root:
-//! `cargo run --release -p mps-test --example three_body_dump`
-//! and then `python crates/mps-test/scripts/render_threebody.py`.
+//! `cargo run --release -p mps-test --example three_body_dump`.
 //!
 //! Output: `target/merge/three_body_frames.csv`
 //! Header: `t_s,x1_km,y1_km,x2_km,y2_km,x3_km,y3_km,p1x_km,p1y_km,p2x_km,p2y_km,p3x_km,p3y_km`

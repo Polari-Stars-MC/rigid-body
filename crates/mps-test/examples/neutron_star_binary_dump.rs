@@ -1,4 +1,4 @@
-//! A binary neutron star spiralling together, dumped to CSV for offline rendering,
+//! A binary neutron star spiralling together, dumped to CSV for offline analysis,
 //! with the pulsar spin-down diagnostics the formula layer computes.
 //!
 //! Two 1.4 solar-mass neutron stars start on the circular 100 Hz gravitational-wave
@@ -9,8 +9,7 @@
 //! the pulse-frequency ratio an observer on the +x axis sees from the first star.
 //!
 //! Run from the workspace root:
-//! `cargo run --release -p mps-test --example neutron_star_binary_dump`
-//! and then `python crates/mps-test/scripts/render_neutron.py`.
+//! `cargo run --release -p mps-test --example neutron_star_binary_dump`.
 //!
 //! Output: `target/merge/neutron_star_binary_frames.csv`
 //! Header: `t_s,a_km,f_gw_hz,strain,x1_km,y1_km,x2_km,y2_km,v_rel_kms,doppler1`

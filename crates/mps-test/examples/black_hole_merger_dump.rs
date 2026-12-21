@@ -1,5 +1,5 @@
 //! Two black holes spiralling together under Newtonian gravity plus a leading-order
-//! quadrupole radiation-reaction damping, dumped to CSV for offline rendering.
+//! quadrupole radiation-reaction damping, dumped to CSV for offline analysis.
 //!
 //! The initial orbit is the circular 20 Hz separation of the binary black hole
 //! tutorial: 36 + 29 solar masses, a = 1297.656 km. Every step the relative speed
@@ -11,8 +11,7 @@
 //! its start-of-step pose and drifts for a pair of moving bodies.
 //!
 //! Run from the workspace root:
-//! `cargo run --release -p mps-test --example black_hole_merger_dump`
-//! and then `python crates/mps-test/scripts/render_blackhole.py`.
+//! `cargo run --release -p mps-test --example black_hole_merger_dump`.
 //!
 //! Output: `target/merge/black_hole_merger_frames.csv`
 //! Header: `t_s,a_km,f_gw_hz,strain,x1_km,y1_km,x2_km,y2_km,v_rel_kms`

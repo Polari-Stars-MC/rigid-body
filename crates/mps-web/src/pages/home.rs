@@ -95,6 +95,7 @@ use crate::pages::granular_tutorial::GranularTutorial;
 use crate::pages::gravity::Gravity;
 use crate::pages::hail_tutorial::HailTutorial;
 use crate::pages::hair_tutorial::HairTutorial;
+use crate::pages::highrise_tutorial::HighriseTutorial;
 use crate::pages::integrators::Integrators;
 use crate::pages::jelly_tutorial::JellyTutorial;
 use crate::pages::jni::Jni;
@@ -107,6 +108,7 @@ use crate::pages::material_tutorial::MaterialTutorial;
 use crate::pages::moon_tutorial::MoonTutorial;
 use crate::pages::moons::Moons;
 use crate::pages::neutron_star_tutorial::NeutronStarTutorial;
+use crate::pages::performance_tutorial::PerformanceTutorial;
 use crate::pages::perturbation_tutorial::PerturbationTutorial;
 use crate::pages::pipeline_tutorial::PipelineTutorial;
 use crate::pages::query_character_tutorial::QueryCharacterTutorial;
@@ -293,6 +295,8 @@ pub fn Home() -> Element {
                     SleepTutorial {}
                     CommandRingTutorial {}
                     TimelineTutorial {}
+                    PerformanceTutorial {}
+                    HighriseTutorial {}
                     DebugReplay {}
                     Jni {}
                     Ffm {}
