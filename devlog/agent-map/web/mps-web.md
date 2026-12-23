@@ -2,8 +2,9 @@
 
 **Index** [agent-map.md](../../agent-map.md) · **neighbours** [mps-test](../test/mps-test.md), [xtask](../tooling/xtask.md)
 
-**Owns** the published site: Dioxus 0.7 fullstack SSR, zh-CN and en, 31 page modules, 7.1k lines. It
-is a reader of `mps-formula` and of the generated metrics — it owns no physics.
+**Owns** the published site: Dioxus 0.7 fullstack SSR, zh-CN and en, the page modules under
+`pages/` (including the classic experiment group). It is a reader of `mps-formula` and of the
+generated metrics — it owns no physics.
 
 **Entry** [lib.rs](../../../crates/mps-web/src/lib.rs).
 

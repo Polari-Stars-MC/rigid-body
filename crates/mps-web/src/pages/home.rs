@@ -57,6 +57,8 @@ use crate::metrics::{
     INTEGRATOR_COUNT, JNI_METHOD_COUNT, TEST_COUNT,
 };
 
+use crate::pages::advanced_materials_tutorial::AdvancedMaterialsTutorial;
+use crate::pages::advanced_rotation_tutorial::AdvancedRotationTutorial;
 use crate::pages::api::Api;
 use crate::pages::architecture::Architecture;
 use crate::pages::arena::Arena;
@@ -70,6 +72,7 @@ use crate::pages::character_body::CharacterBody;
 use crate::pages::city_tutorial::CityTutorial;
 use crate::pages::cloth_tutorial::ClothTutorial;
 use crate::pages::collision_filter_tutorial::CollisionFilterTutorial;
+use crate::pages::collision_tutorial::CollisionTutorial;
 use crate::pages::command_ring_tutorial::CommandRingTutorial;
 use crate::pages::cosmos::Cosmos;
 use crate::pages::cosmos_arena::CosmosArena;
@@ -85,6 +88,7 @@ use crate::pages::events::Events;
 use crate::pages::exoplanet_tutorial::ExoplanetTutorial;
 use crate::pages::ffm::Ffm;
 use crate::pages::ffm_host_tutorial::FfmHostTutorial;
+use crate::pages::fluid_laboratory_tutorial::FluidLaboratoryTutorial;
 use crate::pages::fluid_tutorial::FluidTutorial;
 use crate::pages::force_field_tutorial::ForceFieldTutorial;
 use crate::pages::force_queue::ForceQueue;
@@ -92,22 +96,27 @@ use crate::pages::formula::Formula;
 use crate::pages::formula_tutorial::FormulaTutorial;
 use crate::pages::fracture_voxel_tutorial::FractureVoxelTutorial;
 use crate::pages::granular_tutorial::GranularTutorial;
+use crate::pages::gravitation_tutorial::GravitationTutorial;
 use crate::pages::gravity::Gravity;
 use crate::pages::hail_tutorial::HailTutorial;
 use crate::pages::hair_tutorial::HairTutorial;
 use crate::pages::highrise_tutorial::HighriseTutorial;
+use crate::pages::hydrodynamics_tutorial::HydrodynamicsTutorial;
 use crate::pages::integrators::Integrators;
 use crate::pages::jelly_tutorial::JellyTutorial;
 use crate::pages::jni::Jni;
 use crate::pages::joint_tutorial::JointTutorial;
 use crate::pages::jupiter_tutorial::JupiterTutorial;
+use crate::pages::kinematics_tutorial::KinematicsTutorial;
 use crate::pages::lambert_tutorial::LambertTutorial;
 use crate::pages::maneuver_tutorial::ManeuverTutorial;
 use crate::pages::mars_tutorial::MarsTutorial;
 use crate::pages::material_tutorial::MaterialTutorial;
+use crate::pages::materials_tutorial::MaterialsTutorial;
 use crate::pages::moon_tutorial::MoonTutorial;
 use crate::pages::moons::Moons;
 use crate::pages::neutron_star_tutorial::NeutronStarTutorial;
+use crate::pages::oscillation_tutorial::OscillationTutorial;
 use crate::pages::performance_tutorial::PerformanceTutorial;
 use crate::pages::perturbation_tutorial::PerturbationTutorial;
 use crate::pages::pipeline_tutorial::PipelineTutorial;
@@ -121,6 +130,7 @@ use crate::pages::roche_tutorial::RocheTutorial;
 use crate::pages::rocket_tutorial::RocketTutorial;
 use crate::pages::rope_knot_tutorial::RopeKnotTutorial;
 use crate::pages::rope_tutorial::RopeTutorial;
+use crate::pages::rotation_tutorial::RotationTutorial;
 use crate::pages::satellite_tutorial::SatelliteTutorial;
 use crate::pages::scene_tutorial::SceneTutorial;
 use crate::pages::sensor_zone::SensorZone;
@@ -297,6 +307,16 @@ pub fn Home() -> Element {
                     TimelineTutorial {}
                     PerformanceTutorial {}
                     HighriseTutorial {}
+                    KinematicsTutorial {}
+                    GravitationTutorial {}
+                    OscillationTutorial {}
+                    RotationTutorial {}
+                    CollisionTutorial {}
+                    HydrodynamicsTutorial {}
+                    MaterialsTutorial {}
+                    AdvancedRotationTutorial {}
+                    FluidLaboratoryTutorial {}
+                    AdvancedMaterialsTutorial {}
                     DebugReplay {}
                     Jni {}
                     Ffm {}

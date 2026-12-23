@@ -277,3 +277,6 @@ log: 2026-12-20 22:59:41 - [Port the soft-body experiment examples from fast-int
 log: 2026-12-21 01:18:09 - [Add the black hole merger and binary neutron star experiment examples](logs/2026-12-21_01-18-09.md).
 log: 2026-12-21 02:27:24 - [Write the completed experiments into the tutorial site and add the three-body figure-eight chapter](logs/2026-12-21_02-27-24.md).
 log: 2026-12-21 17:11:48 - [Add large rigid-body benchmarks, performance tutorials, and remove Python renderers](logs/2026-12-21_17-11-48.md).
+log: 2026-12-23 03:04:01 - [Add classic experiment tutorials and the classic lab example](logs/2026-12-23_03-04-01.md).
+log: 2026-12-23 09:16:36 - [Add advanced rotation, fluid laboratory and advanced materials chapters](logs/2026-12-23_09-16-36.md).
+log: 2026-12-23 15:13:40 - [Add classic and advanced experiment tutorials and examples](logs/2026-12-23_15-13-40.md).

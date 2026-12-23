@@ -148,6 +148,30 @@ const NAV: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
+        "nav-group-tutorials-classic",
+        &[
+            ("sec-tutorial-kinematics", "nav-tutorial-kinematics"),
+            ("sec-tutorial-gravitation", "nav-tutorial-gravitation"),
+            ("sec-tutorial-oscillation", "nav-tutorial-oscillation"),
+            ("sec-tutorial-rotation", "nav-tutorial-rotation"),
+            ("sec-tutorial-collision", "nav-tutorial-collision"),
+            ("sec-tutorial-hydrodynamics", "nav-tutorial-hydrodynamics"),
+            ("sec-tutorial-materials", "nav-tutorial-materials"),
+            (
+                "sec-tutorial-advanced-rotation",
+                "nav-tutorial-advanced-rotation",
+            ),
+            (
+                "sec-tutorial-fluid-laboratory",
+                "nav-tutorial-fluid-laboratory",
+            ),
+            (
+                "sec-tutorial-advanced-materials",
+                "nav-tutorial-advanced-materials",
+            ),
+        ],
+    ),
+    (
         "nav-group-jni",
         &[
             ("sec-debug-replay", "nav-debug-replay"),

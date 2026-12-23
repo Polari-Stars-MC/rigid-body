@@ -4075,3 +4075,188 @@ hri-s3-p2 = The side column is 0 west, 1 east, 2 north and 3 south. The rows are
 hri-s4-title = 4. Variations and limits
 hri-s4-p1 = Useful next experiments: change tower height or floor count (keep the body count product at 10,000 if you want the same comparison), make capsules lighter or change friction/restitution, enable CCD for the top-floor bodies, or use compound colliders for more human-like shapes. The ground half-space and fixed tower make the scene deterministic enough to compare thread counts, but the rigid capsule is still a single convex shape.
 hri-s4-note = Remember the memory rule from the free-fall chapter: 10,000 capsules need only tens of MB, but 1,000,000 bodies need about 1.6 GB and 10,000,000 need about 16 GB. If you scale hours or floors up, watch the working set before you measure.
+
+# --- classic experiment tutorials ---
+nav-group-tutorials-classic = Classic experiments
+nav-tutorial-kinematics = Kinematics and dynamics
+nav-tutorial-gravitation = Gravitation and celestial mechanics
+nav-tutorial-oscillation = Oscillation and waves
+nav-tutorial-rotation = Rigid-body rotation
+nav-tutorial-collision = Collisions and momentum
+nav-tutorial-hydrodynamics = Fluid mechanics
+nav-tutorial-materials = Friction and materials
+nav-tutorial-advanced-rotation = Advanced rotation
+nav-tutorial-fluid-laboratory = Fluid laboratory
+nav-tutorial-advanced-materials = Advanced materials
+
+kin-tag = / Classic experiments · Mechanics
+kin-title = Kinematics and dynamics: Galileo's incline, the Atwood machine and the air track
+kin-desc = Three textbook experiments on the MPS rigid-body world: uniformly accelerated motion on an incline, the mass difference over a pulley, and momentum conservation on a low-friction track. Each section gives the closed-form expectation, the engine reading and the code.
+kin-s1-title = 1 · Galileo's incline
+kin-s1-p1 = Release a frictionless 0.25 m ball on a ramp tilted by theta and read the distance along the slope at one, two and three seconds. The engine uses a fixed, rotated cuboid ramp and a dynamic ball; zero friction makes it slide rather than roll, so the acceleration is g sin(theta), not the 5/7 g sin(theta) of a rolling sphere.
+kin-s1-p2 = At theta = 10 degrees and g = 9.81 m/s^2 the acceleration is 1.7034 m/s^2 and the distances are 0.852, 3.407 and 7.666 m: the 1:4:9 ratio. The example measures 0.852, 3.407 and 7.666 m with dt = 1/1000 s; the residual is millimetre-sized and comes from the numerical step, not from the geometry. With zero damping the ball keeps its speed after the ramp ends, which is the inertia half of the experiment.
+kin-s2-title = 2 · The Atwood machine
+kin-s2-p1 = Two masses m1 and m2 joined by a light rope over an ideal pulley accelerate at a = g (m1 - m2) / (m1 + m2). MPS has no massless-pulley constraint, so this experiment reduces the system to the total mass M = m1 + m2 driven by the net force (m1 - m2) g; that reduced equation is what the rigid-body world integrates. With m1 = 0.6 kg and m2 = 0.4 kg, M is 1 kg, the drive is 1.962 N and a = 1.962 m/s^2.
+kin-s2-p2 = Measured: the body has mass 1.000 kg, reaches a = 1.9620 m/s^2 after one second and has moved 0.9812 m. The loop re-adds the force on every step because mps-core clears linear forces at the end of each step; torques persist until they are explicitly reset. This is an engine contract, not an optimisation.
+kin-s3-title = 3 · The air track
+kin-s3-p1 = The air track makes friction negligible, so it isolates inertia and momentum. Two 1 kg gliders, the left one moving at 1 m/s and the right one at rest, collide with restitution 1.
+kin-s3-p2 = With 16 solver iterations and dt = 1/2000 s the engine returns v1 = 0.012 and v2 = 0.988 m/s; total momentum is 1.000 kg m/s. The 1.2% residual is the contact solver's velocity exchange; momentum is still conserved. Smaller steps or more iterations reduce the residual.
+kin-s4-title = 4 · The complete program
+kin-s4-p1 = The complete C program is below; the JNI version uses the generated MPSNative class and the Rust version calls mps_core directly. One run prints all three readings in order. The same scene is the runnable crates/mps-test/examples/classic_lab_dump.rs.
+kin-s4-p2 = Run it with cargo run --release -p mps-test --example classic_lab_dump --features core. The binary also contains the pendulum, rotation, collision, friction, Young, Cavendish and formula checks used by the following chapters.
+kin-s5-title = 5 · Limits of the model
+kin-s5-p1 = What the engine does not model here: the Atwood pulley and rope are a reduced net force, not a chain over a wheel; the air track has no air film; the ramp is an ideal fixed solid. A rolling ball is a different experiment: a sphere that sticks to the ramp has a = (5/7) g sin(theta) because rotational inertia absorbs part of the drop. Use a cuboid or zero friction when you want the pure sliding law.
+
+grav-tag = / Classic experiments · Gravitation
+grav-title = Gravitation and celestial mechanics: Cavendish's torsion balance and Kepler's laws
+grav-desc = A torsion balance that recovers G from a measured twist, and the observational reduction of planetary orbits: equal T^2/a^3, six osculating elements, and the cosmos world that evolves them.
+grav-s1-title = 1 · Cavendish: weighing the Earth
+grav-s1-p1 = The torsion balance measures the tiny torque 2 G M m L / d^2 on a bar with two small masses at arm length L. At equilibrium the twist is theta = tau / kappa, so G = kappa theta d^2 / (2 M m L). The engine models the bar as a rigid body on a revolute joint; the joint's force-based position motor with stiffness kappa is the torsion fibre. The attraction is applied as the torque the geometry predicts, and the run reads the settled twist back: the inverse step Cavendish took when he measured theta and kappa rather than G.
+grav-s1-p2 = With M = 158 kg, m = 0.73 kg, d = 0.23 m, L = 0.1 m, kappa = 1e-5 N m/rad and damping 2e-5, the balance settles to theta = 2.91045e-3 rad and returns G = 6.67430e-11 against the input 6.67430e-11. A 0.2 x 0.005 x 0.005 m bar at 1000 kg/m^3 has Iy = 1.6677e-5 kg m^2 and takes about 30 s to settle. world_set_newton_gravity_law is available for pairwise self-gravity, but the lab-scale torque is applied directly because the attraction geometry is the controlled quantity.
+grav-s2-title = 2 · Kepler's laws from orbit data
+grav-s2-p1 = Kepler's third law is T^2 = 4 pi^2 a^3 / (GM), or T^2/a^3 = 4 pi^2 / GM. For Earth's GM, a = 7.0e6, 1.0e7 and 3.0e7 m give T = 5828.5, 16485.5 and 46628.1 s; all three quotients are 9.904258e-14 s^2/m^3. The formula layer exposes this as space_kepler_period in C, spaceKeplerPeriod in JNI and kepler_period in Rust.
+grav-s2-p2 = The first and second laws are the reduction of a state vector: keplerian_elements returns the semi-major axis, eccentricity, inclination, RAAN, argument of periapsis and true anomaly, and the specific angular momentum r x v is constant along a two-body orbit. The snippet below reduces a 7000 km circular state vector; the engine side of the same orbit is the cosmos central-body world covered by the satellite and three-body chapters.
+grav-s3-title = 3 · The complete program
+grav-s3-p1 = The C, JNI and Rust programs below run the torsion balance and then three Kepler periods. The run prints theta and the recovered G, followed by one line per semi-major axis.
+grav-s3-p2 = The Cavendish scene runs for 30 s because the fibre is deliberately soft. The motor is installed through the runtime entry, which is force-based; a motor set only through the builder defaults to an acceleration-based model.
+grav-s4-title = 4 · What is and is not modelled
+grav-s4-p1 = The engine does not integrate the torsion balance's electrostatic or thermal drifts, nor the finite size of the source masses; the bar is one rigid body and the attraction is one torque. For a simulated two-body attraction at lab scale, use the Newton gravity law with a larger G or larger masses. For the planets, use the cosmos central-body world; this page is the reduction that turns its state vectors into the three observed laws.
+
+osc-tag = / Classic experiments · Oscillation
+osc-title = Oscillation and waves: the pendulum, coupled pendula and Melde's string
+osc-desc = Measure the pendulum period against 2 pi sqrt(L/g), watch energy move between two coupled bobs, and reduce a driven string to its standing-wave frequencies.
+osc-s1-title = 1 · The simple pendulum
+osc-s1-p1 = A 1 m, 1 kg bob on a rope joint is released at 5 degrees. The rope joint constrains the distance between the pivot and the bob without adding a bending constraint, which is the simple pendulum model. Two consecutive zero crossings of x are half a period apart; the engine measures T = 2.0080 s against the small-angle 2.0061 s (0.09% high).
+osc-s1-p2 = The rope joint is a max-distance constraint: it can go slack but cannot stretch. The period does not depend on the bob's mass, so the density only sets the readout scale; the 5 degree release keeps the amplitude correction (about 0.05%) below the solver difference.
+osc-s2-title = 2 · Coupled pendula and resonance
+osc-s2-p1 = Two identical 1 m, 1 kg pendula hang from pivots 0.5 m apart and are joined by a 1 N/m spring at its rest length. The normal modes are omega0 = sqrt(g/L) and omegad = sqrt(g/L + 2k/m); the beat period 2 pi / (omegad - omega0) is 20.64 s. The engine transfers the 5 degree release from the left bob to the right: at t = 10 s the right amplitude is 0.0858 m against 0.0872 m initially, while the left is at 0.0009 m.
+osc-s2-p2 = Both bobs lock rotation so the coupling spring's local X axis stays world-aligned; the spring joint itself is force-based, so the 1 N/m stiffness is in newtons per metre. Without the rotation lock the spring axis rotates with the bob and the measured beat period drifts. The sample prints at 2.5, 5, 7.5, 10 and 12 s show the exchange.
+osc-s3-title = 3 · Melde's string
+osc-s3-p1 = For a string of tension T and linear density mu, the wave speed is v = sqrt(T/mu) and the standing modes are f_n = n v / (2L). With T = 10 N, mu = 0.02 kg/m and L = 1.2 m: v = 22.36 m/s, f1 = 9.317 Hz and lambda1 = 2.40 m.
+osc-s3-p2 = MPS's string is the XPBD particle chain created by soft_rope_create; the ABI publishes strain ((current - rest) / rest), not a tension in newtons. A tensioned run therefore pins one end, loads or drives the other and reads the strain back; the rope chapter covers the read-back in detail. The snippet shows the rope descriptor and the stress read.
+osc-s4-title = 4 · The complete program
+osc-s4-p1 = The program below runs the simple and the coupled pendulum and prints the Melde resonance numbers. The pendulum crossings are unwrapped against the step time; the coupled samples print at the beat times.
+osc-s4-p2 = The run is deterministic for a fixed dt. The pendulum's 0.09% difference and the coupled amplitudes come from the semi-implicit Euler integration, not from a fit.
+osc-s5-title = 5 · Limits
+osc-s5-p1 = The rope joint is a distance constraint, not a fibre with mass; the spring joint has no torsional term; Melde's string is a different model (an XPBD particle chain) and the strain read-back is the only tension proxy. The small-angle period is the leading term; a large-angle pendulum should be compared with an elliptic-integral period, not this formula.
+
+rot-tag = / Classic experiments · Rotation
+rot-title = Rigid-body rotation: moment of inertia and gyroscope precession
+rot-desc = Turn a known torque into a measured angular acceleration to recover I, then spin an offset disc and compare its precession with mgd/(Ix w).
+rot-s1-title = 1 · Measuring the moment of inertia
+rot-s1-p1 = A 1 kg block of dimensions 0.1 x 0.2 x 0.04 m receives a 0.01 N m torque about its vertical axis. For a cuboid Iy = m (a^2 + c^2)/12 = 9.666667e-4 kg m^2, so alpha = tau / I = 10.3448 rad/s^2. After one second the measured angular velocity is 10.3448 rad/s and I = tau / omega = 9.666667e-4 kg m^2 exactly.
+rot-s1-p2 = The block has no gravity and no damping. In mps-core a torque added with rigid_body_add_torque persists across steps, while a linear force is cleared at the end of every step; adding the torque once is correct. A damping term would turn the linear ramp into an exponential approach and break the I = tau / omega read.
+rot-s2-title = 2 · Gyroscope precession
+rot-s2-p1 = A symmetric disc has Ix = 0.0025 kg m^2 about its symmetry axis, mass 0.5 kg and its COM 0.2 m from a spherical support. Gravity supplies tau = m g d = 0.981 N m; the steady precession rate is Omega = m g d / (Ix omega_s) = 1.962 rad/s at omega_s = 200 rad/s.
+rot-s2-p2 = Measured over 1.0-1.5 s, the azimuth of the spin axis advances at 1.9496 rad/s (0.6% low) while the tilt runs from -0.046 to -0.089 rad; the nutation is a small transient. Read the azimuth of the local X axis from the rotation quaternion, not the y component of the angular velocity: the latter oscillates with the spin even in steady precession.
+rot-s2-p3 = A collider-less dynamic body takes its additional mass properties on the first step; the code runs one zero-spin world_step and only then calls rigid_body_set_angvel. Setting the spin in the builder would let the first, massless step dissipate it.
+rot-s3-title = 3 · The complete program
+rot-s3-p1 = The programs below run the inertia block and the gyroscope. The gyroscope takes 1.5 s at dt = 1e-5 s; the spin is set after the first step.
+rot-s3-p2 = The run is headless and deterministic. The 0.6% precession offset at this step size is the integration transient and residual nutation; the closed form is the target.
+rot-s4-title = 4 · Limits
+rot-s4-p1 = The disc's inertia is passed as additional mass properties, not derived from a mesh; the spherical joint allows free rotation but only at its anchor. The inertia block uses a cuboid with a known analytic I; for compounds or soft bodies, assemble the inertia from the parts and read it back in a gravity-free, damping-free run.
+
+coll-tag = / Classic experiments · Momentum
+coll-title = Collisions and momentum: Newton's cradle and elastic/inelastic pairs
+coll-desc = Five spheres show the one-out kick of an elastic chain, and two spheres give the momentum and energy bookkeeping for restitution 1 and 0.
+coll-s1-title = 1 · Newton's cradle
+coll-s1-p1 = Five 0.1 m spheres with a 2 mm gap between neighbours and a sixth sphere incoming at 1 m/s. Equal masses and restitution 1 make each pair exchange its velocity; after the wave the last sphere leaves at 1.000 m/s and the striker stops.
+coll-s1-p2 = Exactly touching spheres are a simultaneous multi-contact that the sequential solver resolves as a distributed push: a run of the same code with the gap set to zero gives 0.017, 0.204, 0.308, 0.371 and 0.433 m/s. The 2 mm gap makes the contacts sequential and restores the textbook one-out result. This is a collision-setup detail, not a restitution setting. The run uses 16 solver iterations, dt = 1/2000 s and no gravity.
+coll-s2-title = 2 · Elastic and inelastic pairs
+coll-s2-p1 = Two 4.19 kg spheres meet at 1 m/s. With restitution 1 the velocities swap (0 and 1 m/s) and kinetic energy stays 2.094 J. With restitution 0 both leave at 0.5 m/s; momentum stays 4.189 kg m/s and kinetic energy halves to 1.047 J.
+coll-s2-p2 = The engine reports both velocities through rigid_body_get_linvel_out and the mass through rigid_body_get_mass. The measured numbers are 0.000 / 1.000 and 0.500 / 0.500 m/s, with momentum 4.189 kg m/s in both runs.
+coll-s3-title = 3 · The complete program
+coll-s3-p1 = The C, JNI and Rust runs below share one sphere helper: a dynamic ball of radius 0.1 m and density 1000 is 4.18879 kg, with zero friction and gravity_scale zero. The cradle is created first, then the two restitution cases.
+coll-s3-p2 = The momentum and energy prints use the per-body mass and velocity read-backs; no analytic velocity is substituted into the printout.
+coll-s4-title = 4 · Limits
+coll-s4-p1 = The contact solver is a sequential impulse solver, not an event-driven hard-sphere chain; exact simultaneous impacts are not its model. Friction is zero in every run here; real cradle spheres spin and lose a little energy through friction and sound. The inelastic pair keeps both bodies in contact after the impact, so the shared 0.5 m/s is a post-impact equilibrium, not a sticking constraint.
+
+hydro-tag = / Classic experiments · Fluids
+hydro-title = Fluid mechanics: the Torricelli barometer, the Venturi tube and the Reynolds transition
+hydro-desc = Three closed-form experiments that anchor a fluid course: atmospheric pressure from a mercury column, the pressure drop through a constriction, and the laminar-to-turbulent transition.
+hydro-s1-title = 1 · Torricelli's mercury barometer
+hydro-s1-p1 = A mercury column balances the atmosphere: p = rho g h, so h = p / (rho g). With p = 101325 Pa, rho = 13546 kg/m^3 (mercury at 0 C) and g = 9.80665 m/s^2, h = 0.7628 m, or 762.8 mmHg.
+hydro-s1-p2 = The 760 mmHg textbook value uses rho = 13595.1 kg/m^3 and the standard atmosphere; the 2.8 mm difference is the density choice, not a numerical error. The rigid-body world does not model a sealed mercury column; this is the hydrostatic formula, and the SPH path in the fluid chapter is the simulation route for a free surface.
+hydro-s2-title = 2 · Bernoulli and the Venturi tube
+hydro-s2-p1 = Continuity gives A1 v1 = A2 v2, and Bernoulli gives p1 + 1/2 rho v1^2 = p2 + 1/2 rho v2^2 at the same height. A 4:1 contraction from v1 = 2 m/s gives v2 = 8 m/s and p1 - p2 = 30000 Pa for water at 1000 kg/m^3.
+hydro-s2-p2 = In Rust the pressure relation is mps_formula::fluid::bernoulli_pressure_checked; the C and JNI frames repeat the same algebra inline because those formula entries are not part of the C/JNI surface. The kinetic term is 1/2 rho v^2, not rho v^2; the Venturi drop scales as the square of the velocity.
+hydro-s3-title = 3 · Reynolds' experiment
+hydro-s3-p1 = Re = rho v D / mu. Water at 1000 kg/m^3, 1 m/s, in a 50 mm pipe, mu = 1e-3 Pa s gives Re = 50000, well above the 4000 turbulent threshold. The critical velocity for Re = 2300 is vc = Re_c mu / (rho D) = 0.0460 m/s.
+hydro-s3-p2 = The formula layer's flow_regime returns 0 for laminar, 1 for transition and 2 for turbulent; the Rust run prints 2. The engine's air-drag law uses Re in its own force model, but the pipe experiment is a formula-layer measurement; the fluid chapter's SPH pipeline is the particle-level counterpart.
+hydro-s4-title = 4 · The complete program
+hydro-s4-p1 = The programs print the three numbers in order. Rust uses the formula functions; C and JNI repeat the closed forms because these three identities are not all exposed as C symbols.
+hydro-s4-p2 = The units matter: mercury density is kg/m^3, pressure is Pa and g is m/s^2. Using 13.6 g/cm^3 or 760 mmHg as an input changes the last digits.
+hydro-s5-title = 5 · Limits
+hydro-s5-p1 = These are steady, incompressible, single-phase measurements at one point. They do not model viscosity profiles, entrance losses, the meniscus or the turbulence spectrum; the SPH fluid path can show the flow, but its calibration is a separate task.
+
+mat-tag = / Classic experiments · Materials
+mat-title = Friction and material mechanics: the friction incline and Young's modulus
+mat-desc = A ramp distinguishes static from kinetic friction, and a wire under load recovers its elastic modulus from the extension.
+mat-s1-title = 1 · Static and kinetic friction on an incline
+mat-s1-p1 = A 1 kg block on a ramp with static coefficient 0.5 and kinetic coefficient 0.4. At 20 degrees tan(theta) = 0.364 < 0.5, so it holds; at 30 degrees tan(theta) = 0.577 > 0.5, so it slides with a = g (sin(theta) - 0.4 cos(theta)) = 1.507 m/s^2 and s(1 s) = 0.7534 m.
+mat-s1-p2 = The engine's Coulomb law is a contact hook: it reads the tangential relative speed and sets the friction to the static coefficient below the 0.01 m/s threshold, and to the dynamic coefficient above it. Measured after 1 s: 20 degrees moves 0.0002 m (holds), 30 degrees moves 0.7385 m against 0.7534 m; the 2% shortfall is the static-to-kinetic transition and the solver. The law overrides the collider friction while enabled.
+mat-s2-title = 2 · Young's modulus by extension
+mat-s2-p1 = A wire of length L0 = 2 m, area A = 1e-6 m^2 and modulus E = 200 GPa has axial stiffness k = E A / L0 = 1e5 N/m. A 10 kg load gives mg = 98.1 N and an extension mg/k = 9.810e-4 m; E recovered from stress and strain is 2.000e11 Pa.
+mat-s2-p2 = The engine model is a force-based spring joint at a rest length of 2 m and stiffness 1e5 N/m with 200 N s/m damping. Both bodies rotate -90 degrees about z so the spring's local X axis is the wire direction; the weight body locks rotation and carries 10 kg of additional mass. Measured extension after 1 s: 9.8099e-4 m. The spring joint's stiffness is in N/m only because its model is force-based (SpringJointBuilder::new sets that).
+mat-s3-title = 3 · The complete program
+mat-s3-p1 = The C, JNI and Rust runs below apply the Coulomb law to two slopes and then hang the wire. The two friction runs are separate worlds; each uses 8 solver iterations and dt = 1/1000 s. The Young run uses dt = 1/2000 s.
+mat-s3-p2 = The material formula layer also offers hookes_law_uniaxial, stress_from_strain and shear_modulus; those are point calculations. The engine spring path is the spatial version, and its stiffness is the product E A / L0, not E itself.
+mat-s4-title = 4 · Limits
+mat-s4-p1 = The incline is an ideal rigid ramp; the Coulomb hook models a single friction coefficient at the contact, not asperities or stick-slip. The wire is a spring joint, so its mass is lumped at the weight and its strain is uniform; a distributed bar would need a soft body or a chain. The formula layer's constitutive laws are the right tools for stress, yield and fatigue beyond this elastic range.
+
+arot-tag = / Classic experiments · Advanced rotation
+arot-title = Advanced rotation: trifilar pendulum, gyroscope precession and nutation, the intermediate-axis theorem
+arot-desc = A three-wire suspension measures I and checks the parallel-axis theorem; a spinning top relates precession to spin frequency and shows free nutation; a thrown box reveals the unstable intermediate axis.
+arot-s1-title = 1 · The trifilar pendulum
+arot-s1-p1 = The trifilar pendulum suspends a platform on three wires of length L at radius R. For small twists the restoring torque is kappa = m g R^2 / L, so the period T = 2 pi sqrt(I / kappa) gives I = m g R^2 T^2 / (4 pi^2 L). The engine models the suspension as a revolute joint whose force-based position motor has stiffness kappa; the platform is a 0.4 x 0.02 x 0.4 m, 1.6 kg plate with a 0.5 kg point mass at an offset d.
+arot-s1-p2 = At d = 0.05 m the measured period is 1.9340 s and I = 4.391613e-2 kg m^2; at d = 0.15 m they are 2.1430 s and 5.392069e-2 kg m^2. The difference is 1.000456e-2 kg m^2 against the parallel-axis prediction m d^2 = 0.010000 kg m^2 (0.046% high). The total suspended mass is 2.1 kg; the added mass combines with the plate through the engine's additional mass properties, so the offset contribution is computed by the engine, not written into the plate's collider.
+arot-s2-title = 2 · Gyroscope precession and nutation
+arot-s2-p1 = For a symmetric top with its centre of mass at d from the support, gravity gives tau = m g d and the steady precession rate is Omega = m g d / (I_x omega_s), where I_x is the spin inertia. A 0.5 kg disc with d = 0.2 m and I_x = 2.5e-3 kg m^2 is spun at 200, 800 and 1600 rad/s; the measured precession rates are 1.9720, 0.4900 and 0.2454 rad/s against 1.9620, 0.4905 and 0.2453 rad/s.
+arot-s2-p2 = Nutation is observed on a torque-free symmetric top: spin 200 rad/s about x with a 20 rad/s transverse component. The symmetry axis precesses about the constant angular momentum at L / I_transverse = 400.5 rad/s; the measured frequency is 400.7 rad/s and the maximum tilt is 0.1004 rad, against 2 atan(0.025/0.5) = 0.0999 rad. Read the spin-axis azimuth from the rotation quaternion, not the y component of the angular velocity.
+arot-s3-title = 3 · The intermediate-axis theorem
+arot-s3-p1 = A rectangular box has three principal inertias; the intermediate one is unstable. A 0.3 x 0.2 x 0.1 m box spun at 5 rad/s about x, y or z with a 1e-3 rad/s perturbation on the other two axes is integrated for 10 s torque-free. For x and z the spin axis returns to its initial direction (final dot 1.0000); for y the axis flips (final dot -1.0000).
+arot-s3-p2 = The code keeps the spin axis's direction from the rotation quaternion and compares it with the initial axis. The box's angular momentum is constant in every run; only the body's attitude changes. This is the same instability a thrown book shows when it is spun about its intermediate axis.
+arot-s4-title = 4 · The complete program
+arot-s4-p1 = The complete program below runs all three experiments in C, JNI and Rust. The trifilar, gyroscope and box each use their own world; the gyroscope loops over the three spin rates and a torque-free nutation run. The same scenes are in crates/mps-test/examples/classic_lab_advanced_dump.rs.
+arot-s4-p2 = All runs are deterministic for a fixed dt. The trifilar's 0.046% parallel-axis offset and the gyroscopic precession residuals are integration residuals, not fitted parameters.
+arot-s5-title = 5 · Limits
+arot-s5-p1 = The trifilar suspension is a single torsional spring; the wires' finite mass, the platform's tilt and the small-angle approximation are not modelled. The gyroscope is a symmetric top with a spherical support; the free-nutation run omits gravity and the joint by construction. The box is a single rigid cuboid; no air drag, contact or deformation. The intermediate-axis theorem is about principal axes, so a non-principal spin would show a different motion.
+
+flab-tag = / Classic experiments · Fluid laboratory
+flab-title = Fluid laboratory: Pitot, Reynolds, head losses and jet momentum
+flab-desc = Four measurements that turn the Bernoulli and Reynolds relations into numbers: stagnation pressure, transition velocity, pipe head loss and the reaction of a jet.
+flab-s1-title = 1 · Bernoulli and the Pitot tube
+flab-s1-p1 = A Pitot tube measures the stagnation pressure p0 = p + 1/2 rho v^2, so the dynamic pressure is q = 1/2 rho v^2. Air at 1.225 kg/m^3 and 30 m/s gives q = 551.25 Pa; water at 2 m/s gives q = 2000 Pa. A Venturi with a 4:1 contraction from 2 m/s gives v2 = 8 m/s and a 30000 Pa pressure drop in water.
+flab-s1-p2 = Pitot and Venturi are the same Bernoulli relation: the Pitot directs the flow into a stagnation point, while the Venturi measures the static pressure difference at two areas. The C frame's fluid_bernoulli_pressure returns the static pressure from a total pressure; the Rust frame calls bernoulli_pressure_checked. The rigid-body world does not solve the flow; the formula layer and the SPH pipeline in the fluid chapter are the two routes.
+flab-s2-title = 2 · Reynolds and the transition
+flab-s2-p1 = Re = rho v D / mu. Water at 1000 kg/m^3, 1 m/s, 50 mm pipe, mu = 1e-3 Pa s gives Re = 50000, well above the 4000 turbulent threshold. The critical speed for Re = 2300 is vc = Re_c mu / (rho D) = 0.0460 m/s.
+flab-s2-p2 = The formula layer's flow_regime returns 0, 1 and 2 for laminar, transition and turbulent; the program prints 2. The engine's air-drag law uses Re in its own force model, but the pipe experiment is a formula-layer result; the fluid chapter's SPH pipeline is the particle-level counterpart.
+flab-s3-title = 3 · Major and minor head losses
+flab-s3-p1 = Darcy-Weisbach gives h_f = f (L/D) v^2/(2g) and a fitting gives h_m = K v^2/(2g). For Re = 50000, relative roughness 1e-4, the Colebrook factor is f = 0.02125. At L = 10 m, D = 0.05 m, v = 1 m/s: h_f = 0.2166 m; with K_total = 5.4 (entrance 0.5, elbow 0.9, valve 4.0), h_m = 0.2752 m and the total pressure drop is 4825 Pa.
+flab-s3-p2 = The C and JNI frames run the same 30-iteration Colebrook loop; the Rust frame calls darcy_friction_factor. The minor-loss coefficient K is a property of the fitting, not a universal constant; the 5.4 here is the sum of the three named fittings.
+flab-s4-title = 4 · Jet momentum
+flab-s4-p1 = For a free jet of area A and speed v, m_dot = rho A v. A flat plate that turns the jet 90 degrees feels F = rho A v^2; a 180-degree return vane feels twice that because the momentum change doubles. A 10 mm jet at 10 m/s in water gives m_dot = 0.7854 kg/s, F_flat = 7.854 N and F_180 = 15.708 N.
+flab-s4-p2 = This is the control-volume momentum theorem: F = m_dot (v_in - v_out) plus the pressure term. For a free jet the pressure term is negligible; the engine's particle/fluid path can supply the jet, but the reaction force in this experiment is the formula-layer result.
+flab-s5-title = 5 · The complete program
+flab-s5-p1 = The program prints the Pitot, Venturi, pipe and jet readings in order. The C frame uses fluid_bernoulli_pressure; the JNI frame repeats the closed forms because those entries are not on the JNI surface. The same calculations are in crates/mps-test/examples/classic_lab_advanced_dump.rs.
+flab-s5-p2 = The units are kg/m^3, m/s, Pa and metres. Relative roughness is dimensionless (eps/D); using the absolute roughness in metres changes the friction factor.
+flab-s6-title = 6 · Limits
+flab-s6-p1 = These are steady, incompressible, single-phase, one-point measurements. They do not model velocity profiles, entrance lengths, the meniscus or the turbulence spectrum; the SPH path can visualize a flow, but its calibration is a separate exercise.
+
+amat-tag = / Classic experiments · Advanced materials
+amat-title = Advanced materials: tension/compression, torsion and combined bending-torsion
+amat-desc = Elastic stress-strain points for steel and cast iron, a torsional shaft measured through a joint spring, and the principal-stress state under combined bending and torsion.
+amat-s1-title = 1 · Tension and compression
+amat-s1-p1 = In the elastic range sigma = E epsilon. Mild steel with E = 200 GPa reaches its 250 MPa yield at epsilon = 1.25e-3 and its 400 MPa ultimate at a much larger plastic strain; cast iron is brittle: 150 MPa tension fractures at 8.82e-4, while 600 MPa compression reaches 3.53e-3. The 400 MPa and 600 MPa points are strength values, not elastic points; the formula layer's hookes_law_uniaxial returns only the elastic strain, so the plastic tail is not modelled here.
+amat-s1-p2 = The engine side of the elastic range is the spring joint from the previous chapter: it recovers E from an extension. For the full curve, the material layer has yield checks (von_mises_yield_check, tresca_yield_check) and the fracture/fatigue formulas, but no elastoplastic stress-strain law; this page states that boundary instead of drawing a plastic curve the engine cannot compute.
+amat-s2-title = 2 · The torsion test
+amat-s2-p1 = For a solid circular shaft of diameter D and length L, the polar second moment is J = pi D^4/32, the shear modulus is G = E/(2(1+nu)), the twist is phi = T L/(G J) and the maximum shear stress is tau = T (D/2)/J. Steel at E = 200 GPa, nu = 0.3 gives G = 76.923 GPa; D = 0.02 m, L = 1 m, T = 100 N m gives J = 1.5708e-8 m^4, K = G J/L = 1208.3 N m/rad, phi = 0.08276 rad and tau = 63.7 MPa.
+amat-s2-p2 = The engine model is a revolute joint whose force-based position motor has stiffness K; the shaft is an 8 kg block. A 100 N m torque gives the measured twist 0.08276 rad and (T/phi) L/J returns G = 7.6923e10 Pa. The motor's max_force must be above T: the code uses 1e6 N m; a 1 N m cap would let the shaft keep turning and never balance. The joint is a lumped spring; the real shaft's twist is distributed linearly along L, but the end twist for a uniform shaft is the same T L/(G J).
+amat-s3-title = 3 · Combined bending and torsion
+amat-s3-p1 = A shaft of diameter D under a bending moment M and torque T has sigma = M (D/2)/I with I = pi D^4/64, and tau = T (D/2)/J with J = 2 I. For D = 0.04 m, M = 200 N m and T = 100 N m: sigma = 31.83 MPa and tau = 7.958 MPa. The principal stresses are (sigma/2) +/- sqrt((sigma/2)^2 + tau^2) = 33.71 MPa and -1.879 MPa; the von Mises stress is sqrt(sigma^2 + 3 tau^2) = 34.69 MPa.
+amat-s3-p2 = The C and JNI frames call material_mechanics_principal_stresses and material_mechanics_von_mises_stress; the Rust frame uses the matching mps_formula functions. The engine's rigid-body solver integrates the motion, not the cross-section stress; the shaft's stress state is the formula-layer calculation.
+amat-s4-title = 4 · The complete program
+amat-s4-p1 = The program prints the steel/cast-iron elastic points, the torsion constants and engine twist, and the combined principal/von Mises stresses. The torsion world uses dt = 1/2000 s and 6000 steps; the other quantities are point calculations. The same scenes are in crates/mps-test/examples/classic_lab_advanced_dump.rs.
+amat-s4-p2 = The C and JNI frames call the material mechanics entries with out pointers; the Rust frame calls the functions directly. All values are in SI units before the MPa conversion at the print.
+amat-s5-title = 5 · Limits
+amat-s5-p1 = The elastic range is linear; yield, ultimate and fracture are compared as numbers, not simulated as material evolution. The torsion joint has one lumped stiffness and one inertia; it does not model shear stress distribution, warping or a hollow shaft (J would change). Combined bending-torsion uses the maximum outer-fibre stress; stress concentrations, residual stress and cyclic loading are outside this page.

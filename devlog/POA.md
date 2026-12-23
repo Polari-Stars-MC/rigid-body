@@ -162,6 +162,30 @@ a per-adapter probe. The machine's GTX 1060 and UHD 630 both report
 
 **P4 exit:** a model is added only with provenance, a declared validity range, reference comparisons and a compatibility plan for saved worlds.
 
+### Classic experiment tutorials — 2026-12-23
+
+- [x] C1 Add the `classic experiments` chapter group to `mps-web`: kinematics
+  (Galileo incline, Atwood, air track), gravitation (Cavendish, Kepler),
+  oscillation (pendulum, coupled pendula, Melde), rotation (inertia, gyroscope),
+  collisions (Newton's cradle, elastic/inelastic), fluids (Torricelli, Venturi,
+  Reynolds) and materials (friction incline, Young's modulus), with C/JNI/Rust
+  programs and both locales.
+  - [x] C2 Add the runnable `classic_lab_dump` example and record its measured
+    readings in the chapters; refresh the `mps-web` CJK data baseline.
+
+### Advanced classic experiments — 2026-12-23
+
+- [x] C3 Add the advanced rotation chapter: trifilar pendulum and parallel-axis
+  theorem, gyroscope precession frequency scan and free nutation, and the
+  intermediate-axis theorem, with a C/JNI/Rust program.
+- [x] C4 Add the fluid laboratory chapter: Pitot/Bernoulli, Reynolds, Darcy and
+  local head losses, and jet momentum, with a C/JNI/Rust program.
+- [x] C5 Add the advanced materials chapter: tension/compression elastic points,
+  a torsion joint test and combined bending-torsion principal stresses, with a
+  C/JNI/Rust program.
+- [x] C6 Add `classic_lab_advanced_dump`, refresh the navigation and locale
+  keys, and raise the `mps-web` CJK data baseline.
+
 ## Deferred ideas
 
 The following are exploration topics, not committed delivery dates: true disk-backed domain eviction; frame-boundary auto-migration; scene interchange and Web interaction; typed Java arena views and snapshot replication; multi-world group stepping; deterministic belt spatial queries; multi-bounce/frame-aware radio; Roche-limit fragmentation; pluggable gravity sources; host-readable profiling and GPU capability negotiation. Promote an idea into the active route only when a concrete user scenario, owner, compatibility boundary and acceptance evidence are identified.

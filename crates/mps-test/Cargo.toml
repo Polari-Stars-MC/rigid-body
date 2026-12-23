@@ -168,3 +168,11 @@ required-features = ["core"]
 [[example]]
 name = "highrise_fall_bench"
 required-features = ["core"]
+
+[[example]]
+name = "classic_lab_dump"
+required-features = ["core"]
+
+[[example]]
+name = "classic_lab_advanced_dump"
+required-features = ["core"]
