@@ -4080,6 +4080,7 @@ hri-s4-note = Remember the memory rule from the free-fall chapter: 10,000 capsul
 nav-group-tutorials-classic = Classic experiments
 nav-group-tutorials-modern = Modern physics and frontiers
 nav-group-tutorials-frontier = Frontier platforms and extreme physics
+nav-group-tutorials-applied = Applied and foundation experiments
 nav-tutorial-kinematics = Kinematics and dynamics
 nav-tutorial-gravitation = Gravitation and celestial mechanics
 nav-tutorial-oscillation = Oscillation and waves
@@ -4102,6 +4103,9 @@ nav-tutorial-extreme-conditions = Extreme conditions
 nav-tutorial-quantum-information = Quantum information
 nav-tutorial-modern-optics = Modern optics
 nav-tutorial-frontier-facilities = Frontier facilities
+nav-tutorial-general-applied-physics = General and applied
+nav-tutorial-quantum-foundations = Quantum foundations
+nav-tutorial-large-facilities-experiments = Large-facility physics
 
 kin-tag = / Classic experiments · Mechanics
 kin-title = Kinematics and dynamics: Galileo's incline, the Atwood machine and the air track
@@ -4517,3 +4521,78 @@ ff-s4-p1 = The program below computes the WIMP recoil, the neutrino appearance p
 ff-s4-p2 = The formulas are leading-order. The facilities' actual sensitivity depends on exposure, background, systematics and the full oscillation analysis.
 ff-s5-title = 5 · Limits
 ff-s5-p1 = The dark-matter section is a single elastic recoil, not a full detector simulation or limit curve. The neutrino section uses the two-flavour appearance formula; three-flavour, matter, CP and detector effects are omitted. The atom-interferometer section is the recoil/phase scale, not a full light-pulse simulation or a dark-matter signal model.
+
+ap-tag = / General and applied physics
+ap-title = General and applied physics: energy, sensing, everyday and photographic experiments
+ap-desc = Nine classroom and technology experiments: resonant wireless power, a fuel cell, wind power, LiDAR, an AMR sensor, a maglev, the eye, an air heat engine and high-speed imaging.
+ap-s1-title = 1 · Magnetic-coupled resonant wireless power transfer
+ap-s1-p1 = Two identical coils with L = 100 uH resonate at f0 = 1/(2 pi sqrt(LC)); at 100 kHz the required capacitance is 25.330 nF. With R = 0.628 ohm, Q = omega L/R = 100.05 and k = 0.1, kQ = 10.005; the symmetric-resonator efficiency is k^2 Q^2/(1 + sqrt(1 + k^2 Q^2))^2 = 0.8191.
+ap-s1-p2 = The transfer is near-field magnetic coupling; efficiency rises with kQ and falls when the coils are detuned. The program prints the tuning capacitance, quality factor, kQ and efficiency.
+ap-s2-title = 2 · Hydrogen-oxygen fuel cell
+ap-s2-p1 = For H2 + 1/2 O2 -> H2O, Delta G = -237.13 kJ/mol and Delta H = -285.83 kJ/mol; with n = 2 electrons the reversible voltage is E = -Delta G/(nF) = 1.2288 V. The thermodynamic efficiency is Delta G/Delta H = 0.8296, and a 1 A cell delivers 1.2288 W.
+ap-s2-p2 = The Gibbs energy sets the voltage; irreversibilities lower the practical efficiency to roughly 50-60%. The program prints the reversible voltage, efficiency and 1 A power.
+ap-s3-title = 3 · Wind power
+ap-s3-p1 = A rotor of diameter 80 m has area 5026.5 m^2. At rho = 1.225 kg/m^3 and v = 12 m/s, the wind power is 1/2 rho A v^3 = 5.320 MW; the Betz limit is 16/27 = 0.5926, and Cp = 0.45 gives 2.394 MW.
+ap-s3-p2 = The cubic speed dependence and the Betz limit set the resource and the aerodynamic ceiling. The program prints the area, the wind power, the Cp = 0.45 output and the Betz value.
+ap-s4-title = 4 · LiDAR
+ap-s4-p1 = Pulsed time-of-flight LiDAR uses d = c Delta t/2: a 20 ns pulse gives 2.998 m. Frequency-modulated continuous-wave LiDAR has range resolution c/(2B): B = 1 GHz gives 0.1499 m. Laser wavelength and detector timing set the practical resolution.
+ap-s4-p2 = The program prints the pulse range and the FMCW resolution; the 1550 nm band is common for eye-safe automotive systems.
+ap-s5-title = 5 · Anisotropic magnetoresistance sensor
+ap-s5-p1 = An AMR element follows R(theta) = R0[1 + Delta cos^2(theta)], where theta is the angle between current and magnetization. With R0 = 1000 ohm and Delta = 0.025, the resistance is 1025.00, 1012.50 and 1000.00 ohm at 0, 45 and 90 degrees. A Wheatstone bridge converts the resistance change to a voltage.
+ap-s5-p2 = The 45 degree bias gives the largest slope and the bridge cancels the common-mode resistance. The program prints the three resistances.
+ap-s6-title = 6 · Electrically excited maglev
+ap-s6-p1 = An electromagnet with pole area A and flux density B produces F = B^2 A/(2 mu0); B = 0.5 T and A = 0.01 m^2 give 994.72 N. To hold B = 0.5 T across a 5 mm gap requires NI = B g/mu0 = 1989.4 ampere-turns.
+ap-s6-p2 = The ampere-turns set the coil current; feedback and eddy-current rails provide stable levitation. The program prints the force and the required NI.
+ap-s7-title = 7 · Human eye model
+ap-s7-p1 = A reduced eye with power 60 D has f = 1/P = 16.67 mm in air; in vitreous humour (n = 1.336) the image-side focal length is n/P = 22.27 mm. With a 24 mm axial length the far point is 1/(P - n/L) = 0.231 m, so the model is myopic and needs a -4.33 D correction.
+ap-s7-p2 = The cornea and lens give the power; the axial length and the refractive index set the focus. The program prints the two focal lengths, the far point and the spectacle correction.
+ap-s8-title = 8 · Air heat engine
+ap-s8-p1 = The Carnot limit is eta = 1 - Tc/Th. For Th = 373, 353 and 473 K with Tc = 300 K the efficiencies are 0.1957, 0.1501 and 0.3658. A real model engine has irreversibility, finite heat-exchanger conductance and friction, so its efficiency is lower.
+ap-s8-p2 = The air engine demonstrates the conversion of a temperature difference into work; the program prints the three Carnot values.
+ap-s9-title = 9 · High-speed photography mechanics
+ap-s9-p1 = A 1000 fps camera with a 1/4000 s shutter images a 10 m/s object as a 2.500 mm motion blur; the frame-to-frame displacement is 10.000 mm. At 10,000 fps and 1/40,000 s the blur falls to 0.250 mm and the displacement to 1.000 mm.
+ap-s9-p2 = Exposure sets the blur, frame rate sets the displacement; both must be chosen for the event. The program prints the blur and the frame shift for the two settings.
+ap-s10-title = 10 · The complete program
+ap-s10-p1 = The program below computes the wireless-power tuning and efficiency, fuel-cell voltage, wind power, LiDAR ranges, AMR resistances, maglev force, eye correction, Carnot efficiencies and high-speed blur in C, JNI and Rust. The reference run is crates/mps-test/examples/applied_frontier_dump.rs.
+ap-s10-p2 = The values are closed-form reference calculations; no rigid-body solver is used. The WPT efficiency is a symmetric-resonator model and the eye is a reduced-eye model.
+ap-s11-title = 11 · Limits
+ap-s11-p1 = The WPT model ignores coil geometry, skin/proximity loss and misalignment. The fuel cell uses reversible thermodynamics and ignores activation, ohmic and concentration losses. Wind power is a uniform-speed Cp model. LiDAR is a resolution relation, not a link budget. AMR is a single-domain resistance curve without hysteresis. Maglev is a static force balance without eddy-current dynamics. The eye model is paraxial and monochromatic. The air engine is a Carnot limit. High-speed imaging assumes a constant linear speed and no rolling shutter.
+
+qf-tag = / Quantum foundations · thought experiments
+qf-title = Quantum foundations: recoil slit, matter-wave scale, positronium diffraction and timelike Unruh
+qf-desc = Realizations of Einstein-Bohr complementarity, the push of matter waves to larger masses, positronium diffraction and a trapped-ion analogue of acceleration radiation.
+qf-s1-title = 1 · Einstein-Bohr recoil slit
+qf-s1-p1 = A single Rb-87 atom held in an optical tweezer is a movable slit: lambda = 780 nm gives recoil momentum hbar k, velocity 5.880 mm/s, recoil energy 2.498e-30 J (3.769 kHz, 1.809e-7 K). The which-path momentum kick and the interference visibility are complementary: sharper path information requires a larger slit recoil and lowers the fringe contrast.
+qf-s1-p2 = The program prints the recoil velocity, recoil energy, recoil frequency and recoil temperature. The actual experiment combines a tweezer, a matter-wave interferometer and a state readout; the numbers here are the single-photon recoil scale.
+qf-s2-title = 2 · Matter-wave interference at larger mass
+qf-s2-p1 = The de Broglie wavelength lambda = h/(m v) sets the interference scale. A 100 eV electron has lambda = 0.1226 nm; a C60 molecule (720 u) at 200 m/s has 2.7711 pm; a 2000-atom sodium cluster at 100 m/s has 86.746 fm. Each step pushes quantum interference to a larger mass and a smaller wavelength.
+qf-s2-p2 = The program prints the three wavelengths. The electron is a conventional matter-wave probe; C60 and sodium clusters require strong sources, long baselines and careful decoherence control.
+qf-s3-title = 3 · Positronium matter-wave diffraction
+qf-s3-p1 = Positronium is the bound electron-positron state with mass 2 m_e. At 10 eV kinetic energy its de Broglie wavelength is 0.2742 nm, in the range of a crystal or nano-grating. Diffracting a positronium beam tests matter-wave interference for a matter-antimatter system.
+qf-s3-p2 = The program prints the 10 eV wavelength; the actual beam must be formed, cooled and detected with coincidence or annihilation techniques.
+qf-s4-title = 4 · Timelike Unruh effect analogue
+qf-s4-p1 = An accelerated observer sees a thermal Unruh bath with T = hbar a/(2 pi c k_B). For a = 1e18 and 1e20 m/s^2 the temperatures are 4.055 mK and 0.4055 K. A trapped ion whose internal clock is modulated can reproduce the same proper-time response without a physical acceleration.
+qf-s4-p2 = The ion's clock modulation plays the role of the accelerated worldline; the program prints the two Unruh temperatures. This is an analogue simulation of a timelike Unruh effect, not an accelerated ion.
+qf-s5-title = 5 · The complete program
+qf-s5-p1 = The program below computes the Rb recoil, the electron/C60/Na matter wavelengths, the positronium wavelength and the Unruh temperatures in C, JNI and Rust. The reference run is crates/mps-test/examples/applied_frontier_dump.rs.
+qf-s5-p2 = These are formula-layer reference calculations. The recoil slit and Unruh sections are scale models, not full interferometer or ion-trap simulations.
+qf-s6-title = 6 · Limits
+qf-s6-p1 = The recoil-slit section uses a single photon recoil and does not simulate the tweezer potential or the fringe visibility curve. The matter-wave section is the de Broglie relation, not a decoherence model. Positronium diffraction is a wavelength estimate, not a beamline simulation. The Unruh section is the thermal formula; the trap modulation details and detector response are not modeled.
+
+lf-tag = / Basic physics at large facilities
+lf-title = Large-facility basic physics: ALADDIN EDM, ISOLDE silver masses and nTOF
+lf-desc = A direct electric-dipole-moment measurement, radioactive silver mass measurements for the r-process, and neutron time-of-flight at a 185 m beamline.
+lf-s1-title = 1 · ALADDIN electric-dipole-moment search
+lf-s1-p1 = A permanent electric dipole moment d would make the energy depend on the field orientation: Delta E = d E and the precession frequency shift is Delta f = 2 d E/h. For d = 1e-26 e cm and E = 1e6 V/m, Delta f = 4.836e-8 Hz and Delta E = 1e-22 eV. Such a tiny shift is why the measurement needs a long spin-coherence time and control of systematics.
+lf-s1-p2 = ALADDIN-type measurements look for a CP-violating permanent EDM of a particle; the program prints the frequency and energy shifts for the benchmark d and E.
+lf-s2-title = 2 · ISOLDE neutron-rich silver isotopes
+lf-s2-p1 = ISOLDE measures masses of neutron-rich silver isotopes such as 129Ag and 130Ag. 129Ag is an N = 82 r-process waiting-point nucleus, so its mass sets the neutron separation and the Q values along the path. In a Penning trap at B = 7 T, an A = 130 ion has cyclotron frequency f_c = qB/(2 pi m) = 0.8269 MHz; a 1 keV mass change moves it by 0.0068 Hz.
+lf-s2-p2 = The r-process in neutron-star mergers and supernovae depends on masses and half-lives near N = 82; high-precision Penning-trap masses reduce the nuclear uncertainty. The program prints the cyclotron frequency and the 1 keV frequency shift.
+lf-s3-title = 3 · nTOF neutron time-of-flight
+lf-s3-p1 = At CERN n_TOF, a 185 m flight path converts time of flight to energy: E = 1/2 m_n (L/t)^2. A 1 eV neutron arrives after 13.375 ms; a 1 keV neutron after 0.423 ms. The time-tagged beam covers meV to GeV energies for capture and fission measurements.
+lf-s3-p2 = The program prints the flight times and velocities for 1 eV and 1 keV. The broad energy range makes n_TOF useful for astrophysical reaction rates and nuclear data.
+lf-s4-title = 4 · The complete program
+lf-s4-p1 = The program below computes the EDM frequency/energy shifts, the Penning-trap cyclotron frequency and the nTOF flight times in C, JNI and Rust. The reference run is crates/mps-test/examples/applied_frontier_dump.rs.
+lf-s4-p2 = The formulas are leading-order reference calculations. The EDM benchmark is illustrative; the ISOLDE and nTOF sections show the measurement scale, not an analysis of the facilities' data.
+lf-s5-title = 5 · Limits
+lf-s5-p1 = The EDM section is a single spin-1/2 energy shift, not a full Ramsey or comagnetometer sequence. The ISOLDE section uses one ion mass and one 1 keV shift; nuclear structure, production and r-process network details are not modeled. The nTOF section is the non-relativistic time-of-flight relation for an ideal flight path.

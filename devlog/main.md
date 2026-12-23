@@ -284,3 +284,4 @@ log: 2026-12-23 19:50:39 - [Add vibration, engineering and everyday mechanics ch
 log: 2026-12-23 20:25:50 - [Add modern physics, spectroscopy, condensed matter, nuclear and optics chapters](logs/2026-12-23_20-25-50.md).
 log: 2026-12-23 20:44:36 - [Add extreme conditions, quantum information, modern optics and frontier facility chapters](logs/2026-12-23_20-44-36.md).
 log: 2026-12-23 20:52:55 - [Commit combined advanced, modern and frontier experiment chapters](logs/2026-12-23_20-52-55.md).
+log: 2026-12-23 21:31:29 - [Add general applied, quantum foundation and large-facility chapters](logs/2026-12-23_21-31-29.md).

@@ -223,6 +223,15 @@ a per-adapter probe. The machine's GTX 1060 and UHD 630 both report
   oscillation and atom interferometry; add the frontier navigation group and
   `frontier_physics_dump`.
 
+### General applied, quantum foundations and large facilities 鈥?2026-12-23
+
+- [x] C20 Add the general/applied chapter: wireless power, fuel cell, wind,
+  LiDAR, AMR, maglev, eye, air heat engine and high-speed imaging.
+- [x] C21 Add the quantum-foundations chapter: recoil slit, matter-wave scale,
+  positronium diffraction and timelike Unruh.
+- [x] C22 Add the large-facility chapter: ALADDIN EDM, ISOLDE silver masses
+  and nTOF; add the applied navigation group and `applied_frontier_dump`.
+
 ## Deferred ideas
 
 The following are exploration topics, not committed delivery dates: true disk-backed domain eviction; frame-boundary auto-migration; scene interchange and Web interaction; typed Java arena views and snapshot replication; multi-world group stepping; deterministic belt spatial queries; multi-bounce/frame-aware radio; Roche-limit fragmentation; pluggable gravity sources; host-readable profiling and GPU capability negotiation. Promote an idea into the active route only when a concrete user scenario, owner, compatibility boundary and acceptance evidence are identified.

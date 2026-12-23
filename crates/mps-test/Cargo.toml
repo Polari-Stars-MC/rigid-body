@@ -188,3 +188,7 @@ required-features = ["core"]
 [[example]]
 name = "frontier_physics_dump"
 required-features = ["core"]
+
+[[example]]
+name = "applied_frontier_dump"
+required-features = ["core"]

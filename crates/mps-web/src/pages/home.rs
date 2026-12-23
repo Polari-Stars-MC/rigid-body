@@ -100,6 +100,7 @@ use crate::pages::formula::Formula;
 use crate::pages::formula_tutorial::FormulaTutorial;
 use crate::pages::fracture_voxel_tutorial::FractureVoxelTutorial;
 use crate::pages::frontier_facilities_tutorial::FrontierFacilitiesTutorial;
+use crate::pages::general_applied_physics_tutorial::GeneralAppliedPhysicsTutorial;
 use crate::pages::granular_tutorial::GranularTutorial;
 use crate::pages::gravitation_tutorial::GravitationTutorial;
 use crate::pages::gravity::Gravity;
@@ -114,6 +115,7 @@ use crate::pages::joint_tutorial::JointTutorial;
 use crate::pages::jupiter_tutorial::JupiterTutorial;
 use crate::pages::kinematics_tutorial::KinematicsTutorial;
 use crate::pages::lambert_tutorial::LambertTutorial;
+use crate::pages::large_facilities_experiments_tutorial::LargeFacilitiesExperimentsTutorial;
 use crate::pages::magnetic_resonance_tutorial::MagneticResonanceTutorial;
 use crate::pages::maneuver_tutorial::ManeuverTutorial;
 use crate::pages::mars_tutorial::MarsTutorial;
@@ -130,6 +132,7 @@ use crate::pages::oscillation_tutorial::OscillationTutorial;
 use crate::pages::performance_tutorial::PerformanceTutorial;
 use crate::pages::perturbation_tutorial::PerturbationTutorial;
 use crate::pages::pipeline_tutorial::PipelineTutorial;
+use crate::pages::quantum_foundations_tutorial::QuantumFoundationsTutorial;
 use crate::pages::quantum_information_tutorial::QuantumInformationTutorial;
 use crate::pages::query_character_tutorial::QueryCharacterTutorial;
 use crate::pages::quickstart::Quickstart;
@@ -341,6 +344,9 @@ pub fn Home() -> Element {
                     QuantumInformationTutorial {}
                     ModernOpticsTutorial {}
                     FrontierFacilitiesTutorial {}
+                    GeneralAppliedPhysicsTutorial {}
+                    QuantumFoundationsTutorial {}
+                    LargeFacilitiesExperimentsTutorial {}
                     DebugReplay {}
                     Jni {}
                     Ffm {}

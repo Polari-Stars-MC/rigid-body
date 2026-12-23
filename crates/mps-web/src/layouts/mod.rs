@@ -221,6 +221,23 @@ const NAV: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
+        "nav-group-tutorials-applied",
+        &[
+            (
+                "sec-tutorial-general-applied-physics",
+                "nav-tutorial-general-applied-physics",
+            ),
+            (
+                "sec-tutorial-quantum-foundations",
+                "nav-tutorial-quantum-foundations",
+            ),
+            (
+                "sec-tutorial-large-facilities-experiments",
+                "nav-tutorial-large-facilities-experiments",
+            ),
+        ],
+    ),
+    (
         "nav-group-jni",
         &[
             ("sec-debug-replay", "nav-debug-replay"),
