@@ -74,6 +74,7 @@ use crate::pages::cloth_tutorial::ClothTutorial;
 use crate::pages::collision_filter_tutorial::CollisionFilterTutorial;
 use crate::pages::collision_tutorial::CollisionTutorial;
 use crate::pages::command_ring_tutorial::CommandRingTutorial;
+use crate::pages::condensed_matter_tutorial::CondensedMatterTutorial;
 use crate::pages::cosmos::Cosmos;
 use crate::pages::cosmos_arena::CosmosArena;
 use crate::pages::cosmos_flight::CosmosFlight;
@@ -83,9 +84,12 @@ use crate::pages::cosmos_orbit::CosmosOrbit;
 use crate::pages::cosmos_world::CosmosWorld;
 use crate::pages::debug_replay::DebugReplay;
 use crate::pages::disasters::Disasters;
+use crate::pages::engineering_mechanics_tutorial::EngineeringMechanicsTutorial;
 use crate::pages::event_replay_tutorial::EventReplayTutorial;
 use crate::pages::events::Events;
+use crate::pages::everyday_mechanics_tutorial::EverydayMechanicsTutorial;
 use crate::pages::exoplanet_tutorial::ExoplanetTutorial;
+use crate::pages::extreme_conditions_tutorial::ExtremeConditionsTutorial;
 use crate::pages::ffm::Ffm;
 use crate::pages::ffm_host_tutorial::FfmHostTutorial;
 use crate::pages::fluid_laboratory_tutorial::FluidLaboratoryTutorial;
@@ -95,6 +99,7 @@ use crate::pages::force_queue::ForceQueue;
 use crate::pages::formula::Formula;
 use crate::pages::formula_tutorial::FormulaTutorial;
 use crate::pages::fracture_voxel_tutorial::FractureVoxelTutorial;
+use crate::pages::frontier_facilities_tutorial::FrontierFacilitiesTutorial;
 use crate::pages::granular_tutorial::GranularTutorial;
 use crate::pages::gravitation_tutorial::GravitationTutorial;
 use crate::pages::gravity::Gravity;
@@ -109,17 +114,23 @@ use crate::pages::joint_tutorial::JointTutorial;
 use crate::pages::jupiter_tutorial::JupiterTutorial;
 use crate::pages::kinematics_tutorial::KinematicsTutorial;
 use crate::pages::lambert_tutorial::LambertTutorial;
+use crate::pages::magnetic_resonance_tutorial::MagneticResonanceTutorial;
 use crate::pages::maneuver_tutorial::ManeuverTutorial;
 use crate::pages::mars_tutorial::MarsTutorial;
 use crate::pages::material_tutorial::MaterialTutorial;
 use crate::pages::materials_tutorial::MaterialsTutorial;
+use crate::pages::modern_optics_tutorial::ModernOpticsTutorial;
+use crate::pages::modern_physics_tutorial::ModernPhysicsTutorial;
 use crate::pages::moon_tutorial::MoonTutorial;
 use crate::pages::moons::Moons;
 use crate::pages::neutron_star_tutorial::NeutronStarTutorial;
+use crate::pages::nuclear_particle_tutorial::NuclearParticleTutorial;
+use crate::pages::optics_frontier_tutorial::OpticsFrontierTutorial;
 use crate::pages::oscillation_tutorial::OscillationTutorial;
 use crate::pages::performance_tutorial::PerformanceTutorial;
 use crate::pages::perturbation_tutorial::PerturbationTutorial;
 use crate::pages::pipeline_tutorial::PipelineTutorial;
+use crate::pages::quantum_information_tutorial::QuantumInformationTutorial;
 use crate::pages::query_character_tutorial::QueryCharacterTutorial;
 use crate::pages::quickstart::Quickstart;
 use crate::pages::ragdoll_tutorial::RagdollTutorial;
@@ -151,6 +162,7 @@ use crate::pages::tornado_tutorial::TornadoTutorial;
 use crate::pages::trajectory_tutorial::TrajectoryTutorial;
 use crate::pages::vehicle_controller::VehicleController;
 use crate::pages::vehicle_trigger_tutorial::VehicleTriggerTutorial;
+use crate::pages::vibration_wave_tutorial::VibrationWaveTutorial;
 use crate::pages::volcano::Volcano;
 use crate::pages::volcano_tutorial::VolcanoTutorial;
 use crate::pages::voxel::Voxel;
@@ -317,6 +329,18 @@ pub fn Home() -> Element {
                     AdvancedRotationTutorial {}
                     FluidLaboratoryTutorial {}
                     AdvancedMaterialsTutorial {}
+                    EngineeringMechanicsTutorial {}
+                    EverydayMechanicsTutorial {}
+                    VibrationWaveTutorial {}
+                    ModernPhysicsTutorial {}
+                    MagneticResonanceTutorial {}
+                    CondensedMatterTutorial {}
+                    NuclearParticleTutorial {}
+                    OpticsFrontierTutorial {}
+                    ExtremeConditionsTutorial {}
+                    QuantumInformationTutorial {}
+                    ModernOpticsTutorial {}
+                    FrontierFacilitiesTutorial {}
                     DebugReplay {}
                     Jni {}
                     Ffm {}

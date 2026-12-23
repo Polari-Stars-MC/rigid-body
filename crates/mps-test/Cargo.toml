@@ -176,3 +176,15 @@ required-features = ["core"]
 [[example]]
 name = "classic_lab_advanced_dump"
 required-features = ["core"]
+
+[[example]]
+name = "classic_lab_third_dump"
+required-features = ["core"]
+
+[[example]]
+name = "modern_physics_dump"
+required-features = ["core"]
+
+[[example]]
+name = "frontier_physics_dump"
+required-features = ["core"]

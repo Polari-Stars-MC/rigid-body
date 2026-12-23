@@ -4078,6 +4078,8 @@ hri-s4-note = Remember the memory rule from the free-fall chapter: 10,000 capsul
 
 # --- classic experiment tutorials ---
 nav-group-tutorials-classic = Classic experiments
+nav-group-tutorials-modern = Modern physics and frontiers
+nav-group-tutorials-frontier = Frontier platforms and extreme physics
 nav-tutorial-kinematics = Kinematics and dynamics
 nav-tutorial-gravitation = Gravitation and celestial mechanics
 nav-tutorial-oscillation = Oscillation and waves
@@ -4088,6 +4090,18 @@ nav-tutorial-materials = Friction and materials
 nav-tutorial-advanced-rotation = Advanced rotation
 nav-tutorial-fluid-laboratory = Fluid laboratory
 nav-tutorial-advanced-materials = Advanced materials
+nav-tutorial-vibration-wave = Vibration and waves
+nav-tutorial-engineering-mechanics = Engineering mechanics
+nav-tutorial-everyday-mechanics = Everyday mechanics
+nav-tutorial-modern-physics = Modern physics
+nav-tutorial-magnetic-resonance = Magnetic resonance
+nav-tutorial-condensed-matter = Condensed matter
+nav-tutorial-nuclear-particle = Nuclear and particle
+nav-tutorial-optics-frontier = Optics frontier
+nav-tutorial-extreme-conditions = Extreme conditions
+nav-tutorial-quantum-information = Quantum information
+nav-tutorial-modern-optics = Modern optics
+nav-tutorial-frontier-facilities = Frontier facilities
 
 kin-tag = / Classic experiments · Mechanics
 kin-title = Kinematics and dynamics: Galileo's incline, the Atwood machine and the air track
@@ -4260,3 +4274,246 @@ amat-s4-p1 = The program prints the steel/cast-iron elastic points, the torsion 
 amat-s4-p2 = The C and JNI frames call the material mechanics entries with out pointers; the Rust frame calls the functions directly. All values are in SI units before the MPa conversion at the print.
 amat-s5-title = 5 · Limits
 amat-s5-p1 = The elastic range is linear; yield, ultimate and fracture are compared as numbers, not simulated as material evolution. The torsion joint has one lumped stiffness and one inertia; it does not model shear stress distribution, warping or a hollow shaft (J would change). Combined bending-torsion uses the maximum outer-fibre stress; stress concentrations, residual stress and cyclic loading are outside this page.
+
+vib-tag = / Classic experiments · Vibration, waves and acoustics
+vib-title = Vibration, waves and acoustics: resonance, standing waves, Lissajous and Kater
+vib-desc = A damped oscillator driven at varying frequency, string and ring standing waves, perpendicular oscillations combined into Lissajous figures, and a reversible pendulum that measures g.
+vib-s1-title = 1 · Forced vibration and resonance
+vib-s1-p1 = A 1 kg mass on a frictionless slide is driven by F0 sin(omega t), F0 = 0.1 N, with natural frequency 1 Hz and damping ratio zeta = 0.1. The steady amplitude is A = F0 / sqrt((k - m omega^2)^2 + (c omega)^2). The engine applies the force through a prismatic joint whose force-based motor is the spring and damper; the measured and theoretical amplitudes agree within 0.5% across the scan.
+vib-s1-p2 = At f/f0 = 0.5, 1.0 and 2.0 the measured amplitudes are 0.003348, 0.012615 and 0.000838 m, against 0.003348, 0.012665 and 0.000837 m. The slightly lower value at 1.0 is the finite damping; the peak is near 0.99 f0. The damping ratio is measured separately in the engineering chapter (zeta = 0.1004).
+vib-s2-title = 2 · String and ring standing waves
+vib-s2-p1 = For a fixed-ended string, v = sqrt(T/mu), f_n = n v/(2L), lambda_n = 2L/n. The runnable example models 30 spring segments under 4 N tension and 0.1 kg/m density; it measures f1 = 2.6357, f2 = 5.2731 and f3 = 7.9164 Hz, giving v = 6.3258, 6.3278 and 6.3331 m/s against 6.3246 m/s.
+vib-s2-p2 = A ring has periodic boundary conditions, so the wavelength must divide the circumference: lambda_n = L/n and f_n = n v/L. Since n = 1 is a rigid tilt, the first elastic mode is n = 2. A 32-mass ring under the same tension and density gives f2 = 12.5913 Hz and f3 = 18.7758 Hz, against 12.6498 and 18.9747 Hz; a radial guide force in the x-y plane holds the ring's radius without adding a linear z stiffness.
+vib-s3-title = 3 · Lissajous figures
+vib-s3-p1 = Two perpendicular oscillators at 2 and 3 Hz with a 90 degree phase difference trace a Lissajous figure. The formula x = A cos(omega_x t), y = A cos(omega_y t + phi) closes at the common period T = 1 s; at 2:3 with phi = pi/2 the pair returns to (A, 0) with closure 9.8e-5 in the engine run. At 2:4 the curve is a figure eight; at 2:2 with phi = pi/2 it is a circle of radius A.
+vib-s3-p2 = The program below evaluates the analytical Lissajous check (closure, radius) and the string/ring formulas. The engine versions that integrate two prismatic oscillators and the 30-segment chain are in the runnable example, where the measured frequencies and closure are printed.
+vib-s4-title = 4 · Kater's reversible pendulum
+vib-s4-p1 = A uniform 1 m, 1 kg bar with a knife edge at h1 = 0.2 m and h2 = 0.416833 m has h1 h2 = I_cm/m = (l^2 + t^2)/12; the two periods are equal. Released from 2 degrees, the engine gives T1 = T2 = 1.5760 s. Kater's relation g = 4 pi^2 L/T^2 with L = h1 + h2 = 0.6168 m returns 9.8043 m/s^2, 0.06% below 9.81.
+vib-s4-p2 = The equal-period condition is h1 h2 = I_cm/m, not merely two symmetric pivots: a symmetric pair has equal periods but its spacing is not the equivalent simple-pendulum length unless h^2 = I_cm/m. The 2 degree release keeps the small-angle correction below 0.02%.
+vib-s5-title = 5 · The complete program
+vib-s5-p1 = The program below runs the forced oscillator, the Kater pendulum and the formula checks in C, JNI and Rust. The engine chain/ring and two-oscillator Lissajous variants are in crates/mps-test/examples/classic_lab_third_dump.rs.
+vib-s5-p2 = The string chain uses 30 spring segments with rest length 0.039 m; the ring uses 32 masses and a radial guide force with no z component. The forced oscillator's steady-state amplitude is the maximum |x| over the last 4 s of a 15 s run.
+vib-s6-title = 6 · Limits
+vib-s6-p1 = The forced oscillator is linear and single-mode; the spring joint is a lumped element, so the wire's mass and distributed modes are not present. The string chain's stiffness is high (4000 N/m) and resolves the longitudinal modes; the ring's guide force is a model support, not a real frame. Kater's bar is a uniform cuboid; the knife edges are ideal hinges with no friction. Lissajous plots amplitudes equal in both axes; unequal amplitudes or non-integer ratios need the general two-frequency form.
+
+eng-tag = / Classic experiments · Engineering mechanics
+eng-title = Engineering mechanics: bearing friction, ball mill and damping
+eng-desc = A flywheel spins down under a speed-dependent bearing torque, a rotating ball mill's critical speed and detachment angle follow the point-mass balance, and a free decay gives the damping ratio.
+eng-s1-title = 1 · Bearing friction torque
+eng-s1-p1 = A 5 kg, 0.2 m radius flywheel on a vertical revolute joint starts at 20 rad/s. Bearing friction is modeled as tau = tau0 + b omega with tau0 = 0.5 N m and b = 0.02 N m s/rad. The engine applies the opposing torque each step, samples omega every 0.25 s, and fits I (omega_i - omega_{i+1}) / dt against the mean speed.
+eng-s1-p2 = The fit returns tau0 = 0.4999 N m and b = 0.0200 N m s/rad. The flywheel inertia is I = 0.1 kg m^2; the stop time for this model is (I/b) ln(1 + b omega0/tau0) = 2.94 s.
+eng-s2-title = 2 · Ball mill working process
+eng-s2-p1 = In the standard point-mass ball-mill model a ball is held at radius r; at angle theta from the bottom the radial balance is N = m (r omega^2 + g cos theta). It leaves the wall when N = 0, giving cos(alpha) = r omega^2/g from the top, and for omega >= sqrt(g/r) it stays at the top. With r = 0.23 m the critical speed is 6.5309 rad/s (1.039 rev/s).
+eng-s2-p2 = At omega = 3.0, 4.5, 6.0 and 6.5 rad/s the detachment angles from the top are 77.82, 61.66, 32.43 and 7.87 degrees. The chapter uses this ideal model; a 3D rolling ball with liner contact is a separate contact-calibration exercise, and the rolling ball does not follow the point-mass critical speed exactly.
+eng-s3-title = 3 · Damping ratio from free decay
+eng-s3-p1 = Release the 1 kg oscillator from 1 cm and fit its positive peaks. With k = 4 pi^2 N/m and c = 2 zeta omega_n = 1.257 N s/m, the measured peaks are 0.010000, 0.005305, 0.002814, 0.001493, 0.000792 and 0.000420 m. The logarithmic decrement over five periods gives zeta = 0.1004, against 0.1000.
+eng-s3-p2 = The damping ratio is zeta = delta / sqrt(4 pi^2 + delta^2), delta = (1/n) ln(x0/xn). The same prismatic-joint motor that supplies stiffness supplies the damping; the engine's damping is viscous, not Coulomb.
+eng-s4-title = 4 · The complete program
+eng-s4-p1 = The program below runs the flywheel fit, the ball-mill angles and the free-decay fit in C, JNI and Rust. The ball-mill section is a formula-layer point-mass model; the other two are engine runs.
+eng-s4-p2 = The bearing fit uses central differences at 0.25 s spacing; the damping peaks use velocity sign changes, so only positive maxima are collected.
+eng-s5-title = 5 · Limits
+eng-s5-p1 = The bearing model is linear in speed; dry friction with stiction, temperature-dependent viscosity and radial load are not included. The ball-mill model assumes no slip and a single point mass; the 3D contact path is intentionally outside this chapter's code. The damping oscillator is a lumped mass-spring-damper.
+
+evr-tag = / Classic experiments · Everyday mechanics
+evr-title = Everyday mechanics: Maxwell's wheel, centrifugal tube, momentum exchange, monkey and hunter
+evr-desc = Four classroom demonstrations with a rigid-body core: energy into translation and rotation, the rotating-tube critical speed, a throw-and-catch momentum balance, and a falling target hit by a projectile.
+evr-s1-title = 1 · Maxwell's wheel and rolling energy
+evr-s1-p1 = Maxwell's wheel converts gravitational potential into translation and rotation. For a wheel with moment I and axle radius r, m g h = 1/2 m v^2 + 1/2 I omega^2 with v = r omega; the acceleration is g/(1 + I/(m r^2)). The engine scene below is a uniform wheel rolling down a 20 degree ramp: the rolling constraint v = R omega gives the same energy balance and tests it directly.
+evr-s1-p2 = A 1 kg, 0.2 m radius wheel (I = 0.02 kg m^2) rolls 1.2 s: v = 2.7005 m/s, R omega = 2.7008 m/s, m g h = 5.4581 J, kinetic = 5.4699 J (0.22% high), slip 0.0003 m/s. For a Maxwell wheel with axle radius r, the same m g h relation gives a = g/(1 + I/(m r^2)); a small axle makes the acceleration small.
+evr-s2-title = 2 · The centrifugal tube
+evr-s2-p1 = A test tube at radius r = 0.3 m on a vertical rotating wheel: at the top the required inward acceleration is r omega^2. The tube's normal on the water is N/m = r omega^2 - g; it changes sign at omega_c = sqrt(g/r) = 5.7184 rad/s (0.910 rev/s).
+evr-s2-p2 = At 4.5 and 5.5 rad/s N/m = -3.735 and -0.735 m/s^2: the water leaves the tube; at 6.5 and 7.5 rad/s it is +2.865 and +7.065 m/s^2: held. The equality r omega^2 = g at the critical speed is the verification.
+evr-s3-title = 3 · Momentum exchange on carts
+evr-s3-p1 = A 50 kg cart throws a 5 kg load at 4 m/s while recoiling at v_A = -m v/M_A = -0.4 m/s. A 60 kg cart at rest catches it; momentum conservation gives v_B = m v/(M_B + m) = 0.3077 m/s.
+evr-s3-p2 = The engine keeps the two carts on frictionless x rails; the load catches the second cart with zero restitution. After the catch the measured v_A = -0.400, v_B = v_load = 0.308 m/s, and total x momentum is -0.0000 kg m/s.
+evr-s4-title = 4 · Monkey and hunter
+evr-s4-p1 = A projectile at (0, 0) with velocity (4, 2) m/s is aimed at a target at (2, 1) that is released at the same instant. Both have the same downward acceleration; the projectile's deviation from the no-gravity line equals the target's drop.
+evr-s4-p2 = At t = 0.25 s both drops are 0.3067 m; the first contact is at 0.4735 s, consistent with the 0.1 m sum of radii and the 4.472 m/s relative speed (ideal point-target meeting at 0.5 s).
+evr-s5-title = 5 · The complete program
+evr-s5-p1 = The program runs the rolling wheel, the centrifugal formula, the cart exchange and the monkey-hunter hit in C, JNI and Rust. The Maxwell's wheel here is the rolling-wheel analogue; a true unwinding string with a variable constraint is not included.
+evr-s5-p2 = The rolling wheel uses a rotated cylinder collider; the carts use prismatic joints; the monkey-hunter pair uses two balls under gravity.
+evr-s6-title = 6 · Limits
+evr-s6-p1 = The rolling wheel is a cylinder on a rigid ramp with Coulomb friction; the Maxwell wheel's string/axle constraint and the string's winding are not modeled. The centrifugal tube is the point-water model; the engine's 3D tube contact was not used. The carts have no friction or rotation; the load is a cuboid. The monkey-hunter balls are points with finite radii, so the first contact is slightly before the ideal 0.5 s.
+
+mod-tag = / Modern physics · quantum phenomena
+mod-title = Modern physics: Zeeman, Franck-Hertz, Millikan and the photoelectric effect
+mod-desc = Four measurements that establish quantized energy, charge and light: spectral splitting in a field, inelastic electron collisions, oil-drop charge steps and the stopping-voltage slope.
+mod-s1-title = 1 · Zeeman effect
+mod-s1-p1 = A magnetic field splits a level into m_l components; for the normal Zeeman effect the energy step is mu_B B, so the frequency splitting is dnu = mu_B B/h = 13.996 GHz/T. At B = 1 T the sodium 589.3 nm line splits by dlambda = lambda^2 dnu/c = 0.01621 nm into a triplet, with the central component unshifted.
+mod-s1-p2 = The triplet spacing is proportional to B and the three lines are the space-quantization signature m_l = -1, 0, +1. Anomalous patterns (for example the sodium D lines) add spin and g factors and produce more components; the program prints the normal-effect splitting.
+mod-s2-title = 2 · Franck-Hertz experiment
+mod-s2-p1 = Electrons accelerated through mercury vapor lose 4.9 eV in inelastic collisions; the collector current therefore dips whenever the accelerating voltage reaches 4.9, 9.8, 14.7 V and so on. The first excitation corresponds to f = 4.9 eV/h = 1.184815e15 Hz and lambda = hc/E = 253.0 nm.
+mod-s2-p2 = The voltage spacing is the proof of discrete atomic levels. The program prints the dip sequence and the excitation frequency/wavelength; it is a quantitative reading of the level spacing, not a first-principles collision Monte Carlo.
+mod-s3-title = 3 · Millikan oil-drop experiment
+mod-s3-p1 = A 0.5 micrometre oil drop (density 900 kg/m^3) between plates 5 mm apart has mass 4/3 pi r^3 rho. Balancing qU/d = m g gives U_n = m g d/(n e); for n = 1 to 5 the balancing voltages are 144.268, 72.134, 48.089, 36.067 and 28.854 V.
+mod-s3-p2 = Recovering q = m g d/U gives q/e = 1.000000, 2.000000, ... 5.000000: the charge is quantized in steps of e. In the real experiment the radius comes from Stokes terminal velocity; here the radius is fixed to isolate the charge steps.
+mod-s4-title = 4 · Photoelectric effect and Planck constant
+mod-s4-p1 = For caesium (work function 2.14 eV), K_max = h f - phi and the stopping voltage is V_stop = K_max/e. At 400, 450, 500 and 550 nm the maximum kinetic energies are 0.9596, 0.6152, 0.3397 and 0.1143 eV; the slope of V_stop against f is h/e = 4.135668e-15 V s, recovering h = 6.626070e-34 J s.
+mod-s4-p2 = The threshold wavelength is hc/phi = 579.5 nm; the linear stopping-voltage relation is the photon-hypothesis test. The program performs the same four-point linear fit and prints the recovered h.
+mod-s5-title = 5 · The complete program
+mod-s5-p1 = The program below computes the Zeeman splitting, the Franck-Hertz level spacings, the Millikan charge steps and the photoelectric fit in C, JNI and Rust. The reference run is crates/mps-test/examples/modern_physics_dump.rs.
+mod-s5-p2 = The constants are CODATA 2018; the oil-drop radius and the caesium work function are fixed inputs. The rigid-body solver is not used: these are formula-layer reference calculations.
+mod-s6-title = 6 · Limits
+mod-s6-p1 = The Zeeman section uses the normal-effect g = 1; spin-orbit and hyperfine structure are omitted. The Franck-Hertz section reports the ideal level spacings, not the full current curve. The Millikan model assumes a spherical drop, Stokes drag and no convection. The photoelectric fit uses four synthetic stopping voltages; in the laboratory the reverse current, contact potential and dark current broaden the fit.
+
+mr-tag = / Modern physics · magnetic resonance and spectroscopy
+mr-title = Magnetic resonance and spectroscopy: NMR, ESR, optical pumping and Raman
+mr-desc = Spin resonance and inelastic light scattering: proton Larmor frequencies, the ESR g factor, optical spin polarization and Raman shifts of molecular vibrations.
+mr-s1-title = 1 · Nuclear magnetic resonance
+mr-s1-p1 = For protons gamma/2pi = 42.577478518 MHz/T. At 1.5, 3.0, 7.0 and 11.7 T the Larmor frequencies are 63.8662, 127.7324, 298.0423 and 498.1565 MHz. A 1 mT RF field gives a 90 degree pulse of t90 = 1/(4 f1) = 5.872 us; a T2 of 100 ms corresponds to a 3.183 Hz linewidth.
+mr-s1-p2 = A 40 mT/m gradient across a 5 mm slice produces 8.5155 kHz of bandwidth; this is the spatial encoding used by MRI. Pulse sequences measure T1 and T2, and the FID is the time-domain signal; the program prints the fields, pulse time and gradient bandwidth.
+mr-s2-title = 2 · Electron spin resonance
+mr-s2-p1 = An unpaired electron has g = 2.0023. At 9.5 GHz the resonance field is B = h f/(g mu_B) = 0.33899 T, the X-band condition. Hyperfine coupling to nuclear spins splits the single line into a multiplet, and the g shift reports the local electronic environment.
+mr-s2-p2 = The code prints the resonance field for the given frequency and g; in a real spectrometer the field is swept at fixed frequency and the derivative of absorption is recorded.
+mr-s3-title = 3 · Optical pumping
+mr-s3-p1 = Circularly polarized D1 light pumps alkali atoms into a stretched spin state. The rate equation dP/dt = Rp(1 - P) - Rrel P has the steady solution P = Rp/(Rp + Rrel); with Rp = 1e6 s^-1 and Rrel = 1e4 s^-1, P = 0.9901.
+mr-s3-p2 = The polarization is read by Faraday rotation or by absorption; optical pumping is the basis of atomic magnetometers and polarized targets. The rate model ignores hyperfine coherent oscillations and light shifts.
+mr-s4-title = 4 · Raman spectroscopy
+mr-s4-p1 = A 532 nm laser has a wavenumber of 18796.99 cm^-1. Shifts of 520, 1580 and 2700 cm^-1 give Stokes lines at 547.14, 580.82 and 621.23 nm and anti-Stokes lines at 517.68, 490.75 and 465.18 nm. The anti-Stokes/Stokes intensity ratio is (nu_a/nu_s)^4 exp(-h c nu_v/kT): 0.103, 1.004e-3 and 7.566e-6 at 300 K.
+mr-s4-p2 = The 520 cm^-1 line is crystalline silicon, the 1580 and 2700 cm^-1 lines are the G and 2D bands of graphene. The Stokes side is stronger because the vibration is thermally populated; the frequency shift identifies the molecular or lattice mode.
+mr-s5-title = 5 · The complete program
+mr-s5-p1 = The program below computes the proton Larmor frequencies, pulse timing, ESR resonance, optical-pumping polarization and Raman shifts in C, JNI and Rust. The reference values are in crates/mps-test/examples/modern_physics_dump.rs.
+mr-s5-p2 = The formulas are closed-form; no rigid-body solver is used. The Raman ratio uses the Boltzmann factor at 300 K and the nu^4 scattering factor.
+mr-s6-title = 6 · Limits
+mr-s6-p1 = The NMR section is the Larmor/field relation and a scalar relaxation linewidth; it does not integrate the Bloch equations or a full pulse sequence. ESR is the isotropic g value without anisotropy or hyperfine constants. Optical pumping is a two-level rate model. Raman intensities ignore resonance enhancement, polarization selection rules and instrumental response.
+
+cm-tag = / Modern physics · condensed matter and materials
+cm-title = Condensed matter: Hall effect, high-Tc superconductivity, XRD and scanning probes
+cm-desc = Carrier type and density from the Hall voltage, a zero-resistance transition and BCS gap, Bragg peaks of a cubic crystal, and the exponential sensitivity of STM/AFM imaging.
+cm-s1-title = 1 · Hall effect
+cm-s1-p1 = For a slab of thickness t, V_H = I B/(n q t) and R_H = 1/(n q). With n = 1e22 m^-3, I = 1 mA, B = 0.5 T and t = 0.1 mm, V_H = 3.121 mV and R_H = 6.2415e-4 m^3/C. The sign of R_H is negative for electrons and positive for holes.
+cm-s1-p2 = Measuring V_H at a known I, B and t gives both the carrier type (from the sign) and the density (from the magnitude). The program prints the electron-case values.
+cm-s2-title = 2 · High-Tc superconductivity
+cm-s2-p1 = YBCO has Tc around 92 K; below Tc the resistance falls to zero and the sample expels magnetic flux (Meissner effect, chi = -1). The weak-coupling BCS gap is 2 Delta = 3.528 k_B Tc, giving Delta = 13.985 meV for Tc = 92 K. A teaching R(T) trace is 1.000, 1.000, 0.667 and 0.000 of R_n at 300, 100, 92 and 80 K.
+cm-s2-p2 = The zero-resistance and Meissner observations are the defining signatures of superconductivity. The R(T) shape here is a teaching interpolation between an onset at 94 K and zero at 88 K, not a d-wave calculation; real cuprates have pseudogap and phase-fluctuation effects.
+cm-s3-title = 3 · X-ray diffraction
+cm-s3-p1 = Bragg's law is n lambda = 2 d sin(theta); for a cubic lattice d = a/sqrt(h^2 + k^2 + l^2). Cu Kalpha (1.5406 A) on NaCl (a = 5.64 A) gives 2theta = 27.367, 31.704, 45.449 and 53.870 degrees for (111), (200), (220) and (311), with d = 3.2563, 2.8200, 1.9940 and 1.7005 A.
+cm-s3-p2 = The peak positions determine the lattice parameter; the intensities are set by the structure factor and the Debye-Waller factor. The program prints d and 2theta for the four reflections.
+cm-s4-title = 4 · Scanning probe microscopy
+cm-s4-p1 = STM tunneling current varies as I ∝ V exp(-2 kappa d), kappa = sqrt(2 m_e phi)/hbar. For phi = 4.5 eV, kappa = 1.0868e10 m^-1, a decay length 1/(2 kappa) = 0.0460 nm and a current ratio 0.1138 for a 0.1 nm gap change (about 8.8x). An AFM cantilever with k = 0.1 N/m deflected by 0.1 nm carries F = 1e-11 N.
+cm-s4-p2 = STM maps the local density of states and AFM maps force; both are surface-sensitive because the signal decays exponentially in the tunneling/force distance. The program prints the STM decay and the AFM force scale.
+cm-s5-title = 5 · The complete program
+cm-s5-p1 = The program below computes the Hall coefficients, the BCS gap and R(T) teaching values, the four NaCl diffraction angles and the STM/AFM scales in C, JNI and Rust. The reference run is crates/mps-test/examples/modern_physics_dump.rs.
+cm-s5-p2 = The calculations are closed-form; the rigid-body solver is not used. The superconductor transition is a phenomenological interpolation and is labelled as such.
+cm-s6-title = 6 · Limits
+cm-s6-p1 = The Hall section assumes a single carrier type and a uniform field; it does not model mixed conduction or quantum oscillations. The superconductor section uses a BCS gap and a teaching transition, not a material-specific d-wave calculation. XRD uses the kinematic approximation with no structure-factor intensities. STM/AFM is a one-dimensional tunneling/force scale; the full images need a calibrated tip and lock-in detection.
+
+np-tag = / Modern physics · nuclear and particle physics
+np-title = Nuclear and particle physics: Mössbauer, Compton, muon lifetime and Cherenkov
+np-desc = A recoil-free nuclear line, photon-electron scattering, relativistic muon survival and the velocity threshold for Cherenkov light.
+np-s1-title = 1 · Mössbauer effect
+np-s1-p1 = For the 14.4 keV Fe-57 line the recoil energy is E_R = E_gamma^2/(2 M c^2) = 1.9527 meV, far above the natural width Gamma = hbar/tau = 4.6682 neV for tau = 141 ns. The recoil-free fraction comes from the whole crystal taking the momentum; the Doppler velocity corresponding to Gamma is v = Gamma c/E = 0.0972 mm/s.
+np-s1-p2 = Mössbauer spectroscopy resolves hyperfine shifts of order neV by moving the source at millimetre-per-second speeds; the program prints the recoil, the natural width and the velocity scale.
+np-s2-title = 2 · Compton scattering
+np-s2-p1 = lambda' - lambda = (h/(m_e c))(1 - cos theta), with h/(m_e c) = 2.4263 pm. For lambda = 0.1 nm and theta = 90 degrees, Delta lambda = 2.4263 pm, lambda' = 102.4263 pm, and the electron kinetic energy is K = hc/lambda - hc/lambda' = 0.2937 keV.
+np-s2-p2 = The scattered photon and recoil electron share the lost energy; coincidence detection of both is the experimental signature. The program prints the shift, the scattered wavelength and K.
+np-s3-title = 3 · Muon lifetime
+np-s3-p1 = The muon lifetime is tau_0 = 2.1969811 us. At beta = 0.999, gamma = 22.3663, the lab lifetime is 49.138 us and the flight distance is 14.717 km. Starting at 10 km, the survival fraction is exp(-10/14.717) = 0.5069; without time dilation it would be 2.51e-7.
+np-s3-p2 = This is the classic cosmic-muon test of special relativity: the lab lifetime and the decay length are longer by gamma. The program prints gamma, the lab lifetime, flight distance and both survival fractions.
+np-s4-title = 4 · Cherenkov radiation
+np-s4-p1 = Cherenkov light is emitted when beta n > 1; cos theta = 1/(beta n). In water n = 1.33, beta_th = 0.7519 and gamma_th = 1.5168, giving threshold kinetic energies 0.264 MeV for electrons and 54.60 MeV for muons. At beta = 0.99 the cone angle is 40.58 degrees.
+np-s4-p2 = The threshold is a velocity, not an energy, condition; the angle grows with beta and saturates at acos(1/n). The program prints the threshold and the angle.
+np-s5-title = 5 · The complete program
+np-s5-p1 = The program below computes the Mössbauer recoil/width, the Compton shift, the muon time dilation and the Cherenkov threshold in C, JNI and Rust. The reference run is crates/mps-test/examples/modern_physics_dump.rs.
+np-s5-p2 = The formulas use CODATA 2018 constants; the muon and Cherenkov sections use the electron and muon rest masses. No rigid-body solver is used.
+np-s6-title = 6 · Limits
+np-s6-p1 = The Mössbauer section uses the ideal recoil and natural width; lattice dynamics, isomer shifts and magnetic splitting are not simulated. Compton is the free-electron formula. The muon section is a single exponential with one gamma; no energy-loss or production spectrum. Cherenkov is the threshold/angle relation, not the Frank-Tamm photon yield.
+
+of-tag = / Modern physics · optics and frontier
+of-title = Optics and frontier: holography, optical tweezers and surface plasmons
+of-desc = Recording a wavefront as an interference pattern, trapping a dielectric sphere in a focused beam, and reading surface binding through a plasmon resonance angle.
+of-s1-title = 1 · Laser holography
+of-s1-p1 = An object and reference wave at angle theta interfere; the fringe spacing is Lambda = lambda/(2 sin(theta/2)). With lambda = 532 nm and theta = 30 degrees, Lambda = 1.0277 um. The pattern stores both amplitude and phase, so illumination reconstructs the three-dimensional wavefront.
+of-s1-p2 = Thick emulsions add Bragg selectivity and volume holograms; thin films record the full angular spectrum. The program prints the fringe spacing for the stated geometry.
+of-s2-title = 2 · Optical tweezers
+of-s2-p1 = For a dielectric sphere in the point-dipole limit, the gradient stiffness is k = 32 K P a^3/(n_m c w0^4) with K = (n_p^2 - n_m^2)/(n_p^2 + 2 n_m^2). At P = 0.1 W, a = 0.5 um, w0 = 1 um, n_m = 1.33 and n_p = 1.5, K = 0.0831 and k = 8.339e-5 N/m.
+of-s2-p2 = A tightly focused Gaussian beam gives a stable three-dimensional trap when the gradient force exceeds the scattering force; larger particles are treated by ray optics. The program prints the contrast factor and stiffness.
+of-s3-title = 3 · Surface plasmon resonance
+of-s3-p1 = In the Kretschmann geometry the plasmon wavevector is k_sp = (omega/c) sqrt(eps_m eps_d/(eps_m + eps_d)), matched to the prism component n_p (omega/c) sin(theta). For gold at 633 nm, eps_m = -11.8, a prism of n_p = 1.5 and water n_d = 1.33 give theta = 74.086 degrees; air gives 44.175 degrees.
+of-s3-p2 = The resonance angle shifts when a layer binds to the metal; a complex permittivity adds the finite linewidth. The program prints the angle for water and air, showing the sensitivity to the dielectric.
+of-s4-title = 4 · The complete program
+of-s4-p1 = The program below computes the holographic fringe spacing, the optical-tweezer stiffness and the SPR angles in C, JNI and Rust. The reference values are in crates/mps-test/examples/modern_physics_dump.rs.
+of-s4-p2 = The calculations are closed-form; no rigid-body solver is used. The tweezer formula is the point-dipole limit, not a full Mie calculation.
+of-s5-title = 5 · Limits
+of-s5-p1 = The holography section is the two-plane-wave fringe relation; full object reconstruction needs a numerical diffraction integral. The tweezer stiffness is the point-dipole approximation and does not include scattering force or aberration. The SPR model uses the real part of the gold permittivity; the complex part sets the resonance width, which is not plotted.
+
+ec-tag = / Extreme conditions · nuclear technology
+ec-title = Extreme conditions: high pressure, low temperature, positron annihilation, CT and plasma
+ec-desc = Diamond-anvil pressures read by ruby fluorescence, cryogenic/high-field transport scales, positron trapping at defects, and X-ray attenuation plus plasma parameters.
+ec-s1-title = 1 · Superhigh-pressure physics
+ec-s1-p1 = A diamond anvil with a 0.3 mm culet under 10 kN carries 141.47 GPa. Ruby fluorescence is the pressure gauge: P = (A/B)[(lambda/lambda0)^B - 1] with A = 1904 GPa, B = 7.665 and lambda0 = 694.24 nm; at 100 GPa lambda = 725.568 nm, a 31.328 nm shift. The same cell reaches the graphite-diamond and iron alpha-epsilon transitions.
+ec-s1-p2 = The pressure comes from force over culet area, and the ruby shift turns an optical measurement into a pressure reading. The program prints the force-area pressure and the ruby wavelength at 10, 50 and 100 GPa.
+ec-s2-title = 2 · Low temperature and high magnetic field
+ec-s2-p1 = At 4.2 K, kT = 0.3619 meV; at 10 T a free electron has cyclotron energy hbar omega_c = 1.158 meV (279.92 GHz) and magnetic length l_B = sqrt(hbar/(eB)) = 8.113 nm. These scales set the resolution of quantum oscillations and magnetotransport.
+ec-s2-p2 = A liquid-helium bath suppresses thermal smearing while the field quantizes orbits; the program prints kT, the cyclotron energy, frequency and magnetic length. Real measurements add a material-specific effective mass and Landau-level broadening.
+ec-s3-title = 3 · Positron annihilation lifetime
+ec-s3-p1 = In the two-state trapping model, take bulk lifetime tau_b = 150 ps, defect lifetime tau_d = 350 ps and trapping rate kappa = 1 ns^-1. The short component is tau_1 = 1/(lambda_b + kappa) = 130.4 ps, the defect intensity is I_2 = kappa/(lambda_b - lambda_d + kappa) = 0.2079 and tau_2 = 350 ps.
+ec-s3-p2 = A positron annihilates with an electron; open-volume defects trap it and lengthen the lifetime, so I_2 and tau_2 measure vacancy concentration and size. The program prints the two lifetimes and the defect intensity.
+ec-s4-title = 4 · CT imaging and plasma characteristics
+ec-s4-p1 = CT attenuation follows I = I0 exp(-mu x); with mu = 0.04 cm^-1 and x = 5 cm, I/I0 = 0.8187, and Hounsfield units HU = 1000(mu - mu_water)/mu_water = 1000 for mu_water = 0.02 cm^-1. A plasma with n_e = 1e18 m^-3 and T_e = 10 eV has Debye length 23.51 um and plasma frequency 8.979 GHz.
+ec-s4-p2 = CT reconstructs the attenuation map from many projections; the plasma scales set charge shielding and collective response. The program prints the attenuation, the Hounsfield value and the two plasma parameters.
+ec-s5-title = 5 · The complete program
+ec-s5-p1 = The program below computes the diamond-anvil pressure and ruby shift, the cryogenic/high-field scales, the positron trapping parameters and the CT/plasma values in C, JNI and Rust. The reference run is crates/mps-test/examples/frontier_physics_dump.rs.
+ec-s5-p2 = These are formula-layer reference calculations; no rigid-body solver is used. The values are parameter choices that make the scales explicit, not a fit to a particular apparatus.
+ec-s6-title = 6 · Limits
+ec-s6-p1 = The diamond cell assumes a uniform force and no pressure gradient; the ruby scale is an empirical calibration. The low-temperature section uses a free-electron mass and a single Landau scale. The positron model has only bulk and one defect state. CT uses a monoenergetic attenuation coefficient, and the plasma is a cold, collisionless two-parameter model.
+
+qi-tag = / Quantum information · precision measurement
+qi-title = Quantum information: entangled photons, QKD, NV centers and Paul traps
+qi-desc = Bell-inequality violation, a BB84 key rate, diamond spin sensing and the stability of a radio-frequency ion trap.
+qi-s1-title = 1 · Entangled photons
+qi-s1-p1 = A type-II SPDC source produces a polarization-entangled Bell state (|HH> + |VV>)/sqrt(2). The CHSH parameter is S = 2 sqrt(2) V for visibility V: with V = 1.00, 0.95 and 0.90 the values are 2.8284, 2.6870 and 2.5456, all above the classical bound 2. Violation requires V > 1/sqrt(2) = 0.707.
+qi-s1-p2 = Coincidence counts in four analyzer settings give E(a,b); the combination S = E(a,b) - E(a,b') + E(a',b) + E(a',b') closes the Bell test. The program prints S for three visibilities.
+qi-s2-title = 2 · Quantum computing and quantum key distribution
+qi-s2-p1 = A qubit is a two-level system; the Hadamard gate H maps |0> to (|0> + |1>)/sqrt(2). In BB84, with quantum bit error rate Q = 0.03, the binary entropy is H2 = 0.1944 and an asymptotic key rate is 1 - 2 H2 = 0.6112. The protocol aborts above Q = 11%.
+qi-s2-p2 = Quantum computing manipulates such superpositions with gates and measurements; BB84 uses non-orthogonal bases so that an eavesdropper's measurement disturbs the key. The program prints the entropy and the key rate.
+qi-s3-title = 3 · NV-center quantum sensing
+qi-s3-p1 = The NV center in diamond has a spin-triplet ground state with zero-field splitting D = 2.87 GHz. Its gyromagnetic ratio is gamma/2pi = 28.025 MHz/T, so a 10 uT field shifts each m_s = +/-1 line by 280.25 Hz and splits the pair by 560.5 Hz; a 1 mT field splits them by 56.05 kHz. ODMR and spin-echo sequences read the field, temperature and strain at the nanometre scale.
+qi-s3-p2 = The ground-state Hamiltonian is H = D S_z^2 + gamma B S_z, and the 2.87 GHz optically detected resonance is the readout. The program prints the Zeeman splitting at three fields.
+qi-s4-title = 4 · Paul ion trap
+qi-s4-p1 = A radio-frequency quadrupole trap obeys the Mathieu equation; for a 40Ca+ ion with r0 = 0.5 mm, V0 = 100 V and Omega/2pi = 20 MHz, the stability parameter is q = 2 e V0/(m r0^2 Omega^2) = 0.1222. The secular frequency is omega_s = (q/sqrt(2)) Omega, or 1.728 MHz.
+qi-s4-p2 = Stable trapping requires q below about 0.908; laser cooling then reaches the motional ground state, making the ion a qubit. The program prints q and the secular frequency.
+qi-s5-title = 5 · The complete program
+qi-s5-p1 = The program below computes the CHSH values, the BB84 key rate, the NV Zeeman splittings and the Paul-trap stability parameters in C, JNI and Rust. The reference run is crates/mps-test/examples/frontier_physics_dump.rs.
+qi-s5-p2 = These are formula-level reference calculations. The Bell test is a visibility model; the QKD rate is asymptotic; the trap uses the q << 1 pseudopotential approximation.
+qi-s6-title = 6 · Limits
+qi-s6-p1 = The entanglement section does not simulate SPDC or detector loopholes. The QKD rate ignores finite-key effects, basis reconciliation and security proofs; the qubit section is not a gate-level quantum circuit simulation. The NV section uses a single spin and an isotropic g factor; hyperfine and strain are omitted. The Paul trap is a one-ion pseudopotential estimate, not a full RF-cavity simulation.
+
+mo-tag = / Optical information · modern optics
+mo-title = Optical information and modern optics: nonlinear optics, vortex light, optical forces and terahertz
+mo-desc = Second-harmonic and sum-frequency conversion, orbital angular momentum, radiation pressure and the millimetre-wave terahertz band.
+mo-s1-title = 1 · Nonlinear optics
+mo-s1-p1 = In a medium with a second-order susceptibility, two photons at omega combine into 2 omega (SHG) or omega1 + omega2 (SFG). A 1064 nm pump gives 532 nm; 1064 nm + 532 nm gives 354.7 nm. Efficient conversion requires phase matching, Delta k = 2k_omega - k_2omega = 0; otherwise the coherence length is pi/Delta k and the signal oscillates.
+mo-s1-p2 = The second-order polarization P(2) = eps0 chi(2) E^2 makes the converted intensity grow as the square of the pump; angle, temperature and periodic poling tune the phase mismatch. The program prints the SHG/SFG wavelengths.
+mo-s2-title = 2 · Vortex light
+mo-s2-p1 = A Laguerre-Gaussian mode carries orbital angular momentum l hbar per photon, with an azimuthal phase exp(i l phi) and a phase singularity on axis. A fork hologram or a spiral phase plate imprints l; an OAM analyzer converts it back to a Gaussian. A 0.1 W, 532 nm, l = 1 beam carries torque l P/omega = 2.824e-17 N m and about 2.678e17 photons per second.
+mo-s2-p2 = OAM multiplexing uses the orthogonal l channels to increase the capacity of a link; the torque can rotate a microscopic particle. The program prints the torque and photon rate for the stated beam.
+mo-s3-title = 3 · Optical forces
+mo-s3-p1 = An absorbing target receives force P/c and a reflecting target 2P/c. At 0.1 W these are 3.336e-10 N and 6.671e-10 N; at 1 W they are 3.336e-9 N and 6.671e-9 N. A focused Gaussian beam adds the gradient force used in optical tweezers (T·77: 8.339e-5 N/m for the stated 0.1 W trap).
+mo-s3-p2 = Radiation pressure from a collimated beam and the gradient force from a focused beam are the two mechanical actions of light. The program prints the absorbing and reflecting forces; the tweezer stiffness is on the T·77 page.
+mo-s4-title = 4 · Terahertz generation and detection
+mo-s4-p1 = The terahertz band lies between microwaves and infrared, about 0.1-10 THz. At 1 THz the wavelength is 0.300 mm, the photon energy is 4.136 meV and the equivalent temperature is 47.99 K. Generation uses photoconductive antennas, optical rectification or difference-frequency mixing; detection uses electro-optic sampling or bolometers.
+mo-s4-p2 = The low photon energy makes THz sensitive to phonons, water and free carriers and hard to detect with thermal detectors; time-domain spectroscopy measures the pulse in the time domain and Fourier-transforms it. The program prints the wavelength, photon energy and temperature.
+mo-s5-title = 5 · The complete program
+mo-s5-p1 = The program below computes the SHG/SFG wavelengths, the vortex torque and photon rate, the radiation-pressure forces and the 1 THz scales in C, JNI and Rust. The reference run is crates/mps-test/examples/frontier_physics_dump.rs.
+mo-s5-p2 = The calculations are closed-form. The nonlinear section does not model a particular crystal; the vortex and radiation-pressure sections use the stated ideal beam.
+mo-s6-title = 6 · Limits
+mo-s6-p1 = The nonlinear section prints wavelength relations, not a coupled-wave propagation; chi(2), phase-matching bandwidth and damage threshold are omitted. The vortex section is a single-mode OAM relation, not a full fork-hologram diffraction calculation. Optical forces are the plane-wave limits and do not include scattering or aberration. The THz section is the band scale, not a generation/detection efficiency model.
+
+ff-tag = / Research frontier · large facilities
+ff-title = Frontier facilities: dark-matter detection, neutrino experiments and atom interferometers
+ff-desc = A WIMP-nucleus recoil, a long-baseline neutrino oscillation probability and the scale of a 100 m atom interferometer.
+ff-s1-title = 1 · Dark-matter direct detection
+ff-s1-p1 = LZ and DarkSide-20k search for WIMP-nucleus scattering in liquid xenon or argon. A 100 GeV/c^2 WIMP on a xenon nucleus at 220 km/s gives a maximum recoil of 26.66 keV; E_R = 2 m_chi^2 m_N/(m_chi + m_N)^2 v^2. The recoil is the signal, while radio purity and vetoing control the background.
+ff-s1-p2 = The detectors are time-projection chambers with ton-scale active mass and long exposure; a positive signal would be an excess of nuclear recoils. The program prints the maximum recoil for the stated masses and speed.
+ff-s2-title = 2 · Neutrino experiments
+ff-s2-p1 = DUNE (1300 km baseline) and Hyper-K (295 km) measure neutrino oscillations. For an appearance channel, P(nu_mu -> nu_e) is proportional to sin^2(2 theta13) sin^2(1.267 Delta m^2 L/E). With Delta m^2 = 2.5e-3 eV^2, L = 1300 km and E = 3 GeV, the phase is 1.3726 and P = 0.0817 for sin^2(2 theta13) = 0.085.
+ff-s2-p2 = The mass ordering and the CP phase are read from the appearance/antiappearance asymmetry; matter effects modify the oscillation in the Earth. The program prints the phase and the leading appearance probability.
+ff-s3-title = 3 · Atom interferometry
+ff-s3-p1 = MAGIS-100 uses a 100 m baseline and light-pulse atom interferometry with Rb-87 (780 nm). The recoil velocity is hbar k/m = 5.880 mm/s; a T = 1 s free-fall drop is 4.905 m and the gravitational phase is k g T^2 = 7.902e7 rad. The long baseline makes the interferometer sensitive to ultra-light dark matter and to equivalence-principle tests.
+ff-s3-p2 = Laser pulses split, redirect and recombine the atom wavepacket; the phase shift measures acceleration and any dark-matter coupling. The program prints the recoil velocity, the free-fall distance and the gravity phase.
+ff-s4-title = 4 · The complete program
+ff-s4-p1 = The program below computes the WIMP recoil, the neutrino appearance probability and the Rb atom-interferometer scales in C, JNI and Rust. The reference run is crates/mps-test/examples/frontier_physics_dump.rs.
+ff-s4-p2 = The formulas are leading-order. The facilities' actual sensitivity depends on exposure, background, systematics and the full oscillation analysis.
+ff-s5-title = 5 · Limits
+ff-s5-p1 = The dark-matter section is a single elastic recoil, not a full detector simulation or limit curve. The neutrino section uses the two-flavour appearance formula; three-flavour, matter, CP and detector effects are omitted. The atom-interferometer section is the recoil/phase scale, not a full light-pulse simulation or a dark-matter signal model.

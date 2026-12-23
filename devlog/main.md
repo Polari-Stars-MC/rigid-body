@@ -280,3 +280,7 @@ log: 2026-12-21 17:11:48 - [Add large rigid-body benchmarks, performance tutoria
 log: 2026-12-23 03:04:01 - [Add classic experiment tutorials and the classic lab example](logs/2026-12-23_03-04-01.md).
 log: 2026-12-23 09:16:36 - [Add advanced rotation, fluid laboratory and advanced materials chapters](logs/2026-12-23_09-16-36.md).
 log: 2026-12-23 15:13:40 - [Add classic and advanced experiment tutorials and examples](logs/2026-12-23_15-13-40.md).
+log: 2026-12-23 19:50:39 - [Add vibration, engineering and everyday mechanics chapters](logs/2026-12-23_19-50-39.md).
+log: 2026-12-23 20:25:50 - [Add modern physics, spectroscopy, condensed matter, nuclear and optics chapters](logs/2026-12-23_20-25-50.md).
+log: 2026-12-23 20:44:36 - [Add extreme conditions, quantum information, modern optics and frontier facility chapters](logs/2026-12-23_20-44-36.md).
+log: 2026-12-23 20:52:55 - [Commit combined advanced, modern and frontier experiment chapters](logs/2026-12-23_20-52-55.md).

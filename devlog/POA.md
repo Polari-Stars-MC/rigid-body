@@ -186,6 +186,43 @@ a per-adapter probe. The machine's GTX 1060 and UHD 630 both report
 - [x] C6 Add `classic_lab_advanced_dump`, refresh the navigation and locale
   keys, and raise the `mps-web` CJK data baseline.
 
+### Vibration, engineering and everyday mechanics 鈥?2026-12-23
+
+- [x] C7 Add the vibration/waves chapter: forced resonance, string and ring
+  standing waves, Lissajous figures and Kater's reversible pendulum.
+- [x] C8 Add the engineering chapter: bearing friction, point-mass ball-mill
+  critical speed and damping ratio from free decay.
+- [x] C9 Add the everyday-mechanics chapter: Maxwell-wheel/rolling energy,
+  rotating-tube critical speed, cart momentum exchange and monkey-and-hunter.
+- [x] C10 Add `classic_lab_third_dump`, wire the new pages into the classic
+  navigation group and refresh the locale keys and CJK baseline.
+
+### Modern physics and frontier experiments 鈥?2026-12-23
+
+- [x] C11 Add the modern-physics chapter: Zeeman, Franck-Hertz, Millikan and
+  the photoelectric effect.
+- [x] C12 Add the magnetic-resonance chapter: NMR, ESR, optical pumping and
+  Raman spectroscopy.
+- [x] C13 Add the condensed-matter chapter: Hall effect, high-Tc
+  superconductivity, XRD and scanning probe microscopy.
+- [x] C14 Add the nuclear/particle chapter: Mössbauer, Compton, muon lifetime
+  and Cherenkov radiation.
+- [x] C15 Add the optics/frontier chapter: holography, optical tweezers and
+  surface plasmon resonance; add the modern navigation group and
+  `modern_physics_dump`.
+
+### Extreme conditions, quantum information and frontier facilities 鈥?2026-12-23
+
+- [x] C16 Add the extreme-conditions chapter: diamond anvil, low-temperature/
+  high-field scales, positron annihilation and CT/plasma.
+- [x] C17 Add the quantum-information chapter: entangled photons, QKD, NV
+  centers and Paul traps.
+- [x] C18 Add the modern-optics chapter: nonlinear optics, vortex light,
+  optical forces and terahertz.
+- [x] C19 Add the frontier-facilities chapter: dark matter, neutrino
+  oscillation and atom interferometry; add the frontier navigation group and
+  `frontier_physics_dump`.
+
 ## Deferred ideas
 
 The following are exploration topics, not committed delivery dates: true disk-backed domain eviction; frame-boundary auto-migration; scene interchange and Web interaction; typed Java arena views and snapshot replication; multi-world group stepping; deterministic belt spatial queries; multi-bounce/frame-aware radio; Roche-limit fragmentation; pluggable gravity sources; host-readable profiling and GPU capability negotiation. Promote an idea into the active route only when a concrete user scenario, owner, compatibility boundary and acceptance evidence are identified.

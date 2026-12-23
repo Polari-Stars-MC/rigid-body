@@ -169,6 +169,55 @@ const NAV: &[(&str, &[(&str, &str)])] = &[
                 "sec-tutorial-advanced-materials",
                 "nav-tutorial-advanced-materials",
             ),
+            ("sec-tutorial-vibration-wave", "nav-tutorial-vibration-wave"),
+            (
+                "sec-tutorial-engineering-mechanics",
+                "nav-tutorial-engineering-mechanics",
+            ),
+            (
+                "sec-tutorial-everyday-mechanics",
+                "nav-tutorial-everyday-mechanics",
+            ),
+        ],
+    ),
+    (
+        "nav-group-tutorials-modern",
+        &[
+            ("sec-tutorial-modern-physics", "nav-tutorial-modern-physics"),
+            (
+                "sec-tutorial-magnetic-resonance",
+                "nav-tutorial-magnetic-resonance",
+            ),
+            (
+                "sec-tutorial-condensed-matter",
+                "nav-tutorial-condensed-matter",
+            ),
+            (
+                "sec-tutorial-nuclear-particle",
+                "nav-tutorial-nuclear-particle",
+            ),
+            (
+                "sec-tutorial-optics-frontier",
+                "nav-tutorial-optics-frontier",
+            ),
+        ],
+    ),
+    (
+        "nav-group-tutorials-frontier",
+        &[
+            (
+                "sec-tutorial-extreme-conditions",
+                "nav-tutorial-extreme-conditions",
+            ),
+            (
+                "sec-tutorial-quantum-information",
+                "nav-tutorial-quantum-information",
+            ),
+            ("sec-tutorial-modern-optics", "nav-tutorial-modern-optics"),
+            (
+                "sec-tutorial-frontier-facilities",
+                "nav-tutorial-frontier-facilities",
+            ),
         ],
     ),
     (
