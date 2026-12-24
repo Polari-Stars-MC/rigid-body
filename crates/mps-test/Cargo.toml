@@ -192,3 +192,15 @@ required-features = ["core"]
 [[example]]
 name = "applied_frontier_dump"
 required-features = ["core"]
+
+[[example]]
+name = "advanced_lab_supplement_dump"
+required-features = ["core"]
+
+[[example]]
+name = "forum_practicals_dump"
+required-features = ["core"]
+
+[[example]]
+name = "cross_forum_dump"
+required-features = ["core"]

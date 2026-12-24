@@ -75,6 +75,7 @@ use crate::pages::collision_filter_tutorial::CollisionFilterTutorial;
 use crate::pages::collision_tutorial::CollisionTutorial;
 use crate::pages::command_ring_tutorial::CommandRingTutorial;
 use crate::pages::condensed_matter_tutorial::CondensedMatterTutorial;
+use crate::pages::condensed_ultrasound_laser_tutorial::CondensedUltrasoundLaserTutorial;
 use crate::pages::cosmos::Cosmos;
 use crate::pages::cosmos_arena::CosmosArena;
 use crate::pages::cosmos_flight::CosmosFlight;
@@ -82,6 +83,8 @@ use crate::pages::cosmos_gravity::CosmosGravity;
 use crate::pages::cosmos_integrator::CosmosIntegrator;
 use crate::pages::cosmos_orbit::CosmosOrbit;
 use crate::pages::cosmos_world::CosmosWorld;
+use crate::pages::cross_forum_physics_tutorial::CrossForumPhysicsTutorial;
+use crate::pages::cross_forum_practicals_tutorial::CrossForumPracticalsTutorial;
 use crate::pages::debug_replay::DebugReplay;
 use crate::pages::disasters::Disasters;
 use crate::pages::engineering_mechanics_tutorial::EngineeringMechanicsTutorial;
@@ -98,6 +101,8 @@ use crate::pages::force_field_tutorial::ForceFieldTutorial;
 use crate::pages::force_queue::ForceQueue;
 use crate::pages::formula::Formula;
 use crate::pages::formula_tutorial::FormulaTutorial;
+use crate::pages::forum_measurement_tutorial::ForumMeasurementTutorial;
+use crate::pages::forum_tabletop_tutorial::ForumTabletopTutorial;
 use crate::pages::fracture_voxel_tutorial::FractureVoxelTutorial;
 use crate::pages::frontier_facilities_tutorial::FrontierFacilitiesTutorial;
 use crate::pages::general_applied_physics_tutorial::GeneralAppliedPhysicsTutorial;
@@ -126,6 +131,7 @@ use crate::pages::modern_physics_tutorial::ModernPhysicsTutorial;
 use crate::pages::moon_tutorial::MoonTutorial;
 use crate::pages::moons::Moons;
 use crate::pages::neutron_star_tutorial::NeutronStarTutorial;
+use crate::pages::noise_lockin_quantum_control_tutorial::NoiseLockinQuantumControlTutorial;
 use crate::pages::nuclear_particle_tutorial::NuclearParticleTutorial;
 use crate::pages::optics_frontier_tutorial::OpticsFrontierTutorial;
 use crate::pages::oscillation_tutorial::OscillationTutorial;
@@ -149,6 +155,7 @@ use crate::pages::satellite_tutorial::SatelliteTutorial;
 use crate::pages::scene_tutorial::SceneTutorial;
 use crate::pages::sensor_zone::SensorZone;
 use crate::pages::servo_tutorial::ServoTutorial;
+use crate::pages::single_photon_magneto_optics_tutorial::SinglePhotonMagnetoOpticsTutorial;
 use crate::pages::sleep_tutorial::SleepTutorial;
 use crate::pages::soft_body::SoftBody;
 use crate::pages::soft_rigid_tutorial::SoftRigidTutorial;
@@ -347,6 +354,13 @@ pub fn Home() -> Element {
                     GeneralAppliedPhysicsTutorial {}
                     QuantumFoundationsTutorial {}
                     LargeFacilitiesExperimentsTutorial {}
+                    SinglePhotonMagnetoOpticsTutorial {}
+                    NoiseLockinQuantumControlTutorial {}
+                    CondensedUltrasoundLaserTutorial {}
+                    ForumTabletopTutorial {}
+                    ForumMeasurementTutorial {}
+                    CrossForumPracticalsTutorial {}
+                    CrossForumPhysicsTutorial {}
                     DebugReplay {}
                     Jni {}
                     Ffm {}

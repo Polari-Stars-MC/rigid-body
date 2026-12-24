@@ -232,6 +232,32 @@ a per-adapter probe. The machine's GTX 1060 and UHD 630 both report
 - [x] C22 Add the large-facility chapter: ALADDIN EDM, ISOLDE silver masses
   and nTOF; add the applied navigation group and `applied_frontier_dump`.
 
+### Advanced-lab supplements from MIT Junior Lab and TeachSpin 鈥?2026-12-24
+
+- [x] C23 Add the single-photon/magneto-optics chapter: one-photon two-slit,
+  Faraday rotation, magnetic torsion and Fabry-Perot.
+- [x] C24 Add the noise/quantum-control chapter: Johnson noise, shot noise,
+  lock-in detection and Hahn spin echo.
+- [x] C25 Add the condensed/ultrasound/laser chapter: quantum Hall, Josephson,
+  ultrasonics and Rb D2 diode-laser spectroscopy; add the supplement navigation
+  group and `advanced_lab_supplement_dump`.
+
+### Forum-sourced practicals 鈥?2026-12-24
+
+- [x] C26 Add the tabletop chapter: rotating-mirror speed of light, grating
+  wavelength, coin sound, coupled pendulums, ping-pong/water and coffee cooling.
+- [x] C27 Add the measurement-practice chapter: look-elsewhere, weighted mean,
+  image stacking and effective mass; add `forum_practicals_dump`.
+
+### Cross-forum practicals 鈥?2026-12-24
+
+- [x] C28 Add the cross-forum electronics/chemistry/astronomy chapter: Kelvin
+  sensing, transimpedance amplifier, electrolysis, Moon resolution and Earth
+  radius.
+- [x] C29 Add the cross-forum physics chapter: LED Planck constant, microwave
+  speed of light, resonance tube, Young's modulus and lunar laser ranging; add
+  `cross_forum_dump`.
+
 ## Deferred ideas
 
 The following are exploration topics, not committed delivery dates: true disk-backed domain eviction; frame-boundary auto-migration; scene interchange and Web interaction; typed Java arena views and snapshot replication; multi-world group stepping; deterministic belt spatial queries; multi-bounce/frame-aware radio; Roche-limit fragmentation; pluggable gravity sources; host-readable profiling and GPU capability negotiation. Promote an idea into the active route only when a concrete user scenario, owner, compatibility boundary and acceptance evidence are identified.

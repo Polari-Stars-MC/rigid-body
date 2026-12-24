@@ -4081,6 +4081,7 @@ nav-group-tutorials-classic = Classic experiments
 nav-group-tutorials-modern = Modern physics and frontiers
 nav-group-tutorials-frontier = Frontier platforms and extreme physics
 nav-group-tutorials-applied = Applied and foundation experiments
+nav-group-tutorials-supplement = Advanced-lab supplements
 nav-tutorial-kinematics = Kinematics and dynamics
 nav-tutorial-gravitation = Gravitation and celestial mechanics
 nav-tutorial-oscillation = Oscillation and waves
@@ -4106,6 +4107,13 @@ nav-tutorial-frontier-facilities = Frontier facilities
 nav-tutorial-general-applied-physics = General and applied
 nav-tutorial-quantum-foundations = Quantum foundations
 nav-tutorial-large-facilities-experiments = Large-facility physics
+nav-tutorial-single-photon-magneto-optics = Single photons and magneto-optics
+nav-tutorial-noise-lockin-quantum-control = Noise and quantum control
+nav-tutorial-condensed-ultrasound-laser = Condensed matter and lasers
+nav-tutorial-forum-tabletop = Forum tabletop experiments
+nav-tutorial-forum-measurement = Forum measurement practice
+nav-tutorial-cross-forum-practicals = Cross-forum electronics/chemistry/astronomy
+nav-tutorial-cross-forum-physics = Cross-forum physics measurements
 
 kin-tag = / Classic experiments · Mechanics
 kin-title = Kinematics and dynamics: Galileo's incline, the Atwood machine and the air track
@@ -4596,3 +4604,162 @@ lf-s4-p1 = The program below computes the EDM frequency/energy shifts, the Penni
 lf-s4-p2 = The formulas are leading-order reference calculations. The EDM benchmark is illustrative; the ISOLDE and nTOF sections show the measurement scale, not an analysis of the facilities' data.
 lf-s5-title = 5 · Limits
 lf-s5-p1 = The EDM section is a single spin-1/2 energy shift, not a full Ramsey or comagnetometer sequence. The ISOLDE section uses one ion mass and one 1 keV shift; nuclear structure, production and r-process network details are not modeled. The nTOF section is the non-relativistic time-of-flight relation for an ideal flight path.
+
+sp-tag = / Advanced-lab supplement · single photons and magneto-optics
+sp-title = Single-photon, magneto-optical and interferometric experiments
+sp-desc = A one-photon double slit, Faraday rotation, a magnetic torsion balance and a Fabry-Perot cavity, following the MIT Junior Lab and TeachSpin experiment lists.
+sp-s1-title = 1 · Two-slit interference, one photon at a time
+sp-s1-p1 = With lambda = 632.8 nm, slit separation d = 0.1 mm and screen distance L = 1 m, the fringe spacing is lambda L/d = 6.328 mm. A 1 pW beam at this wavelength contains 3.186e6 photons per second; attenuating it to a few thousand per second and integrating a photon-counting detector reveals the interference pattern built from individual events.
+sp-s1-p2 = The pattern is not produced by photon-photon interference; each detection is a localized event and the fringes emerge statistically. The program prints the fringe spacing and the 1 pW photon rate.
+sp-s2-title = 2 · Faraday rotation
+sp-s2-p1 = A magnetic field along the propagation direction rotates the polarization by theta = V B L. For fused silica V = 4.4 rad/(T m), B = 0.5 T and L = 0.1 m give theta = 0.220 rad (12.61 degrees). The rotation is sign-sensitive and underlies optical isolators and magneto-optical sensors.
+sp-s2-p2 = The Verdet constant depends on wavelength and material; the program prints the rotation for the stated glass and field.
+sp-s3-title = 3 · Magnetic torque and torsion balance
+sp-s3-p1 = A dipole m = 1e-3 A m^2 in B = 0.5 T feels tau = m B = 5.000e-4 N m. A torsion fiber with kappa = 1e-3 N m/rad and moment of inertia I = 1e-5 kg m^2 oscillates with T = 2 pi sqrt(I/kappa) = 0.628 s. The equilibrium deflection calibrates the magnetic moment.
+sp-s3-p2 = The torsion balance turns a magnetic torque into an optical angle; the program prints the torque and the free period.
+sp-s4-title = 4 · Fabry-Perot interferometry
+sp-s4-p1 = A cavity of length L = 10 mm has a free spectral range FSR = c/(2L) = 14.990 GHz (0.0200 nm at 633 nm). With mirror reflectivity R = 0.95 the finesse is F = pi sqrt(R)/(1 - R) = 61.24, giving a resolution of 244.8 MHz.
+sp-s4-p2 = The cavity transmits narrow transmission peaks; scanning the length or wavelength resolves fine and hyperfine structure. The program prints the FSR, finesse and resolution.
+sp-s5-title = 5 · The complete program
+sp-s5-p1 = The program below computes the two-slit fringe, Faraday rotation, magnetic torsion period and Fabry-Perot parameters in C, JNI and Rust. The reference run is crates/mps-test/examples/advanced_lab_supplement_dump.rs. The selection follows MIT Junior Lab 8.13/8.14 and the TeachSpin two-slit, Faraday-rotation, magnetic-torque and Fabry-Perot instruments.
+sp-s5-p2 = The formulas are closed-form reference calculations; no rigid-body solver is used.
+sp-s6-title = 6 · Limits
+sp-s6-p1 = The two-slit section is the ideal fringe formula, not a photon-counting simulation. Faraday rotation uses a single Verdet constant at one wavelength and ignores temperature and dispersion. The torsion balance is linear and undamped. The Fabry-Perot section uses plane mirrors and neglects absorption and mirror phase dispersion.
+
+nc-tag = / Advanced-lab supplement · noise and quantum control
+nc-title = Noise, lock-in detection and quantum control
+nc-desc = Johnson and shot noise as metrology, phase-sensitive lock-in detection and the Hahn spin echo, following the TeachSpin noise-fundamentals and quantum-control instruments.
+nc-s1-title = 1 · Johnson noise
+nc-s1-p1 = A resistor R at temperature T has V_rms = sqrt(4 k_B T R B). With R = 1 Mohm, T = 300 K and B = 10 kHz, V_rms = 12.872 uV. Measuring this noise as a function of R, T and bandwidth gives the Boltzmann constant and tests the fluctuation-dissipation relation.
+nc-s1-p2 = The program prints the RMS voltage for the stated resistor, temperature and bandwidth. A real measurement adds amplifier noise and the input capacitance.
+nc-s2-title = 2 · Shot noise
+nc-s2-p1 = A current I carried by discrete electrons has I_rms = sqrt(2 e I B). At I = 1 nA and B = 10 kHz, I_rms = 1.790 pA; at I = 1 uA it is 56.607 pA. The linear current dependence separates shot noise from thermal noise and gives a measurement of e.
+nc-s2-p2 = The program prints the two shot-noise currents for B = 10 kHz; the current source must be quiet and the amplifier bandwidth defined.
+nc-s3-title = 3 · Lock-in detection
+nc-s3-p1 = A lock-in multiplies the signal by a reference and low-passes it. With a time constant tau = 1 s the equivalent noise bandwidth is 1/(4 tau) = 0.250 Hz. Compared with a 100 kHz bandwidth, the noise falls by sqrt(100000/0.25) = 632.5, the reason a weak signal can be recovered from broadband noise.
+nc-s3-p2 = The lock-in also measures phase; the program prints the equivalent bandwidth and the reduction factor. It is the standard detector for modulated optical, magnetic and transport experiments.
+nc-s4-title = 4 · Spin echo and quantum control
+nc-s4-p1 = A Hahn echo uses pi/2 - tau - pi - tau - pi/2; dephasing is refocused and the echo amplitude is exp(-2 tau/T2). With T2 = 1 ms, tau = 0.5 ms gives 0.3679 and tau = 0.1 ms gives 0.8187. Rabi, Ramsey and echo sequences are the primitive operations of spin-based quantum control.
+nc-s4-p2 = The program prints the two echo amplitudes; in the laboratory the pulse lengths and phases are calibrated and the echo train is Fourier analyzed.
+nc-s5-title = 5 · The complete program
+nc-s5-p1 = The program below computes the Johnson voltage, the shot-noise currents, the lock-in bandwidth/reduction and the spin-echo amplitudes in C, JNI and Rust. The reference run is crates/mps-test/examples/advanced_lab_supplement_dump.rs.
+nc-s5-p2 = The selection follows the TeachSpin noise-fundamentals and quantum-control instruments and the MIT Junior Lab emphasis on noise metrology.
+nc-s6-title = 6 · Limits
+nc-s6-p1 = Johnson noise uses a resistor at uniform temperature with no excess 1/f noise; the shot-noise section assumes a quiet Poisson current. The lock-in is a first-order low-pass model. The spin-echo section is a single exponential T2, not a full master-equation or pulse-shape simulation.
+
+cu-tag = / Advanced-lab supplement · condensed matter and lasers
+cu-title = Quantum Hall, Josephson/SQUID, ultrasonics and diode-laser spectroscopy
+cu-desc = The quantized Hall resistance, the Josephson flux quantum, pulse-echo ultrasonics and the Doppler-broadened Rb D2 line.
+cu-s1-title = 1 · Quantum Hall effect
+cu-s1-p1 = A two-dimensional electron gas in a strong field has R_xy = R_K/i with R_K = h/e^2 = 25812.807 ohm, while R_xx vanishes on the plateaus. The i = 1 plateau is the resistance standard; the precision test of h/e^2 is the metrological signature of the quantum Hall effect.
+cu-s1-p2 = The program prints the von Klitzing constant. The plateaus require a 2DEG, low temperature and a strong field; the code is the quantized relation, not a Landau-level transport calculation.
+cu-s2-title = 2 · Josephson effect and SQUID
+cu-s2-p1 = A Josephson junction converts frequency to voltage with V = (h/2e) f; the flux quantum is Phi0 = h/(2e) = 2.067834e-15 Wb. A 1 GHz drive gives 2.0678 uV. A SQUID measures flux through a superconducting loop, reaching a small fraction of Phi0 per root Hz.
+cu-s2-p2 = The program prints Phi0 and the 1 GHz voltage. The Josephson relation is the voltage standard; the SQUID is the ultra-sensitive magnetometer built from two junctions.
+cu-s3-title = 3 · Ultrasonics
+cu-s3-p1 = In water c = 1480 m/s; a 1 MHz wave has lambda = 1.48 mm. A 0.1 m sample gives a pulse-echo time 2L/c = 135.1 us. The same time-of-flight principle images flaws and measures thickness.
+cu-s3-p2 = The program prints the pulse-echo time and the 1 MHz wavelength. Transducer bandwidth, attenuation and coupling set the practical resolution.
+cu-s4-title = 4 · Diode-laser spectroscopy
+cu-s4-p1 = The Rb D2 line is 780.241 nm, or 384.2306 THz. At 300 K the thermal Doppler width is 511.0 MHz (FWHM for Rb-87), much larger than the natural linewidth; saturated absorption recovers the sub-Doppler hyperfine structure. A scanning diode laser and a Rb cell make a compact frequency reference.
+cu-s4-p2 = The program prints the D2 frequency and the Doppler width. The laser scan converts time to frequency; the cell provides the absolute reference.
+cu-s5-title = 5 · The complete program
+cu-s5-p1 = The program below computes the von Klitzing resistance, the flux quantum and 1 GHz voltage, the ultrasonic pulse-echo time and the Rb D2 Doppler width in C, JNI and Rust. The reference run is crates/mps-test/examples/advanced_lab_supplement_dump.rs. The selection follows the TeachSpin condensed-matter, ultrasonics and diode-laser instruments and the MIT Junior Lab list.
+cu-s5-p2 = The formulas are closed-form reference calculations; no rigid-body solver is used.
+cu-s6-title = 6 · Limits
+cu-s6-p1 = The quantum Hall section is the quantization relation, not a disorder/edge-state transport model. The Josephson section is the ideal voltage-frequency relation; SQUID noise and junction capacitance are omitted. Ultrasonics uses a single sound speed and no attenuation. The diode-laser section uses a thermal Gaussian Doppler profile and does not simulate saturated absorption or hyperfine pumping.
+
+ft-tag = / Forum-sourced practicals · tabletop experiments
+ft-title = Tabletop experiments from Physics Stack Exchange: light, sound, coupling and cooling
+ft-desc = A rotating-mirror speed of light, a grating wavelength measurement, the coin-drop sound puzzle, coupled pendulums, a ping-pong/water bounce and coffee cooling with a spoon.
+ft-s1-title = 1 · Speed of light with a rotating mirror
+ft-s1-p1 = A light path L = 10 m takes t = 2L/c = 66.71 ns. If the mirror turns at omega = 1000 rad/s, the return beam is deflected by 2 omega t = 1.334e-4 rad; with a 1 m lever arm the spot moves 0.133 mm. Foucault's rotating-mirror method turns this small shift into c.
+ft-s1-p2 = The program prints the round-trip time, deflection and spot shift. The actual experiment must know L and omega to similar precision and average out vibration.
+ft-s2-title = 2 · Laser-pointer wavelength with a grating
+ft-s2-p1 = A grating with 600 lines/mm has d = 1.667 um. For lambda = 650 nm, m = 1 gives sin theta = 0.39 and theta = 22.95 degrees; m = 2 gives 51.26 degrees. Measuring the angle and the order gives the wavelength with a ruler and a CD-style grating.
+ft-s2-p2 = The program prints the two diffraction angles. A real pointer may be 635-670 nm; the angle-to-wavelength map is the calibration.
+ft-s3-title = 3 · A falling coin's sound is not a mass measurement
+ft-s3-p1 = A coin dropped from 1 m lands at 4.429 m/s. With an assumed contact stiffness k = 1e6 N/m and m = 5.67 g the contact time is pi sqrt(m/k) = 2.366e-4 s, suggesting a roughly 2113.6 Hz impact spectrum. The frequency depends on k, geometry and modes as well as mass, so sound alone does not determine the mass.
+ft-s3-p2 = The program prints the impact speed, contact time and a model frequency; it is a warning about inverse problems, not a scale. The forum question is answered by showing the missing stiffness information.
+ft-s4-title = 4 · Coupled pendulums and normal modes
+ft-s4-p1 = Two pendulums of length 1 m and mass 0.2 kg, coupled by a spring k = 0.5 N/m, have symmetric and antisymmetric frequencies f1 = 0.4985 Hz and f2 = 0.6125 Hz. The beat period is 1/(f2 - f1) = 8.772 s. A wire with a point mass shows the same normal-mode splitting when its tension and mass load are tuned.
+ft-s4-p2 = The program prints the two mode frequencies and the beat time. The coupled-oscillator picture explains why energy moves back and forth between the two pendulums.
+ft-s5-title = 5 · Ping-pong ball and a cup of water
+ft-s5-p1 = A ball dropped 0.5 m reaches 3.132 m/s. If the cup impact makes the water rebound upward at the same speed, an elastic collision with an effective water mass 0.1 kg launches a 2.7 g ball at 9.067 m/s, giving a 4.190 m rise. The idealised model shows how a light ball can gain energy from a heavier rebounding mass.
+ft-s5-p2 = The program prints the fall speed, rebound speed and rise; the real cup also loses energy to the table and the water jet is not a rigid body.
+ft-s6-title = 6 · Cooling coffee with a spoon
+ft-s6-p1 = A lumped model with 0.25 kg coffee (cp = 4180 J/kg/K), a 0.03 kg spoon (cp = 500 J/kg/K), ambient 20 C and conductance 2 W/K gives 59.422 C after 300 s without the spoon. Adding the spoon at 20 C first mixes to 89.009 C and then cools to 59.182 C. The spoon adds thermal mass and a small conduction path.
+ft-s6-p2 = The program prints the three temperatures. The spoon's main effect is heat capacity; stirring and evaporation would need a larger model.
+ft-s7-title = 7 · The complete program
+ft-s7-p1 = The program below computes the six tabletop models in C, JNI and Rust. The reference run is crates/mps-test/examples/forum_practicals_dump.rs. The questions are Physics Stack Exchange 357 (home speed of light), 191189 (laser-pointer wavelength), 121879 (coin sound), 267208 (wire/coupled vibration), 562305 (ping-pong and water) and 5265 (coffee with a spoon).
+ft-s7-p2 = These are formula-layer reference calculations; no rigid-body solver is used.
+ft-s8-title = 8 · Limits
+ft-s8-p1 = The speed-of-light model assumes a known angular speed and a small angle. The grating is ideal and the pointer wavelength is assumed. The coin example deliberately lacks stiffness and geometry. The coupled pendulums are linear and the bounce and coffee models are highly simplified; the forum threads are qualitative starting points, not calibrated apparatus.
+
+fm-tag = / Forum-sourced practicals · measurement practice
+fm-title = Measurement practice from Physics Stack Exchange: trials, weights, stacking and effective mass
+fm-desc = The look-elsewhere effect, a weighted mean, long exposure versus image stacking, and a cyclotron-resonance effective mass.
+fm-s1-title = 1 · Look-elsewhere and avoiding self-deception
+fm-s1-p1 = A local p = 0.01 is not a discovery if 100 trials were scanned: the global probability is 1 - (1 - 0.01)^100 = 0.6340; 1000 trials give 0.99996. Even a 5-sigma local fluctuation (p = 2.87e-7) scanned over 100 trials becomes 2.87e-5. Blind analysis, pre-registration and independent checks are the practical response.
+fm-s1-p2 = The program prints the global probabilities. The forum discussions on avoiding fooling yourself and on next-generation experiments stress the same point: the trials factor is part of the measurement.
+fm-s2-title = 2 · Combining repeated measurements
+fm-s2-p1 = Three measurements x = 10.00 +- 0.05, 10.10 +- 0.10 and 9.95 +- 0.03 give inverse-variance weights 400, 100 and 1111.1; the weighted mean is 9.971724 with uncertainty 0.024914. The weight is 1/sigma^2 and the combined variance is 1/sum(w).
+fm-s2-p2 = The program prints the weighted mean and uncertainty. The method assumes independent Gaussian errors; correlated systematics must be treated separately.
+fm-s3-title = 3 · Long exposure versus image stacking
+fm-s3-p1 = For a 100 s exposure with 10 e-/s background, 1 e-/s dark and 5 e- read noise, the signal is 1000 e- and the SNR is 1000/sqrt(1000 + 100 + 25) = 29.81. Stacking 100 one-second frames gives the same signal but sqrt(100)*5 = 50 e- of read noise, so SNR = 16.67. Stacking wins only when read noise per frame is negligible or when frames are needed to reject cosmic rays.
+fm-s3-p2 = The program prints both SNRs. The comparison is a noise-budget exercise, not an image-processing simulation.
+fm-s4-title = 4 · Effective mass from cyclotron resonance
+fm-s4-p1 = A resonance at f = 41.8 GHz in B = 0.1 T gives m* = eB/(2 pi f) = 0.06697 m_e. The cyclotron frequency measures the band effective mass; the same resonance is the basis of semiconductor mass metrology.
+fm-s4-p2 = The program prints m*/m_e. Real samples add Landau-level broadening, anisotropy and many-body shifts.
+fm-s5-title = 5 · The complete program
+fm-s5-p1 = The program below computes the look-elsewhere probability, the weighted mean, the two image SNRs and the effective mass in C, JNI and Rust. The reference run is crates/mps-test/examples/forum_practicals_dump.rs. The questions are Physics Stack Exchange 510579 (avoid fooling yourself), 57317 (combining uncertainties), 306036 (stacking versus long exposure) and 241043 (effective mass).
+fm-s5-p2 = These are formula-layer reference calculations; no rigid-body solver is used.
+fm-s6-title = 6 · Limits
+fm-s6-p1 = The look-elsewhere formula assumes independent trials; real searches have correlated trials and a background fit. The weighted mean assumes independent Gaussian errors. The image SNR uses a simple background/dark/read-noise budget. The effective mass is a single isotropic cyclotron resonance, not a full band-structure fit.
+
+cf-tag = / Cross-forum practicals · electronics, chemistry and astronomy
+cf-title = Cross-forum lab: four-wire resistance, transimpedance, electrolysis, Moon resolution and Earth radius
+cf-desc = Practical measurements from Electronics, Chemistry, Astronomy and Physics Stack Exchange: Kelvin sensing, a photodiode amplifier, Faraday electrolysis, telescope resolution and Eratosthenes.
+cf-s1-title = 1 · Four-wire Kelvin resistance
+cf-s1-p1 = For R = 10 mOhm and I = 1 A, the true sense voltage is 10.000 mV. A two-wire measurement with 100 mOhm of leads reads 110.0 mV, an 11x error; separate force and sense leads eliminate the lead drop and recover 10 mOhm.
+cf-s1-p2 = The program prints the true and two-wire voltages. Four-wire sensing is the standard method for milliohm shunts, contacts and cryogenic leads.
+cf-s2-title = 2 · Photodiode transimpedance amplifier
+cf-s2-p1 = At 1 uW optical power and 0.6 A/W responsivity the photocurrent is 0.600 uA. A 1 Mohm feedback resistor gives 0.600 V; the feedback capacitor sets the bandwidth: 159.2 kHz at 1 pF and 15.9 kHz at 10 pF.
+cf-s2-p2 = The program prints the current, output and two bandwidths. The op-amp holds the diode at virtual ground and converts current to voltage; the capacitor stabilises the loop.
+cf-s3-title = 3 · Faraday electrolysis
+cf-s3-p1 = Cu2+ reduction has M = 63.55 g/mol and n = 2. One ampere for one hour (3600 C) deposits m = M I t/(nF) = 1.1856 g of copper. The same charge produces 0.4181 L of H2 at STP (n = 2).
+cf-s3-p2 = The program prints the copper mass and hydrogen volume. Faraday's laws turn charge into amount of substance; current efficiency is the ratio of measured to predicted mass.
+cf-s4-title = 4 · How many pixels is the Moon?
+cf-s4-p1 = The Moon subtends 0.518 degrees = 1864.8 arcseconds. At 60 arcseconds per resolution element it is 31.1 pixels across; at 30 arcseconds it is 62.2 pixels, the origin of the "60x60 pixels" estimate. A telescope with aperture D has a diffraction limit near 1.22 lambda/D.
+cf-s4-p2 = The program prints the lunar diameter in arcseconds and both pixel counts. The eye's resolution, not the Moon's size, sets the pixel number.
+cf-s5-title = 5 · Earth radius from two shadows
+cf-s5-p1 = Two sites 800 km apart with a 7.2 degree latitude difference give R = d/theta = 6366.2 km. Eratosthenes used the same geometry with the noon shadow at Alexandria and the Sun overhead at Syene.
+cf-s5-p2 = The program prints the radius. The measurement needs a known distance and a careful angle; the result is close to the modern mean radius.
+cf-s6-title = 6 · The complete program
+cf-s6-p1 = The program below computes the Kelvin error, transimpedance bandwidth, electrolysis yields, lunar pixel count and Earth radius in C, JNI and Rust. The reference run is crates/mps-test/examples/cross_forum_dump.rs. Questions: Electronics Stack Exchange 36086 and 510775, Chemistry Stack Exchange 24314 and 5922, Astronomy Stack Exchange 2398 and Physics Stack Exchange 26427.
+cf-s6-p2 = These are formula-layer reference calculations; no rigid-body solver is used.
+cf-s7-title = 7 · Limits
+cf-s7-p1 = The Kelvin example assumes an ideal current source and a 100 mOhm total lead resistance. The TIA ignores op-amp input current, diode capacitance and noise gain. Electrolysis assumes 100% current efficiency. The Moon pixel count uses a single angular resolution and ignores atmospheric seeing. Eratosthenes assumes a spherical Earth and a known north-south distance.
+
+cp-tag = / Cross-forum practicals · physics measurements
+cp-title = Cross-forum physics: LED Planck constant, microwave speed of light, resonance tube, Young's modulus and lunar laser ranging
+cp-desc = Home and teaching measurements with light, microwaves, sound, elastic wire and the Moon: five clean ways to turn a forum question into a calibration.
+cp-s1-title = 1 · Planck constant with LEDs
+cp-s1-p1 = An LED turns on near V0 = hc/(e lambda). For 470, 530 and 630 nm the thresholds are 2.6380, 2.3393 and 1.9680 V. Fitting V0 against 1/lambda gives hc/e = 1.239842e-6 V m and recovers h = 6.626070e-34 J s.
+cp-s1-p2 = The program prints the three thresholds and the fit. The real LED has a spread of turn-on voltages; the slope is more robust than any single point.
+cp-s2-title = 2 · Speed of light with a microwave oven
+cp-s2-p1 = A 2.45 GHz oven has lambda = c/f = 12.236 cm; the hot spots of the standing wave are lambda/2 = 6.118 cm apart. Measuring that spacing and multiplying c = 2 f Delta x gives the speed of light.
+cp-s2-p2 = The program prints the wavelength and hot-spot spacing. The turntable and food shape blur the pattern; a chocolate bar or marshmallow array makes it visible.
+cp-s3-title = 3 · Speed of sound with a resonance tube
+cp-s3-p1 = A 440 Hz tuning fork in a closed tube resonates at L1 = lambda/4 and L2 = 3 lambda/4. For c = 343 m/s, lambda = 0.7795 m, L1 = 0.1949 m, L2 = 0.5847 m and L2 - L1 = 0.3898 m; c = 2 f (L2 - L1).
+cp-s3-p2 = The program prints the wavelength and the two resonance lengths. The end correction shifts both lengths but cancels in the difference.
+cp-s4-title = 4 · Young's modulus of a wire
+cp-s4-p1 = A 1 m steel wire of area 1 mm^2 with a 1 kg load (9.81 N) and E = 200 GPa stretches by Delta L = F L/(A E) = 0.0490 mm. Measuring the extension with a micrometer or a lever gives E.
+cp-s4-p2 = The program prints the extension. The wire must be straight and the load below the elastic limit; a thin wire makes the measurement feasible.
+cp-s5-title = 5 · Lunar laser ranging
+cp-s5-p1 = The Moon at 384400 km gives a round-trip time 2D/c = 2.564 s. A 1 ns timing resolution corresponds to 0.150 m of range; reaching 1 mm needs about 6.7 ps. The Apollo retroreflectors make the Moon a calibrated optical target.
+cp-s5-p2 = The program prints the round-trip time and the 1 ns range. The measurement needs a pulsed laser, a telescope and a time-of-flight counter.
+cp-s6-title = 6 · The complete program
+cp-s6-p1 = The program below computes the LED fit, microwave wavelength, resonance-tube lengths, Young extension and lunar round-trip time in C, JNI and Rust. The reference run is crates/mps-test/examples/cross_forum_dump.rs. Questions: Physics Stack Exchange 267208 and 632189 (elasticity), 121879 (sound), 357 (home speed of light) and Astronomy Stack Exchange 2398 (Moon).
+cp-s6-p2 = These are formula-layer reference calculations; no rigid-body solver is used.
+cp-s7-title = 7 · Limits
+cp-s7-p1 = The LED fit uses the turn-on threshold, not a full I-V model. The microwave measurement assumes a clean standing wave and the nominal 2.45 GHz. The resonance tube is a lossless closed tube; the Young's modulus is a linear elastic wire; the lunar ranging is a single-path geometric time of flight.

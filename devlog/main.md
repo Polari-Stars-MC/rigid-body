@@ -285,3 +285,7 @@ log: 2026-12-23 20:25:50 - [Add modern physics, spectroscopy, condensed matter, 
 log: 2026-12-23 20:44:36 - [Add extreme conditions, quantum information, modern optics and frontier facility chapters](logs/2026-12-23_20-44-36.md).
 log: 2026-12-23 20:52:55 - [Commit combined advanced, modern and frontier experiment chapters](logs/2026-12-23_20-52-55.md).
 log: 2026-12-23 21:31:29 - [Add general applied, quantum foundation and large-facility chapters](logs/2026-12-23_21-31-29.md).
+log: 2026-12-24 10:57:09 - [Add advanced-lab supplement chapters from MIT Junior Lab and TeachSpin](logs/2026-12-24_10-57-09.md).
+log: 2026-12-24 11:22:35 - [Add forum-sourced tabletop experiments and measurement practice](logs/2026-12-24_11-22-35.md).
+log: 2026-12-24 11:53:46 - [Add cross-forum electronics, chemistry, astronomy and physics practicals](logs/2026-12-24_11-53-46.md).
+log: 2026-12-24 16:11:53 - [Commit supplement, forum and cross-forum practical experiments](logs/2026-12-24_16-11-53.md).

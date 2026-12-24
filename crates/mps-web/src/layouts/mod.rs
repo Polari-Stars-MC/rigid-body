@@ -238,6 +238,36 @@ const NAV: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
+        "nav-group-tutorials-supplement",
+        &[
+            (
+                "sec-tutorial-single-photon-magneto-optics",
+                "nav-tutorial-single-photon-magneto-optics",
+            ),
+            (
+                "sec-tutorial-noise-lockin-quantum-control",
+                "nav-tutorial-noise-lockin-quantum-control",
+            ),
+            (
+                "sec-tutorial-condensed-ultrasound-laser",
+                "nav-tutorial-condensed-ultrasound-laser",
+            ),
+            ("sec-tutorial-forum-tabletop", "nav-tutorial-forum-tabletop"),
+            (
+                "sec-tutorial-forum-measurement",
+                "nav-tutorial-forum-measurement",
+            ),
+            (
+                "sec-tutorial-cross-forum-practicals",
+                "nav-tutorial-cross-forum-practicals",
+            ),
+            (
+                "sec-tutorial-cross-forum-physics",
+                "nav-tutorial-cross-forum-physics",
+            ),
+        ],
+    ),
+    (
         "nav-group-jni",
         &[
             ("sec-debug-replay", "nav-debug-replay"),
