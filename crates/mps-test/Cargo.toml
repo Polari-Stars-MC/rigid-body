@@ -18,6 +18,9 @@ unused_dependencies = "allow"
 # `mps-formula` is the bottom layer: every feature below builds on it, so it is
 # the only non-optional workspace dependency.
 mps-formula = { path = "../mps-formula" }
+# The molecular layer: particle evolution and the optional `mps-core` coupling
+# adapter. The mirror uses the adapter, so the feature also enables `core`.
+mps-molecular = { path = "../mps-molecular", optional = true }
 # The shared-arena protocol, so the mirror can pin the wire format both arenas
 # speak without going through either one of them.
 mps-arena = { path = "../mps-arena", optional = true }
@@ -84,7 +87,7 @@ robust = "1.2"
 #   web      src/web/      locale files only, no extra crate
 #   guards   src/guards/   whole-repository source scans
 [features]
-default = ["arena", "mode_abi", "unsafe_", "core", "cosmos", "ffm", "jni", "web", "guards", "gpu"]
+default = ["arena", "mode_abi", "unsafe_", "core", "molecular", "cosmos", "ffm", "jni", "web", "guards", "gpu"]
 arena = ["dep:mps-arena"]
 # The bundle contract, and the two optional libraries that publish a descriptor
 # for it: `mps-arena` for the arena mode. `mps-unsafe` is reached through
@@ -95,6 +98,9 @@ mode_abi = ["dep:mps-mode-abi", "dep:mps-arena"]
 # `unsafe`). It needs `arena` because the tables it pins are `mps-arena`'s.
 unsafe_ = ["arena", "dep:mps-unsafe"]
 core = ["arena", "dep:mps-core", "dep:rapier3d"]
+# The molecular mirror exercises the particle integrator and the `mps-core`
+# adapter; the adapter lives behind the new crate's default `rigid-body`.
+molecular = ["core", "dep:mps-molecular"]
 # The cosmos mirror compares the two arenas, so it needs `arena` for the shared
 # protocol constants and `mps-core` for the parity assertions (header size, slot
 # offsets). Naming the dependency without the `core` feature does not pull

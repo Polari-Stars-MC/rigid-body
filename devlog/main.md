@@ -289,3 +289,14 @@ log: 2026-12-24 10:57:09 - [Add advanced-lab supplement chapters from MIT Junior
 log: 2026-12-24 11:22:35 - [Add forum-sourced tabletop experiments and measurement practice](logs/2026-12-24_11-22-35.md).
 log: 2026-12-24 11:53:46 - [Add cross-forum electronics, chemistry, astronomy and physics practicals](logs/2026-12-24_11-53-46.md).
 log: 2026-12-24 16:11:53 - [Commit supplement, forum and cross-forum practical experiments](logs/2026-12-24_16-11-53.md).
+log: 2026-12-24 21:35:28 - [Add quantum information and nonequilibrium formula modules](logs/2026-12-24_21-35-28.md).
+log: 2026-12-24 22:09:00 - [Add cell mechanics and molecular motion formula modules](logs/2026-12-24_22-09-00.md).
+log: 2026-12-24 22:55:36 - [Add mps-molecular crate for molecular evolution and rigid-body coupling](logs/2026-12-24_22-55-36.md).
+log: 2026-12-25 15:39:13 - [Add Mohr circle, Mohr-Coulomb and area-moment formulas](logs/2026-12-25_15-39-13.md).
+log: 2026-12-25 16:10:18 - [Add general chemistry formulas and Faraday constant](logs/2026-12-25_16-10-18.md).
+log: 2026-12-25 17:05:13 - [Add balanced reaction catalogue with conditions and stoichiometry helpers](logs/2026-12-25_17-05-13.md).
+log: 2026-12-25 17:54:57 - [Add chemistry vessel templates to mps-core](logs/2026-12-25_17-54-57.md).
+log: 2026-12-25 18:41:13 - [Add lumped circuit formulas and DC-motor rigid-body coupling](logs/2026-12-25_18-41-13.md).
+log: 2026-12-25 19:32:59 - [Add MNA networks, geared/thermal motor, capacitor energy and motor C ABI/JNI](logs/2026-12-25_19-32-59.md).
+log: 2026-12-25 20:15:19 - [Add electrochemistry formulas and battery-aware motor circuit](logs/2026-12-25_20-15-19.md).
+log: 2026-12-26 08:44:26 - [Commit combined formula, molecular, chemistry, vessel and circuit batch](logs/2026-12-26_08-44-26.md).

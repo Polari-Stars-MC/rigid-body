@@ -2,9 +2,9 @@
 
 **Index** [agent-map.md](../../agent-map.md) · **neighbours** [mps-core](../core/mps-core.md), [mps-cosmos](../cosmos/mps-cosmos.md)
 
-**Owns** every pure computation: classical mechanics, continuum, optics, quantum, astrophysics,
-thermodynamics, spaceflight, rotorcraft, and one file per scientist. 42k lines, 157 files, 163 C
-exports, 979 public functions, 147 formula sub-modules.
+**Owns** every pure computation: classical mechanics, continuum, chemistry, optics, quantum, astrophysics,
+thermodynamics, spaceflight, rotorcraft, and one file per scientist. 42k lines, 166 files, 163 C
+exports, 1132 public functions, 147 formula sub-modules.
 
 **Entry** [lib.rs](../../../crates/mps-formula/src/lib.rs) — an alphabetical `pub mod` list; that list
 is the table of contents. **Depends on** `mps-bindgen-macro` only. **Never** rapier, handles or an arena.

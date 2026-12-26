@@ -9,11 +9,12 @@
 
 ## 1. 选 crate
 
-18 个工作区成员，按仓库自己的分组排列。
+19 个工作区成员，按仓库自己的分组排列。
 
 | 分类 | 页面 |
 | --- | --- |
 | 公式层 | [mps-formula](agent-map-zh/formula/mps-formula.md) — 纯公式，数值进、数值出 |
+| 分子层 | [mps-molecular](agent-map-zh/molecular/mps-molecular.md) — 粒子演化与刚体耦合 |
 | 通用物理 | [mps-core](agent-map-zh/core/mps-core.md) — 通用物理世界 + `mps_*` C ABI |
 | 太空 | [mps-cosmos](agent-map-zh/cosmos/mps-cosmos.md) — 太空世界、框架、域 + `cosmos_*` C ABI |
 | 数据面 | [mps-arena](agent-map-zh/arena/mps-arena.md) · [mps-mode-abi](agent-map-zh/arena/mps-mode-abi.md) · [mps-unsafe](agent-map-zh/arena/mps-unsafe.md) — 共享内存仲裁区 |

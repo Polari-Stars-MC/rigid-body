@@ -5680,6 +5680,78 @@ struct Bool character_body_get_translation(const struct WorldHandle *world,
                                            struct Vec3 *out);
 
 /**
+ * Creates a DC-motor circuit attached to an existing rigid body.
+ *
+ * Returns a stable circuit id, or `u32::MAX` on an invalid body/parameter.
+ */
+uint32_t motor_circuit_create(struct WorldHandle *world,
+                              RigidBodyHandleRaw body,
+                              double voltage,
+                              double resistance,
+                              double inductance,
+                              double back_emf_constant,
+                              double torque_constant,
+                              double initial_current,
+                              struct Vec3 axis);
+
+/**
+ * Sets the gearbox ratio and efficiency.
+ */
+struct Bool motor_circuit_set_gearbox(struct WorldHandle *world,
+                                      uint32_t id,
+                                      double ratio,
+                                      double efficiency);
+
+/**
+ * Sets the winding thermal model and resets the winding to ambient.
+ */
+struct Bool motor_circuit_set_thermal(struct WorldHandle *world,
+                                      uint32_t id,
+                                      double ambient_temperature,
+                                      double thermal_resistance,
+                                      double thermal_capacity,
+                                      double max_temperature);
+
+/**
+ * Attaches a DC-link capacitor charged through `source_resistance`.
+ */
+struct Bool motor_circuit_set_bus(struct WorldHandle *world,
+                                  uint32_t id,
+                                  double capacitance,
+                                  double source_resistance,
+                                  double initial_voltage);
+
+/**
+ * Replaces the ideal voltage source with a battery and state of charge.
+ */
+struct Bool motor_circuit_set_battery(struct WorldHandle *world,
+                                      uint32_t id,
+                                      double open_circuit_voltage,
+                                      double internal_resistance,
+                                      double capacity_ah,
+                                      double state_of_charge);
+
+/**
+ * Advances one motor circuit and applies its torque to the coupled body.
+ */
+struct Bool motor_circuit_step(struct WorldHandle *world, uint32_t id, double delta_time);
+
+/**
+ * Returns the armature current, or NaN when the circuit does not exist.
+ */
+double motor_circuit_current(struct WorldHandle *world, uint32_t id);
+
+/**
+ * Returns the winding temperature, or NaN when the circuit does not exist.
+ */
+double motor_circuit_temperature(struct WorldHandle *world, uint32_t id);
+
+/**
+ * Destroys a motor circuit; the rigid body itself is not removed.
+ */
+struct Bool motor_circuit_destroy(struct WorldHandle *world, uint32_t id);
+
+/**
  * Creates a new character controller and returns an opaque handle to it.
  *
  * # Safety

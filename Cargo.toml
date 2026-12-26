@@ -1,6 +1,8 @@
 [workspace]
 members = [
     "crates/mps-formula",
+    # The molecular layer: particle evolution with optional rigid-body links.
+    "crates/mps-molecular",
     # The access-mode bundle contract: the descriptor every optional mode library
     # (`mps-arena`, `mps-unsafe`) publishes and the check the host runs before it
     # trusts one. Dependency-free for the same reason `mps-gpu-abi` is.

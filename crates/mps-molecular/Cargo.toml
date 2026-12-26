@@ -1,0 +1,18 @@
+[package]
+name = "mps-molecular"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+mps-formula = { path = "../mps-formula" }
+# The coupling adapter reads and writes rigid-body state through the existing
+# `mps-core` world API. It is optional so the molecular integrator can also be
+# used as a standalone Rust library.
+mps-core = { path = "../mps-core", optional = true }
+
+[features]
+default = ["rigid-body"]
+rigid-body = ["dep:mps-core"]

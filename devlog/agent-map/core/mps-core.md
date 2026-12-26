@@ -2,11 +2,11 @@
 
 **Index** [agent-map.md](../../agent-map.md) · **neighbours** [mps-formula](../formula/mps-formula.md), [mps-arena](../arena/mps-arena.md), [mps-jni](../host/mps-jni.md)
 
-**Owns** the rapier-typed general physics world and every `mps_*` entry: 79k lines, 90 files, 1,142 C
+**Owns** the rapier-typed general physics world and every `mps_*` entry: 79k lines, 91 files, 1,162 C
 exports; [rigid_body.h](../../../crates/mps-core/include/rigid_body.h) is 17,023 lines. **Depends on**
 formula, arena, mode-abi, `rapier3d-f64`.
 
-**Entry** [rapier/mod.rs](../../../crates/mps-core/src/rapier/mod.rs) — 87 modules; that file *is* the
+**Entry** [rapier/mod.rs](../../../crates/mps-core/src/rapier/mod.rs) — 89 modules; that file *is* the
 module map. It also re-exports ~25 formula modules, which is why those names appear in both crates.
 
 ## Where things are
@@ -20,6 +20,8 @@ module map. It also re-exports ~25 formula modules, which is why those names app
 | vehicles, ropes, cloth, hair | `vehicle.rs`, `tire_model.rs`, `servo_body.rs`, `rope.rs`, `rope_knot.rs`, `cloth.rs`, `hair.rs` |
 | soft bodies | [soft_body.rs](../../../crates/mps-core/src/rapier/soft_body.rs), `soft_data.rs`, `soft_pipeline.rs`, `soft_upstream.rs` |
 | particles, fluid, granular, molecular | `particle_pipeline.rs`, `fluid.rs`, `fluid_sph.rs`, `granular.rs`, `molecular.rs`, `neural.rs` |
+| chemistry vessel templates | `chem_vessel.rs` — Rust-only geometry/capacity templates; no `mps_*` entry yet |
+| electromechanical bridge | `circuit_motor.rs` — DC armature current, battery/gearbox/thermal state + torque applied to a rigid body; `motor_circuit_*` C ABI and JNI mirror |
 | destruction and hazards | `fracture.rs`, `fracture_mesh.rs`, `disasters.rs`, `volcano.rs`, `tyndall_scene.rs`, `terrain_gravity.rs` |
 | voxel and terrain | `voxel.rs`, `minecraft.rs` |
 | physics adapters over formula | `aerodynamics.rs`, `balloon.rs`, `spaceflight.rs`, `cross_validate.rs`, `emag.rs`, `matmech.rs`, `nucphys.rs`, `plasma_ffi.rs`, `qphys.rs`, `rel.rs`, `thermo.rs`, `astrocalc.rs`, `acoustics_ffi.rs`, `trajectory.rs` |

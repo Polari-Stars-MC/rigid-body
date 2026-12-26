@@ -11,11 +11,12 @@
 
 ## 1. Pick a crate
 
-18 workspace members, grouped the way the repository thinks about them.
+19 workspace members, grouped the way the repository thinks about them.
 
 | category | pages |
 | --- | --- |
 | formula | [mps-formula](agent-map/formula/mps-formula.md) — pure equations, numbers in / numbers out |
+| molecular | [mps-molecular](agent-map/molecular/mps-molecular.md) — particle evolution and rigid-body coupling |
 | core | [mps-core](agent-map/core/mps-core.md) — general physics world + `mps_*` C ABI |
 | cosmos | [mps-cosmos](agent-map/cosmos/mps-cosmos.md) — space world, frames, domains + `cosmos_*` C ABI |
 | arena | [mps-arena](agent-map/arena/mps-arena.md) · [mps-mode-abi](agent-map/arena/mps-mode-abi.md) · [mps-unsafe](agent-map/arena/mps-unsafe.md) — the shared-memory data plane |

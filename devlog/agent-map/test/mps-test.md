@@ -12,6 +12,7 @@ all. 124k lines, 255 files, 2,848 generated test items. A source crate never car
 | folder | feature | mirrors |
 | --- | --- | --- |
 | `formula/` | always on | `mps-formula/src` |
+| `molecular/` | `molecular` | `mps-molecular/src` |
 | `rapier/` | `core` | `mps-core/src/rapier` |
 | `cosmos/` | `cosmos` | `mps-cosmos/src` (minus `lib.rs`, `ffi.rs`) |
 | `arena/` | `arena` | `mps-arena/src` |

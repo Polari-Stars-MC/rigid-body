@@ -40,13 +40,14 @@ pub(crate) use mps_core::rapier::ffi::{
     HertzContactReport, MaterialProperties, StressStrainReport,
 };
 pub(crate) use mps_core::rapier::{
-    articulation as ar, balloon as bl, bounds as bo, character_body as cb_, cloth as cl,
-    collider as col, compat as com, controller as cc, crbtree as crt, disasters as dis, dop,
-    emag as em, error as er, events as ev, fracture as fr, fracture_mesh as fm, granular as gr,
-    hair as hr, joints as jo, matmech as mm, minecraft as mc, molecular as mol, neural as neu,
-    query as qu, rigid_body as rb, rope as rp, rope_knot as rk, rtree as rt, sensor as sz,
-    servo_body as sv, soft_body as sb, soft_pipeline as sp, spaceflight as sf, thermo as th,
-    tire_model as tm, vehicle as vc, volcano as vol, voxel as vx, world as wo,
+    articulation as ar, balloon as bl, bounds as bo, character_body as cb_, circuit_motor as cm,
+    cloth as cl, collider as col, compat as com, controller as cc, crbtree as crt,
+    disasters as dis, dop, emag as em, error as er, events as ev, fracture as fr,
+    fracture_mesh as fm, granular as gr, hair as hr, joints as jo, matmech as mm, minecraft as mc,
+    molecular as mol, neural as neu, query as qu, rigid_body as rb, rope as rp, rope_knot as rk,
+    rtree as rt, sensor as sz, servo_body as sv, soft_body as sb, soft_pipeline as sp,
+    spaceflight as sf, thermo as th, tire_model as tm, vehicle as vc, volcano as vol, voxel as vx,
+    world as wo,
 };
 // `ColliderMemHandle` (not rapier's `Collider`) is the opaque built-collider
 // type the FFI surface uses — `world_insert_collider` / `collider_destroy_raw` /

@@ -258,6 +258,68 @@ a per-adapter probe. The machine's GTX 1060 and UHD 630 both report
   speed of light, resonance tube, Young's modulus and lunar laser ranging; add
   `cross_forum_dump`.
 
+### Formula-layer gaps from journals 鈥?2026-12-24
+
+- [x] C30 Add `quantum_information`: concurrence, CHSH/Tsirelson, fidelity,
+  quantum Fisher information, Cramer-Rao, Lindblad dephasing/amplitude damping
+  and entanglement entropy.
+- [x] C31 Add `nonequilibrium`: Jarzynski, Crooks, Landauer, Kramers, Einstein,
+  Ornstein-Uhlenbeck and entropy-production formulas; refresh metrics/README.
+
+### Cell and molecular formula gaps 鈥?2026-12-24
+
+- [x] C32 Add `cell_mechanics`: Laplace/micropipette tension, Hertz contact,
+  power-law rheology, persistent random walk and cell-cycle growth.
+- [x] C33 Add `molecular_motion`: Stokes-Einstein/rotational diffusion,
+  Michaelis-Menten/Arrhenius/Eyring rates, motor force-velocity, wormlike-chain
+  and Rouse formulas; refresh metrics/README.
+
+### Molecular evolution crate 鈥?2026-12-24
+
+- [x] C34 Add the `mps-molecular` crate: particle pair forces, symplectic Euler
+  evolution, Berendsen thermostat, spring-damper `BodyLink`, optional
+  `mps-core` adapter, mirror tests and a runnable coupling example.
+
+### Mohr mechanics formulas — 2026-12-25
+
+- [x] C35 Add `mohr`: Mohr circle, stress transformation, Mohr-Coulomb
+  envelope, principal-stress relation and the two area-moment theorems.
+
+### General chemistry formulas — 2026-12-25
+
+- [x] C36 Add `chemistry`: mole/solution conversions, gas/solution laws,
+  equilibrium/acid-base, reaction orders, electrochemistry, surface/polymer
+  relations and thermochemistry; add exact `E_CHARGE`/`FARADAY` constants.
+
+### Reaction catalogue — 2026-12-25
+
+- [x] C37 Add `reactions`: 41 balanced common reactions with phases, heating
+  temperature/pressure ranges, catalysts, methods and lookup/limiting-reagent
+  helpers.
+
+### Chemistry vessel templates — 2026-12-25
+
+- [x] C38 Add `chem_vessel` to `mps-core`: 12 laboratory vessel templates with
+  capacities/profiles and a hollow compound-collider builder; Rust API for now.
+
+### Circuit and motor coupling — 2026-12-25
+
+- [x] C39 Add `circuit` formulas (R/L/C networks, transients, RLC, DC armature)
+  and `circuit_motor` in `mps-core` to apply a DC motor torque to a rigid body;
+  Rust API for now.
+
+### Circuit network, geared motor and host API — 2026-12-25
+
+- [x] C40 Add DC MNA `solve_dc_network`; gearbox, DC-link capacitor,
+  inductor/capacitor energy reporting and winding thermal limit; `motor_circuit_*`
+  C ABI and JNI methods for Java hosts.
+
+### Electrochemistry and battery — 2026-12-25
+
+- [x] C41 Add `electrochemistry`: Butler-Volmer/Tafel, diffusion currents,
+  Warburg/double-layer and battery SOC/Peukert/heat relations; battery source
+  in `DcMotorCircuit` with C ABI/JNI setter.
+
 ## Deferred ideas
 
 The following are exploration topics, not committed delivery dates: true disk-backed domain eviction; frame-boundary auto-migration; scene interchange and Web interaction; typed Java arena views and snapshot replication; multi-world group stepping; deterministic belt spatial queries; multi-bounce/frame-aware radio; Roche-limit fragmentation; pluggable gravity sources; host-readable profiling and GPU capability negotiation. Promote an idea into the active route only when a concrete user scenario, owner, compatibility boundary and acceptance evidence are identified.

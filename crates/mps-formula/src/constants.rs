@@ -91,6 +91,12 @@ pub const R_GAS: f64 = 8.314_462_618;
 /// Avogadro constant `N_A` (mol⁻¹) — exact by definition.
 pub const N_A: f64 = 6.022_140_76e23;
 
+/// Elementary charge `e` (C) — exact by definition.
+pub const E_CHARGE: f64 = 1.602_176_634e-19;
+
+/// Faraday constant `F = N_A e` (C·mol⁻¹), derived from the two exact values.
+pub const FARADAY: f64 = N_A * E_CHARGE;
+
 /// Solar mass `M_sun` (kg): the mass implied by the DE441 solar `GM` and [`G`].
 ///
 /// Used by `astrophysics` and named in `galactic_dynamics`; because it is

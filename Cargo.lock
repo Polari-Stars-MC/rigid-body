@@ -3871,6 +3871,14 @@ name = "mps-mode-abi"
 version = "0.1.4"
 
 [[package]]
+name = "mps-molecular"
+version = "0.1.4"
+dependencies = [
+ "mps-core",
+ "mps-formula",
+]
+
+[[package]]
 name = "mps-test"
 version = "0.1.4"
 dependencies = [
@@ -3886,6 +3894,7 @@ dependencies = [
  "mps-gpu-abi",
  "mps-jni",
  "mps-mode-abi",
+ "mps-molecular",
  "mps-unsafe",
  "num-bigint",
  "num-rational",

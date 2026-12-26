@@ -21,6 +21,7 @@ pub mod hair;
 pub mod joints;
 pub mod matmech;
 pub mod minecraft;
+pub mod motor_circuit;
 pub mod neural;
 pub mod rigid_body;
 pub mod rope;

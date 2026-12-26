@@ -21,6 +21,8 @@ pub use mps_formula::continuum;
 pub use mps_formula::control_theory;
 pub use mps_formula::disciplines::relativity as cosmology;
 pub mod character_body;
+pub mod chem_vessel;
+pub mod circuit_motor;
 pub mod controller;
 pub mod crbtree;
 pub mod cross_validate;

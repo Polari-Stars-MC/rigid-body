@@ -39,7 +39,10 @@ pub mod formula {
     pub mod bessel;
     pub mod biomechanics;
     pub mod celestial_data;
+    pub mod cell_mechanics;
     pub mod chaos;
+    pub mod chemistry;
+    pub mod circuit;
     pub mod constants;
     pub mod contact_mechanics;
     pub mod continuum;
@@ -48,6 +51,7 @@ pub mod formula {
     pub mod cosmology;
     pub mod disciplines;
     pub mod domain;
+    pub mod electrochemistry;
     pub mod electromagnetism;
     pub mod ephemeris;
     pub mod ephemeris_bodies;
@@ -60,12 +64,17 @@ pub mod formula {
     pub mod integrators;
     pub mod material_mechanics;
     pub mod math;
+    pub mod mohr;
+    pub mod molecular_motion;
     pub mod motors;
+    pub mod nonequilibrium;
     pub mod nuclear;
     pub mod physchem;
     pub mod planetary_science;
     pub mod plasma;
     pub mod quantum;
+    pub mod quantum_information;
+    pub mod reactions;
     pub mod relativity;
     pub mod rotor;
     pub mod scientists;
@@ -148,6 +157,8 @@ pub mod rapier {
     pub mod bounds;
     pub mod bridge;
     pub mod character_body;
+    pub mod chem_vessel;
+    pub mod circuit_motor;
     pub mod cloth;
     pub mod collider;
     pub mod collision_mode;
@@ -353,6 +364,16 @@ pub mod jni {
 /// The loadable GPU stack: the C contract, the loader and the registration entries.
 #[cfg(feature = "gpu")]
 pub mod gpu;
+
+/// Molecular-layer evolution and rigid-body coupling.
+#[cfg(feature = "molecular")]
+pub mod molecular {
+    pub mod core_coupling;
+    pub mod coupling;
+    pub mod particle;
+    pub mod system;
+    pub mod vec3;
+}
 
 /// mps-web locale coverage.
 #[cfg(feature = "web")]

@@ -311,6 +311,14 @@ mod tests {
         check_mirror("mps-test/src/formula", "mps-formula/src", &[], &skip);
     }
 
+    /// `mps-test/src/molecular/` mirrors `mps-molecular/src/` (1:1, minus the crate
+    /// root). The adapter module is covered by its own mirror file, so a new
+    /// molecular module cannot land without a test home.
+    #[test]
+    fn molecular_folder_mirrors_molecular_src() {
+        check_mirror("mps-test/src/molecular", "mps-molecular/src", &[], &[]);
+    }
+
     /// `mps-test/src/arena/` mirrors `mps-arena/src/` (1:1, minus the crate
     /// root).
     ///

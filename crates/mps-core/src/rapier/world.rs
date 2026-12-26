@@ -1126,6 +1126,8 @@ pub struct PhysicsWorld {
     /// PD/PID servo bodies (dynamic rigid body + velocity-level servo
     /// controller). Keyed by a stable id assigned at creation.
     pub(crate) servo_bodies: IdRegistry<crate::rapier::servo_body::ServoBody>,
+    /// DC-motor circuits coupled to rigid bodies.
+    pub(crate) motor_circuits: IdRegistry<crate::rapier::circuit_motor::MotorCircuitEntity>,
     /// Fracture mesh bodies (composite rigid bodies that can fracture).
     /// Keyed by a stable id assigned at creation.
     pub(crate) fracture_mesh_bodies: IdRegistry<crate::rapier::fracture_mesh::FractureMeshBody>,
@@ -1341,6 +1343,7 @@ impl PhysicsWorld {
             hair_systems: IdRegistry::new(),
             rope_knots: IdRegistry::new(),
             servo_bodies: IdRegistry::new(),
+            motor_circuits: IdRegistry::new(),
             fracture_mesh_bodies: IdRegistry::new(),
             voxel_soft_meta: std::collections::HashMap::new(),
             soft_body_proxies: std::collections::HashMap::new(),

@@ -2,7 +2,7 @@
 
 **mps** 既是米每秒，也是 Motion Physics System：一个 Rust workspace 物理引擎，用 **f64** 做刚体仿真，把世界、刚体、碰撞、查询、事件以及整个太空域收在一个稳定的 **C ABI** 后面。JVM 侧通过 JNI cdylib（`libmps`）或 FFM 直接调用它，Rapier 的类型从不跨越边界。
 
-- 版本 **0.1.4**，edition 2024，**18 个 crate**，约 20 万行 Rust。
+- 版本 **0.1.4**，edition 2024，**19 个 crate**，约 20 万行 Rust。
 - 对外只有两种界面：生成的 C 头文件（`rigid_body.h`、`cosmos.h`，以及给"用 `sun.misc.Unsafe` 直接读仲裁区"的宿主准备的 `mps_unsafe.h`）和 Java 类 `org.polaris2023.mps.MPSNative`。
 - `rapier/` 是 vendored 的 Rapier fork，自己是独立 workspace，经 path 依赖进来。
 
@@ -16,10 +16,11 @@
 
 | crate | 做什么 | 不做什么 |
 | --- | --- | --- |
-| `mps-formula` | 纯公式层：数值进、数值出（经典力学、连续介质、光学、量子、天体、航天……） | 不碰 Rapier、不碰 handle/arena、不持有物理世界 |
+| `mps-formula` | 纯公式层：数值进、数值出（经典力学、连续介质、化学、电化学、电路、光学、量子、天体、航天……） | 不碰 Rapier、不碰 handle/arena、不持有物理世界 |
+| `mps-molecular` | 分子层粒子演化（Lennard-Jones、Coulomb、控温）与刚体弹簧-阻尼耦合 | 不拥有刚体世界、不导出 C ABI；`mps-core` 适配器可选 |
 | `mps-arena` | 共享内存仲裁协议本身：头部、命令环、分段布局、空洞簿记、命令线格式 | 不含物理、不含 Rapier、不含 handle 类型 —— payload 由 `ArenaSpec` 描述，不由这个 crate 描述 |
 | `mps-mode-abi` | 访问模式 bundle 契约：可选模式库发布的描述符（magic、ABI 版本、模式 id、名字、契约版本）以及宿主拒绝它时用的状态码 | 没有行为、没有依赖、自己没有符号 —— 纯类型契约 |
-| `mps-core` | 通用刚体世界 + `mps_*` C ABI（软体、粒子、流体、破碎、铰接、查询、事件、共享内存仲裁） | 不把求解器类型送过 ABI |
+| `mps-core` | 通用刚体世界 + `mps_*` C ABI（软体、粒子、流体、破碎、铰接、查询、事件、共享内存仲裁、化学器皿模板、电机电路） | 不把求解器类型送过 ABI |
 | `mps-cosmos` | 独立太空世界 + `cosmos_*` C ABI（八级框架、天体引力、轨道、飞行、域/星区格点） | 不依赖 `mps-core` |
 | `mps-unsafe` | 给"用 `sun.misc.Unsafe` 直接读仲裁区"的宿主准备的元数据面 + 生成的 Java 访问类（JDK 8 / Android，不用 FFM、不走 downcall） | 不含物理、不含 JNI、自己没有仲裁区 —— 只发布偏移和一对 Java 类 |
 | `mps-jni` | JVM 装载的 cdylib（`[lib] name = "mps"`），导出 `Java_org_polaris2023_mps_*` | 不含物理逻辑 |
@@ -39,7 +40,7 @@
 | `mps-vulkan` | 唯一的设备后端：直连 Vulkan（ash），内核用 f64 计算，WGSL 在进程内编译成 SPIR-V | 不碰 rapier 类型，不提供 f32 路径 |
 | `mps-cann` | 华为昇腾 NPU 后端（CANN / AscendCL）：用 3 个 f32 肢模拟 f64；默认排在 Vulkan 之前 | 不碰 rapier 类型；无 Ascend 工具链时不产出内核二进制 |
 
-依赖严格单向：`mps-formula` / `mps-mode-abi` / `mps-arena` ← `mps-core` / `mps-cosmos` ← `mps-jni` / `mps-ffm` / `mps-test` / `mps-web`。`mps-cosmos` 不得依赖 `mps-core`；仲裁协议两边都不拥有，所以它单独放在 `mps-arena`。
+依赖严格单向：`mps-formula` / `mps-mode-abi` / `mps-arena` ← `mps-core` / `mps-cosmos` ← `mps-molecular` / `mps-jni` / `mps-ffm` / `mps-test` / `mps-web`。`mps-cosmos` 不得依赖 `mps-core`；仲裁协议两边都不拥有，所以它单独放在 `mps-arena`。
 
 ## 规模（当前快照）
 
@@ -48,13 +49,13 @@
 <!-- metrics:begin -->
 | 指标 | 数值 |
 | --- | --- |
-| 工作区 crate | 18 |
-| 测试数（`mps-test`，镜像全部 crate） | 2860 |
-| `mps-formula` 子模块（学科 + 科学家）/ 公开函数 | 147 / 979 |
-| `mps-core` C 导出（`pub extern "C"`） | 1153 |
+| 工作区 crate | 19 |
+| 测试数（`mps-test`，镜像全部 crate） | 2924 |
+| `mps-formula` 子模块（学科 + 科学家）/ 公开函数 | 147 / 1132 |
+| `mps-core` C 导出（`pub extern "C"`） | 1162 |
 | `mps-cosmos` C 导出（`cosmos_*`） | 156 |
 | `mps-formula` C 导出 | 163 |
-| JNI 入口（`MPSNative` 方法） | 955 |
+| JNI 入口（`MPSNative` 方法） | 964 |
 | 内置天体 / 卫星 | 10 / 30 |
 | 可选重力模型 / 轨道积分器 | 4 / 6 |
 <!-- metrics:end -->

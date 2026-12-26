@@ -2,7 +2,7 @@
 
 **mps** is both metres per second and Motion Physics System: a Rust workspace physics engine that runs double-precision rigid-body simulation and puts the world, bodies, collision, queries, events and the whole space domain behind a stable **C ABI**. A JVM host reaches it through the JNI cdylib (`libmps`) or through FFM; Rapier types never cross the boundary.
 
-- Version **0.1.4**, edition 2024, **18 crates**, roughly 200k lines of Rust.
+- Version **0.1.4**, edition 2024, **19 crates**, roughly 200k lines of Rust.
 - Exactly two public surfaces: the generated C headers (`rigid_body.h`, `cosmos.h`, plus the optional `mps_unsafe.h` for a host that reaches the arenas through `sun.misc.Unsafe`) and the Java class `org.polaris2023.mps.MPSNative`.
 - `rapier/` is a vendored Rapier fork with its own workspace, pulled in as a path dependency.
 
@@ -16,10 +16,11 @@ In long orbits, spaceflight and n-body work, f32 drift is not acceptable. Precis
 
 | Crate | What it does | What it does not do |
 | --- | --- | --- |
-| `mps-formula` | Pure formulas: numbers in, numbers out (classical mechanics, continua, optics, quantum, astrophysics, spaceflight, ...) | No Rapier, no handles, no arena, no physics world |
+| `mps-formula` | Pure formulas: numbers in, numbers out (classical mechanics, continua, chemistry, electrochemistry, circuits, optics, quantum, astrophysics, spaceflight, ...) | No Rapier, no handles, no arena, no physics world |
+| `mps-molecular` | Molecular-layer particle evolution (Lennard-Jones, Coulomb, thermostat) and spring-damper coupling to rigid bodies | No rigid-body world and no C ABI; the `mps-core` adapter is optional |
 | `mps-arena` | The shared-memory arena protocol on its own: header, command ring, segmented layout, hole bookkeeping, command wire format | No physics, no Rapier, no handle types — a payload is described by an `ArenaSpec`, not by this crate |
 | `mps-mode-abi` | The access-mode bundle contract: the descriptor an optional mode library publishes (magic, ABI version, mode id, name, contract version) and the status codes the host refuses one with | No behaviour, no dependency, no symbol of its own — a type-only contract |
-| `mps-core` | General rigid-body world + the `mps_*` C ABI (soft bodies, particles, fluids, fracture, articulation, queries, events, shared-memory arena) | Never sends solver types across the ABI |
+| `mps-core` | General rigid-body world + the `mps_*` C ABI (soft bodies, particles, fluids, fracture, articulation, queries, events, shared-memory arena, chemistry vessel templates, motor circuits) | Never sends solver types across the ABI |
 | `mps-cosmos` | Standalone space world + the `cosmos_*` C ABI (eight-level frames, celestial gravity, orbits, flight, domain/sector lattices) | Must not depend on `mps-core` |
 | `mps-unsafe` | The metadata surface and the generated Java accessor for hosts that read the arenas through `sun.misc.Unsafe` (JDK 8 / Android; no FFM, no downcall) | No physics, no JNI, no arena of its own — it publishes offsets and one Java class pair |
 | `mps-jni` | The cdylib a JVM loads (`[lib] name = "mps"`), exporting `Java_org_polaris2023_mps_*` | No physics logic |
@@ -42,7 +43,7 @@ engine on the CPU.
 | `mps-vulkan` | The only device backend: Vulkan through `ash`, kernels in f64, WGSL compiled to SPIR-V in process | No rapier types, no f32 path |
 | `mps-cann` | The Huawei Ascend NPU backend (CANN / AscendCL): f64 emulated by three `f32` limbs, ranked before Vulkan | No rapier types; no kernel binary without the Ascend toolchain |
 
-Dependencies are strictly one-way: `mps-formula` / `mps-mode-abi` / `mps-arena` ← `mps-core` / `mps-cosmos` ← `mps-jni` / `mps-ffm` / `mps-test` / `mps-web`. `mps-cosmos` must never depend on `mps-core`; the arena protocol belongs to neither, which is why it lives in `mps-arena`.
+Dependencies are strictly one-way: `mps-formula` / `mps-mode-abi` / `mps-arena` ← `mps-core` / `mps-cosmos` ← `mps-molecular` / `mps-jni` / `mps-ffm` / `mps-test` / `mps-web`. `mps-cosmos` must never depend on `mps-core`; the arena protocol belongs to neither, which is why it lives in `mps-arena`.
 
 ## Scale (current snapshot)
 
@@ -51,13 +52,13 @@ The numbers come from `cargo run -p xtask -- dump-metrics` (output: `crates/mps-
 <!-- metrics:begin -->
 | Metric | Value |
 | --- | --- |
-| Workspace crates | 18 |
-| Tests (`mps-test`, mirroring every crate) | 2860 |
-| `mps-formula` submodules (disciplines + scientists) / public functions | 147 / 979 |
-| `mps-core` C exports (`pub extern "C"`) | 1153 |
+| Workspace crates | 19 |
+| Tests (`mps-test`, mirroring every crate) | 2924 |
+| `mps-formula` submodules (disciplines + scientists) / public functions | 147 / 1132 |
+| `mps-core` C exports (`pub extern "C"`) | 1162 |
 | `mps-cosmos` C exports (`cosmos_*`) | 156 |
 | `mps-formula` C exports | 163 |
-| JNI entries (`MPSNative` methods) | 955 |
+| JNI entries (`MPSNative` methods) | 964 |
 | Built-in celestial bodies / moons | 10 / 30 |
 | Selectable gravity models / orbit integrators | 4 / 6 |
 <!-- metrics:end -->

@@ -11,6 +11,7 @@
 | 目录 | feature | 镜像对象 |
 | --- | --- | --- |
 | `formula/` | 始终编译 | `mps-formula/src` |
+| `molecular/` | `molecular` | `mps-molecular/src` |
 | `rapier/` | `core` | `mps-core/src/rapier` |
 | `cosmos/` | `cosmos` | `mps-cosmos/src`（去掉 `lib.rs`、`ffi.rs`） |
 | `arena/` | `arena` | `mps-arena/src` |
